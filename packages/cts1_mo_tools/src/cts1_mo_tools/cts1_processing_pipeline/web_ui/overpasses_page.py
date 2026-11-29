@@ -85,7 +85,7 @@ _ROW_CLASS_FN = """
 _PAST_STATUSES = ("Over", "Used")
 
 _UTC_DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
-_LOCAL_DATETIME_FORMAT = "%a %Y-%m-%d %H:%M:%S"
+_LOCAL_DATETIME_FORMAT = "%a %Y-%m-%d %H:%M"
 
 # Evaluated in the browser; yields "granted"/"denied"/"default", or
 # "insecure"/"unsupported" if the browser won't do notifications here at all.
@@ -214,6 +214,11 @@ def _peak_str(
     return f"{peak:,} (LOS {sign} {duration_str(abs(peak_at - los))})"
 
 
+def _aos_los_local_str(p: overpasses.Overpass, tz: zoneinfo.ZoneInfo) -> str:
+    aos, los = p.aos.astimezone(tz), p.los.astimezone(tz)
+    return f"{aos:{_LOCAL_DATETIME_FORMAT}} → {los:%H:%M}"
+
+
 def _direction_str(azimuth_deg: float) -> str:
     return f"{overpasses.compass_direction(azimuth_deg)} ({azimuth_deg:.0f}°)"
 
@@ -290,8 +295,7 @@ def _pass_rows(
                 "time_until_aos": _time_until_aos_str(p, now),
                 "aos_utc": p.aos.strftime(_UTC_DATETIME_FORMAT),
                 "los_utc": p.los.strftime(_UTC_DATETIME_FORMAT),
-                "aos_local": p.aos.astimezone(tz).strftime(_LOCAL_DATETIME_FORMAT),
-                "los_local": p.los.astimezone(tz).strftime(_LOCAL_DATETIME_FORMAT),
+                "aos_los_local": _aos_los_local_str(p, tz),
                 "duration": duration_str(p.duration),
                 "max_elevation": f"{p.max_elevation_deg:.1f}°",
                 "direction": (
@@ -380,8 +384,11 @@ def _passes_table(
                 "field": "time_until_aos",
                 "align": "right",
             },
-            {"name": "aos_local", "label": f"AOS ({tz.key})", "field": "aos_local"},
-            {"name": "los_local", "label": f"LOS ({tz.key})", "field": "los_local"},
+            {
+                "name": "aos_los_local",
+                "label": f"AOS → LOS ({tz.key})",
+                "field": "aos_los_local",
+            },
             {"name": "aos_utc", "label": "AOS (UTC)", "field": "aos_utc"},
             {"name": "los_utc", "label": "LOS (UTC)", "field": "los_utc"},
             {"name": "duration", "label": "Duration", "field": "duration"},
