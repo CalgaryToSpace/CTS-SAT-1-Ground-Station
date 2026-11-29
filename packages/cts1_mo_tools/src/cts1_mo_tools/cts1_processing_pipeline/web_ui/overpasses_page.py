@@ -31,7 +31,7 @@ from nicegui import app, events, run, ui
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
-from cts1_mo_tools.time_str import duration_str
+from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import overpasses, uplinks
 from .layout import page_shell
@@ -187,9 +187,7 @@ def _pass_status(p: overpasses.Overpass, now: datetime, tcmds: _PassTcmds) -> st
 
 
 def _time_until_aos_str(p: overpasses.Overpass, now: datetime) -> str:
-    if p.aos <= now:
-        return "—"
-    return duration_str(p.aos - now)
+    return age_str(p.aos, now=now)
 
 
 def _tcmds_uplinked_str(status: str, tcmds: _PassTcmds) -> str:
