@@ -72,6 +72,12 @@ _ROW_CSS = """
     .overpass-row-used { background: rgba(0, 150, 136, 0.12); }
     .overpass-row-used > td:first-child { box-shadow: inset 4px 0 0 #009688; }
 """
+# Header labels wrap and every column shrinks to its body (`width: 1px` lays
+# the table out at its min-content width).
+_TABLE_CSS = """
+    .overpass-table table.q-table { width: 1px; }
+    .overpass-table thead th { white-space: normal; }
+"""
 _ROW_CLASS_FN = """
     row => ({
         'In Pass': 'overpass-row-in-progress',
@@ -405,7 +411,7 @@ def _passes_table(
             rows=_pass_rows(prediction, tz, now, _load_notify_aos()),
             row_key="index",
             pagination=0,
-        ).classes("w-full")
+        ).classes("w-full overpass-table")
         table.props(f":table-row-class-fn={json.dumps(_ROW_CLASS_FN.strip())}")
         table.add_slot(
             "body-cell-status",
@@ -582,7 +588,7 @@ def build_overpasses_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
     tables: dict[str, ui.table | None] = {"passes": None}
     sent_notifications: set[tuple[datetime, str]] = set()
     app.storage.user.setdefault(_NOTIFY_LEAD_STORAGE_KEY, DEFAULT_NOTIFY_LEAD_MIN)
-    ui.add_css(_ROW_CSS)
+    ui.add_css(_ROW_CSS + _TABLE_CSS)
 
     with page_shell():
         with ui.row().classes("w-full items-center justify-between"):
