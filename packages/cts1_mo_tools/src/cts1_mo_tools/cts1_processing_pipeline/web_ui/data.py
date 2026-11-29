@@ -39,6 +39,7 @@ __all__ = [
     "load_bulk_file_downlink_packets",
     "load_packet_counts_per_window",
     "load_reassembled_tcmd_responses",
+    "local_max_index",
     "newest_rows",
     "round_down_datetime",
     "v5plus_receive_delay_vs_time_since_sync",
@@ -434,6 +435,18 @@ def latest_friendly_message(
     return row["friendly_message"], row[BEACON_TIME_COLUMN]
 
 
+def local_max_index(newest_first: pl.Expr) -> pl.Expr:
+    """Index into `newest_first` (values ordered newest first) of the peak of
+    the most recent climb -- see `latest_local_max_pending_tcmd_count`.
+    """
+    # `shift(-1)` is the next-*older* value. The first row whose older
+    # neighbour is lower is the peak; `fill_null(True)` makes the oldest row
+    # the fallback when no such drop exists.
+    return (
+        (newest_first.shift(-1) < newest_first).fill_null(value=True).arg_true().first()
+    )
+
+
 def latest_local_max_pending_tcmd_count(
     path: Path = DEFAULT_PARQUET_PATH,
 ) -> tuple[int, datetime] | None:
@@ -465,13 +478,7 @@ def latest_local_max_pending_tcmd_count(
     if df.is_empty():
         return None
 
-    count = pl.col("pending_queued_tcmd_count")
-    # Newest-first, so `shift(-1)` is the next-*older* beacon. The first row
-    # whose older neighbour is lower is the peak; `fill_null(True)` makes
-    # the oldest row the fallback when no such drop exists.
-    peak_idx = df.select(
-        (count.shift(-1) < count).fill_null(value=True).arg_true().first()
-    ).item()
+    peak_idx = df.select(local_max_index(pl.col("pending_queued_tcmd_count"))).item()
     row = df.row(peak_idx, named=True)
     return int(row["pending_queued_tcmd_count"]), row[BEACON_TIME_COLUMN]
 

@@ -38,7 +38,12 @@ from cachetools import TTLCache, cached
 
 from cts1_mo_tools.cts1_decode_satnogs_packets import MAX_VALID_EPOCH_MS
 
-from .data import BEACON_PACKET_TYPES, DEFAULT_PARQUET_PATH, round_down_datetime
+from .data import (
+    BEACON_PACKET_TYPES,
+    DEFAULT_PARQUET_PATH,
+    local_max_index,
+    round_down_datetime,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -240,9 +245,17 @@ _PASS_TCMD_SCHEMA = {
     "tcmd_count_before": pl.Int64,
     "tcmd_count_after": pl.Int64,
     "tcmd_count_delta": pl.Int64,
-    "pending_tcmd_count_before": pl.Int64,
-    "pending_tcmd_count_after": pl.Int64,
-    "pending_tcmd_count_delta": pl.Int64,
+    "pending_tcmd_peak": pl.Int64,
+    "pending_tcmd_peak_at": pl.Datetime("us", "UTC"),
+    "distinct_tcmds_pending_peak": pl.Int64,
+    "distinct_tcmds_pending_peak_at": pl.Datetime("us", "UTC"),
+}
+
+# Beacon columns `tcmds_uplinked_per_pass` finds each pass's local max of,
+# and the output column prefix for each.
+_PEAK_COLUMNS = {
+    "pending_queued_tcmd_count": "pending_tcmd_peak",
+    "distinct_tcmds_pending": "distinct_tcmds_pending_peak",
 }
 
 
@@ -253,6 +266,7 @@ def _load_beacon_tcmd_counts_since(path: Path, since: datetime) -> pl.DataFrame:
         "total_tcmd_queued_count": pl.Int64,
         "count_since": pl.Datetime("us", "UTC"),
         "pending_queued_tcmd_count": pl.Int64,
+        "distinct_tcmds_pending": pl.Int64,
     }
     if not path.exists():
         return pl.DataFrame(schema=schema)
@@ -284,6 +298,7 @@ def _load_beacon_tcmd_counts_since(path: Path, since: datetime) -> pl.DataFrame:
             pending_queued_tcmd_count=pl.col("pending_queued_tcmd_count").cast(
                 pl.Int64
             ),
+            distinct_tcmds_pending=pl.col("distinct_tcmds_pending").cast(pl.Int64),
         )
         .drop_nulls(["beacon_utc_time", "total_tcmd_queued_count"])
         .sort("beacon_utc_time")
@@ -298,8 +313,8 @@ def load_beacon_tcmd_counts(
     `unix_epoch_time_ms` -- not `received_at`, which some decoders only know
     to the observation), `total_tcmd_queued_count`, and `count_since` (when
     that count last changed, on the same clock: the last uplink, or boot if
-    the count is 0; null if unknown), and `pending_queued_tcmd_count`,
-    oldest first --
+    the count is 0; null if unknown), `pending_queued_tcmd_count`, and
+    `distinct_tcmds_pending` (v5+ extended beacons only), oldest first --
     everything `tcmds_uplinked_per_pass` needs for passes from `first_aos`
     on. Only those columns (plus the ones filtered on) are read, and only
     from beacons timestamped in the last `PASS_TCMD_LOOKBACK` before
@@ -309,6 +324,36 @@ def load_beacon_tcmd_counts(
         first_aos - PASS_TCMD_MARGIN - PASS_TCMD_LOOKBACK, timedelta(hours=1)
     )
     return _load_beacon_tcmd_counts_since(path, since)
+
+
+def _peaks_per_window(
+    beacon_counts: pl.DataFrame,
+    windows: pl.DataFrame,
+    column: str,
+    out: str,
+    time_dtype: pl.DataType,
+) -> pl.DataFrame:
+    """`_order` plus `out`/`{out}_at`: `column`'s local max (see
+    `data.local_max_index`) among the beacons in each window, which runs from
+    its `_window_start` to the next one's. Windows with no beacon reporting
+    `column` are left out.
+    """
+    newest_first = pl.col("_value").sort_by("_at", descending=True)
+    index = local_max_index(newest_first)
+    return (
+        beacon_counts.select(
+            _at=pl.col("beacon_utc_time").cast(time_dtype), _value=pl.col(column)
+        )
+        .drop_nulls()
+        .sort("_at")
+        .join_asof(windows, left_on="_at", right_on="_window_start")
+        .drop_nulls("_order")
+        .group_by("_order")
+        .agg(
+            newest_first.get(index).alias(out),
+            pl.col("_at").sort_by("_at", descending=True).get(index).alias(f"{out}_at"),
+        )
+    )
 
 
 def tcmds_uplinked_per_pass(
@@ -329,10 +374,16 @@ def tcmds_uplinked_per_pass(
         - `tcmd_count_after`: the count from the first beacon timestamped at
           or after `los + PASS_TCMD_MARGIN`.
         - `tcmd_count_delta`: after minus before.
-        - `pending_tcmd_count_before`/`_after`/`_delta`: the same for
-          `pending_queued_tcmd_count`, from the same beacons -- but never via
-          `count_since`, which only says when the total last changed (the
-          pending count also drops as queued telecommands run).
+        - `pending_tcmd_peak`/`_at`: the local max of
+          `pending_queued_tcmd_count` (and that beacon's time) among beacons
+          timestamped from `aos - PASS_TCMD_MARGIN` up to the next pass's
+          (or on, for the last pass): walking back from the newest, the
+          peak of the most recent climb, as on the beacons page (see
+          `data.latest_local_max_pending_tcmd_count`). The queue gets
+          loaded during the pass and drains after, so that's how many
+          telecommands were queued up.
+        - `distinct_tcmds_pending_peak`/`_at`: the same for
+          `distinct_tcmds_pending`.
 
         Each is null when there's no such beacon (e.g. the pass isn't over
         yet). Each beacon must also come from the gap between this pass and
@@ -351,8 +402,16 @@ def tcmds_uplinked_per_pass(
         pl.col("beacon_utc_time").cast(passes.schema["aos"]),
         count=pl.col("total_tcmd_queued_count"),
         count_since=pl.col("count_since").cast(passes.schema["aos"]),
-        pending=pl.col("pending_queued_tcmd_count"),
     ).sort("beacon_utc_time")
+    windows = (
+        passes.with_row_index("_order")
+        .select("_order", _window_start=pl.col("aos") - PASS_TCMD_MARGIN)
+        .sort("_window_start")
+    )
+    peaks = [
+        _peaks_per_window(beacon_counts, windows, column, out, passes.schema["aos"])
+        for column, out in _PEAK_COLUMNS.items()
+    ]
     return (
         passes.with_row_index("_order")
         .with_columns(
@@ -368,7 +427,6 @@ def tcmds_uplinked_per_pass(
             counts.select(
                 _before_beacon_at="beacon_utc_time",
                 tcmd_count_before="count",
-                _pending_before="pending",
             ),
             left_on="_before_at",
             right_on="_before_beacon_at",
@@ -395,33 +453,24 @@ def tcmds_uplinked_per_pass(
                 _after_beacon_at="beacon_utc_time",
                 tcmd_count_after="count",
                 _after_since="count_since",
-                _pending_after="pending",
             ),
             left_on="_after_at",
             right_on="_after_beacon_at",
             strategy="forward",
         )
         .with_columns(
-            _before_in_gap=pl.col("_previous_after_at").is_null()
-            | (pl.col("_before_beacon_at") >= pl.col("_previous_after_at")),
-            _after_in_gap=pl.col("_next_before_at").is_null()
-            | (pl.col("_after_beacon_at") < pl.col("_next_before_at")),
-        )
-        .with_columns(
             tcmd_count_before=pl.when(pl.col("_held_since") <= pl.col("_before_at"))
             .then(pl.col("_held_count"))
-            .when("_before_in_gap")
+            .when(
+                pl.col("_previous_after_at").is_null()
+                | (pl.col("_before_beacon_at") >= pl.col("_previous_after_at"))
+            )
             .then(pl.col("tcmd_count_before")),
             tcmd_count_after=pl.when(
-                pl.col("_after_in_gap")
+                pl.col("_next_before_at").is_null()
+                | (pl.col("_after_beacon_at") < pl.col("_next_before_at"))
                 | (pl.col("_after_since") < pl.col("_next_before_at"))
             ).then(pl.col("tcmd_count_after")),
-            pending_tcmd_count_before=pl.when("_before_in_gap").then(
-                pl.col("_pending_before")
-            ),
-            pending_tcmd_count_after=pl.when("_after_in_gap").then(
-                pl.col("_pending_after")
-            ),
         )
         .with_columns(
             tcmd_count_before=pl.when(
@@ -431,10 +480,10 @@ def tcmds_uplinked_per_pass(
             .otherwise(pl.col("tcmd_count_before"))
         )
         .with_columns(
-            tcmd_count_delta=pl.col("tcmd_count_after") - pl.col("tcmd_count_before"),
-            pending_tcmd_count_delta=pl.col("pending_tcmd_count_after")
-            - pl.col("pending_tcmd_count_before"),
+            tcmd_count_delta=pl.col("tcmd_count_after") - pl.col("tcmd_count_before")
         )
+        .join(peaks[0], on="_order", how="left")
+        .join(peaks[1], on="_order", how="left")
         .with_columns(
             pl.col(name).cast(dtype) for name, dtype in _PASS_TCMD_SCHEMA.items()
         )

@@ -154,9 +154,10 @@ class _PassTcmds:
     tcmd_count_before: int | None
     tcmd_count_after: int | None
     tcmd_count_delta: int | None
-    pending_tcmd_count_before: int | None
-    pending_tcmd_count_after: int | None
-    pending_tcmd_count_delta: int | None
+    pending_tcmd_peak: int | None
+    pending_tcmd_peak_at: datetime | None
+    distinct_tcmds_pending_peak: int | None
+    distinct_tcmds_pending_peak_at: datetime | None
 
 
 @dataclass(slots=True)
@@ -201,18 +202,16 @@ def _tcmd_counts_str(status: str, tcmds: _PassTcmds) -> str:
     )
 
 
-def _pending_tcmd_counts_str(status: str, tcmds: _PassTcmds) -> str:
+def _peak_str(
+    status: str, los: datetime, peak: int | None, peak_at: datetime | None
+) -> str:
     if status not in _PAST_STATUSES:
         return "—"
-    before, after, delta = (
-        "?" if count is None else f"{count:,}"
-        for count in (
-            tcmds.pending_tcmd_count_before,
-            tcmds.pending_tcmd_count_after,
-            tcmds.pending_tcmd_count_delta,
-        )
-    )
-    return f"{before} → {after} = {delta}"
+    if peak is None or peak_at is None:
+        return "?"
+    # The peak can land mid-pass, before LOS.
+    sign = "+" if peak_at >= los else "-"
+    return f"{peak:,} (LOS {sign} {duration_str(abs(peak_at - los))})"
 
 
 def _direction_str(azimuth_deg: float) -> str:
@@ -301,7 +300,15 @@ def _pass_rows(
                 ),
                 "tcmd_counts": _tcmd_counts_str(status, tcmds),
                 "tcmds_uplinked": _tcmds_uplinked_str(status, tcmds),
-                "pending_tcmd_counts": _pending_tcmd_counts_str(status, tcmds),
+                "pending_tcmd_peak": _peak_str(
+                    status, p.los, tcmds.pending_tcmd_peak, tcmds.pending_tcmd_peak_at
+                ),
+                "distinct_tcmds_pending_peak": _peak_str(
+                    status,
+                    p.los,
+                    tcmds.distinct_tcmds_pending_peak,
+                    tcmds.distinct_tcmds_pending_peak_at,
+                ),
             }
         )
     return rows
@@ -322,8 +329,9 @@ def _passes_table(
             f"{station.altitude_m:.0f} m -- AOS/LOS are when "
             f"{prediction.tle.name} crosses the horizon. TCMDs Uplinked is the change "
             "in the beacons' total "
-            "telecommand count from beacons before AOS vs. after LOS; Pending "
-            "TCMD Count compares the same beacons' pending telecommand count."
+            "telecommand count from beacons before AOS vs. after LOS. The Pending "
+            "columns show the peak of the pending telecommand "
+            "counts from AOS until the next pass."
         ).classes("text-caption text-grey")
 
         if not prediction.passes:
@@ -349,9 +357,15 @@ def _passes_table(
                 "align": "right",
             },
             {
-                "name": "pending_tcmd_counts",
-                "label": "Pending TCMD Count (Before → After = Change)",
-                "field": "pending_tcmd_counts",
+                "name": "pending_tcmd_peak",
+                "label": "Pending TCMD Count (Peak)",
+                "field": "pending_tcmd_peak",
+                "align": "right",
+            },
+            {
+                "name": "distinct_tcmds_pending_peak",
+                "label": "Distinct Pending TCMDs (Peak)",
+                "field": "distinct_tcmds_pending_peak",
                 "align": "right",
             },
             {
@@ -488,9 +502,10 @@ def _tcmds_per_pass(
             "tcmd_count_before",
             "tcmd_count_after",
             "tcmd_count_delta",
-            "pending_tcmd_count_before",
-            "pending_tcmd_count_after",
-            "pending_tcmd_count_delta",
+            "pending_tcmd_peak",
+            "pending_tcmd_peak_at",
+            "distinct_tcmds_pending_peak",
+            "distinct_tcmds_pending_peak_at",
         ).iter_rows()
     ]
 
@@ -710,7 +725,15 @@ def build_overpasses_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
                 "time_until_aos": _time_until_aos_str(p, now),
                 "tcmd_counts": _tcmd_counts_str(status, tcmds),
                 "tcmds_uplinked": _tcmds_uplinked_str(status, tcmds),
-                "pending_tcmd_counts": _pending_tcmd_counts_str(status, tcmds),
+                "pending_tcmd_peak": _peak_str(
+                    status, p.los, tcmds.pending_tcmd_peak, tcmds.pending_tcmd_peak_at
+                ),
+                "distinct_tcmds_pending_peak": _peak_str(
+                    status,
+                    p.los,
+                    tcmds.distinct_tcmds_pending_peak,
+                    tcmds.distinct_tcmds_pending_peak_at,
+                ),
             }
             if any(row[k] != v for k, v in fresh.items()):
                 row.update(fresh)

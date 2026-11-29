@@ -206,12 +206,14 @@ def _counts(*beacons: tuple[float, int] | tuple[float, int, float]) -> pl.DataFr
             "total_tcmd_queued_count": [b[1] for b in beacons],
             "count_since": [_at(b[2]) if len(b) > 2 else None for b in beacons],
             "pending_queued_tcmd_count": [None] * len(beacons),
+            "distinct_tcmds_pending": [None] * len(beacons),
         },
         schema={
             "beacon_utc_time": pl.Datetime("us", "UTC"),
             "total_tcmd_queued_count": pl.Int64,
             "count_since": pl.Datetime("us", "UTC"),
             "pending_queued_tcmd_count": pl.Int64,
+            "distinct_tcmds_pending": pl.Int64,
         },
     )
 
@@ -313,22 +315,21 @@ def test_tcmds_per_pass_count_since_late_uplink_counts_for_earlier_pass() -> Non
     ]
 
 
-def test_tcmds_per_pass_pending_counts_from_gap_beacons_only() -> None:
-    counts = _counts((-10, 10), (200, 17, 20)).with_columns(
-        pending_queued_tcmd_count=pl.Series([4, 1])
+def test_tcmds_per_pass_pending_local_max_per_window() -> None:
+    counts = _counts(
+        (-10, 10), (3, 10), (5, 10), (8, 10), (40, 10), (95, 10), (120, 10)
+    ).with_columns(
+        # Pass 1 (from minute 0): climbs to 3 at minute 5, holds, drains.
+        # Pass 2 (from minute 90): only one beacon.
+        pending_queued_tcmd_count=pl.Series([9, 1, 3, 3, 0, 2, None]),
+        distinct_tcmds_pending=pl.Series([None, 1, 2, 1, None, None, 4]),
     )
     result = tcmds_uplinked_per_pass(counts, _passes((0, 10), (90, 100)))
-    # The minute-200 beacon's total held since minute 20, but its pending
-    # count says nothing about minute 20 -- so the first pass gets no pending
-    # after, nor the second a pending before.
+    # Minute -10 is before the first window, so its 9 is ignored; on a
+    # plateau the oldest beacon at the peak wins.
     assert result.select(
-        "pending_tcmd_count_before",
-        "pending_tcmd_count_after",
-        "pending_tcmd_count_delta",
-    ).rows() == [(4, None, None), (None, 1, None)]
-    one_pass = tcmds_uplinked_per_pass(counts, _passes((0, 10)))
-    assert one_pass.select(
-        "pending_tcmd_count_before",
-        "pending_tcmd_count_after",
-        "pending_tcmd_count_delta",
-    ).row(0) == (4, 1, -3)
+        "pending_tcmd_peak",
+        "pending_tcmd_peak_at",
+        "distinct_tcmds_pending_peak",
+        "distinct_tcmds_pending_peak_at",
+    ).rows() == [(3, _at(5), 2, _at(5)), (2, _at(95), 4, _at(120))]
