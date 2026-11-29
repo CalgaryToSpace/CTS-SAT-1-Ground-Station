@@ -31,7 +31,7 @@ from nicegui import app, events, run, ui
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
-from cts1_mo_tools.time_str import duration_str
+from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import overpasses, uplinks
 from .layout import page_shell
@@ -72,6 +72,12 @@ _ROW_CSS = """
     .overpass-row-used { background: rgba(0, 150, 136, 0.12); }
     .overpass-row-used > td:first-child { box-shadow: inset 4px 0 0 #009688; }
 """
+# Header labels wrap and every column shrinks to its body (`width: 1px` lays
+# the table out at its min-content width).
+_TABLE_CSS = """
+    .overpass-table table.q-table { width: 1px; }
+    .overpass-table thead th { white-space: normal; }
+"""
 _ROW_CLASS_FN = """
     row => ({
         'In Pass': 'overpass-row-in-progress',
@@ -85,7 +91,7 @@ _ROW_CLASS_FN = """
 _PAST_STATUSES = ("Over", "Used")
 
 _UTC_DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
-_LOCAL_DATETIME_FORMAT = "%a %Y-%m-%d %H:%M:%S"
+_LOCAL_DATETIME_FORMAT = "%a %Y-%m-%d %H:%M"
 
 # Evaluated in the browser; yields "granted"/"denied"/"default", or
 # "insecure"/"unsupported" if the browser won't do notifications here at all.
@@ -154,6 +160,10 @@ class _PassTcmds:
     tcmd_count_before: int | None
     tcmd_count_after: int | None
     tcmd_count_delta: int | None
+    pending_tcmd_peak: int | None
+    pending_tcmd_peak_at: datetime | None
+    distinct_tcmds_pending_peak: int | None
+    distinct_tcmds_pending_peak_at: datetime | None
 
 
 @dataclass(slots=True)
@@ -177,9 +187,7 @@ def _pass_status(p: overpasses.Overpass, now: datetime, tcmds: _PassTcmds) -> st
 
 
 def _time_until_aos_str(p: overpasses.Overpass, now: datetime) -> str:
-    if p.aos <= now:
-        return "—"
-    return duration_str(p.aos - now)
+    return age_str(p.aos, now=now)
 
 
 def _tcmds_uplinked_str(status: str, tcmds: _PassTcmds) -> str:
@@ -196,6 +204,23 @@ def _tcmd_counts_str(status: str, tcmds: _PassTcmds) -> str:
         "?" if count is None else f"{count:,}"
         for count in (tcmds.tcmd_count_before, tcmds.tcmd_count_after)
     )
+
+
+def _peak_str(
+    status: str, los: datetime, peak: int | None, peak_at: datetime | None
+) -> str:
+    if status not in _PAST_STATUSES:
+        return "—"
+    if peak is None or peak_at is None:
+        return "?"
+    # The peak can land mid-pass, before LOS.
+    sign = "+" if peak_at >= los else "-"
+    return f"{peak:,} (LOS {sign} {duration_str(abs(peak_at - los))})"
+
+
+def _aos_los_local_str(p: overpasses.Overpass, tz: zoneinfo.ZoneInfo) -> str:
+    aos, los = p.aos.astimezone(tz), p.los.astimezone(tz)
+    return f"{aos:{_LOCAL_DATETIME_FORMAT}} → {los:%H:%M}"
 
 
 def _direction_str(azimuth_deg: float) -> str:
@@ -274,8 +299,7 @@ def _pass_rows(
                 "time_until_aos": _time_until_aos_str(p, now),
                 "aos_utc": p.aos.strftime(_UTC_DATETIME_FORMAT),
                 "los_utc": p.los.strftime(_UTC_DATETIME_FORMAT),
-                "aos_local": p.aos.astimezone(tz).strftime(_LOCAL_DATETIME_FORMAT),
-                "los_local": p.los.astimezone(tz).strftime(_LOCAL_DATETIME_FORMAT),
+                "aos_los_local": _aos_los_local_str(p, tz),
                 "duration": duration_str(p.duration),
                 "max_elevation": f"{p.max_elevation_deg:.1f}°",
                 "direction": (
@@ -284,6 +308,15 @@ def _pass_rows(
                 ),
                 "tcmd_counts": _tcmd_counts_str(status, tcmds),
                 "tcmds_uplinked": _tcmds_uplinked_str(status, tcmds),
+                "pending_tcmd_peak": _peak_str(
+                    status, p.los, tcmds.pending_tcmd_peak, tcmds.pending_tcmd_peak_at
+                ),
+                "distinct_tcmds_pending_peak": _peak_str(
+                    status,
+                    p.los,
+                    tcmds.distinct_tcmds_pending_peak,
+                    tcmds.distinct_tcmds_pending_peak_at,
+                ),
             }
         )
     return rows
@@ -304,7 +337,9 @@ def _passes_table(
             f"{station.altitude_m:.0f} m -- AOS/LOS are when "
             f"{prediction.tle.name} crosses the horizon. TCMDs Uplinked is the change "
             "in the beacons' total "
-            "telecommand count from beacons before AOS vs. after LOS."
+            "telecommand count from beacons before AOS vs. after LOS. The Pending "
+            "columns show the peak of the pending telecommand "
+            "counts from AOS until the next pass."
         ).classes("text-caption text-grey")
 
         if not prediction.passes:
@@ -330,6 +365,18 @@ def _passes_table(
                 "align": "right",
             },
             {
+                "name": "pending_tcmd_peak",
+                "label": "Pending TCMD Count (Peak)",
+                "field": "pending_tcmd_peak",
+                "align": "right",
+            },
+            {
+                "name": "distinct_tcmds_pending_peak",
+                "label": "Distinct Pending TCMDs (Peak)",
+                "field": "distinct_tcmds_pending_peak",
+                "align": "right",
+            },
+            {
                 "name": "max_elevation",
                 "label": "Max Elevation",
                 "field": "max_elevation",
@@ -341,8 +388,11 @@ def _passes_table(
                 "field": "time_until_aos",
                 "align": "right",
             },
-            {"name": "aos_local", "label": f"AOS ({tz.key})", "field": "aos_local"},
-            {"name": "los_local", "label": f"LOS ({tz.key})", "field": "los_local"},
+            {
+                "name": "aos_los_local",
+                "label": f"AOS → LOS ({tz.key})",
+                "field": "aos_los_local",
+            },
             {"name": "aos_utc", "label": "AOS (UTC)", "field": "aos_utc"},
             {"name": "los_utc", "label": "LOS (UTC)", "field": "los_utc"},
             {"name": "duration", "label": "Duration", "field": "duration"},
@@ -359,7 +409,7 @@ def _passes_table(
             rows=_pass_rows(prediction, tz, now, _load_notify_aos()),
             row_key="index",
             pagination=0,
-        ).classes("w-full")
+        ).classes("w-full overpass-table")
         table.props(f":table-row-class-fn={json.dumps(_ROW_CLASS_FN.strip())}")
         table.add_slot(
             "body-cell-status",
@@ -460,7 +510,13 @@ def _tcmds_per_pass(
     return [
         _PassTcmds(*row)
         for row in per_pass.select(
-            "tcmd_count_before", "tcmd_count_after", "tcmd_count_delta"
+            "tcmd_count_before",
+            "tcmd_count_after",
+            "tcmd_count_delta",
+            "pending_tcmd_peak",
+            "pending_tcmd_peak_at",
+            "distinct_tcmds_pending_peak",
+            "distinct_tcmds_pending_peak_at",
         ).iter_rows()
     ]
 
@@ -530,7 +586,7 @@ def build_overpasses_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
     tables: dict[str, ui.table | None] = {"passes": None}
     sent_notifications: set[tuple[datetime, str]] = set()
     app.storage.user.setdefault(_NOTIFY_LEAD_STORAGE_KEY, DEFAULT_NOTIFY_LEAD_MIN)
-    ui.add_css(_ROW_CSS)
+    ui.add_css(_ROW_CSS + _TABLE_CSS)
 
     with page_shell():
         with ui.row().classes("w-full items-center justify-between"):
@@ -680,6 +736,15 @@ def build_overpasses_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
                 "time_until_aos": _time_until_aos_str(p, now),
                 "tcmd_counts": _tcmd_counts_str(status, tcmds),
                 "tcmds_uplinked": _tcmds_uplinked_str(status, tcmds),
+                "pending_tcmd_peak": _peak_str(
+                    status, p.los, tcmds.pending_tcmd_peak, tcmds.pending_tcmd_peak_at
+                ),
+                "distinct_tcmds_pending_peak": _peak_str(
+                    status,
+                    p.los,
+                    tcmds.distinct_tcmds_pending_peak,
+                    tcmds.distinct_tcmds_pending_peak_at,
+                ),
             }
             if any(row[k] != v for k, v in fresh.items()):
                 row.update(fresh)
