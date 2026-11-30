@@ -183,7 +183,8 @@ class Step8Args:
 class Step9Args:
     """Step 9: clean mpi_frames' pixels as simple_sat_ops' MPI viewer does
     (each cleaning step's result a column, plus one for its night reference
-    cleaning and one for that against a fixed calibration) into
+    cleaning, one for that against a fixed calibration, and one of raw counts
+    stitched across re-zeros) into
     mpi_frames_cleaned."""
 
 

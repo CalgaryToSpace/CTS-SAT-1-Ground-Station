@@ -286,7 +286,9 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "pixels_clean_night_reference is the alternative cleaning, against "
             "a background measured in the dark instead of steps 2 and 3. "
             "pixels_clean_fixed_calibration is the same cleaning against a "
-            "stored copy of that background, so needs no other recording."
+            "stored copy of that background, so needs no other recording. "
+            "pixels_stitched_raw is raw counts with only the instrument's "
+            "re-zeroing every 256 frames taken out, no background subtracted."
         ),
         filename=step_9_pipeline.OUTPUT_FILENAME,
         time_column="collected_at",
