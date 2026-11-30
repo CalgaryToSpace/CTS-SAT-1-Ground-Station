@@ -10,6 +10,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
     cleaning,
+    stitched,
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
     pipeline as step_9_pipeline,
@@ -154,6 +155,7 @@ def test_run_writes_frames_with_each_steps_pixels(tmp_path: Path) -> None:
         *frames.columns,
         *step_9_pipeline.CLEANED_PIXEL_COLUMNS,
         step_9_pipeline.NIGHT_REFERENCE_COLUMN,
+        step_9_pipeline.STITCHED_RAW_COLUMN,
     ]
     assert out["frame_counter"].to_list() == list(range(n))
     assert out["pixels"].to_list() == frames["pixels"].to_list()
@@ -351,3 +353,46 @@ def test_mpi_vis_shows_the_night_reference() -> None:
     value = strip.pixel_value(300, 48 + 32)
     assert value is not None
     assert abs(value - 2500) < 0.2
+
+
+def test_stitching_joins_the_re_zeros_and_keeps_everything_else() -> None:
+    n = 4 * _KEY_EVERY
+    sent, counter, tv = _recording(n, bump_frame=600)
+    # `_recording`'s raw counts.
+    raw = 18_000 + 0.5 * counter[:, None] + 3.0 * np.arange(_NPIX)[None, :]
+    raw[600, 30:35] += 500
+    keys = np.arange(_KEY_EVERY, n, _KEY_EVERY)
+    # As in flight: each estimate reads an even amount off what was taken off.
+    sent[keys] += np.array([-200.0, 100.0, -150.0])[:, None]
+
+    out = stitched.stitch_raw_counts(sent, counter, tv, np.zeros(n, dtype=int))
+
+    assert np.isfinite(out).all()  # The range ahead of the first is put back.
+    # Raw counts up to one constant: drift, tilt and the bump all kept, no
+    # steps. Within 20 DN: matching across each estimate lags the 0.5 DN/frame
+    # drift by ~5 DN.
+    offset = np.delete(out - raw, keys, axis=0)
+    assert np.ptp(offset) < 20
+    assert abs(out[600, 32] - out[599, 32] - 500.5) < 1
+
+
+def test_mpi_vis_shows_stitched_raw() -> None:
+    frames = step_9_pipeline.add_cleaned_pixels(_frames_df(3 * _KEY_EVERY, 300))
+    assert frames[step_9_pipeline.STITCHED_RAW_COLUMN].is_not_null().all()
+    strip = mpi_strip.render_strip(frames, mode="stitched_raw")
+    assert strip is not None
+    value = strip.pixel_value(300, 0)
+    assert value is not None
+    assert abs(value - (18_000 + 0.5 * 300)) < 20
+
+
+def test_mpi_vis_shows_stitched_raw_minus_median() -> None:
+    frames = step_9_pipeline.add_cleaned_pixels(_frames_df(3 * _KEY_EVERY, 300))
+    stitched_strip = mpi_strip.render_strip(frames, mode="stitched_raw")
+    strip = mpi_strip.render_strip(frames, mode="stitched_minus_median")
+    assert stitched_strip is not None
+    assert strip is not None
+    values = stitched_strip.pixel_values
+    np.testing.assert_allclose(
+        strip.pixel_values, values - np.nanmedian(values, axis=0), equal_nan=True
+    )

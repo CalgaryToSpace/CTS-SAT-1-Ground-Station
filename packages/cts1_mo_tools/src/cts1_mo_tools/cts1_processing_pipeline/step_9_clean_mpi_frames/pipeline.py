@@ -13,6 +13,9 @@ cleaning steps (see `cleaning.py` for what each does), as JSON arrays like
 * `pixels_clean_night_reference`: the other cleaning (`night_reference.py`),
   against a background measured in the dark in place of steps 2 and 3. Null
   for a pixel range or integration period with no such background.
+* `pixels_stitched_raw`: raw counts with only the instrument's re-zeroing
+  taken out (`stitched.py`), no background subtracted. Null for a recording
+  with no background estimate.
 
 Each is null for a frame that has no value at that step. A frame's cleaned
 values depend on its neighbours (back to its range's background estimate, up
@@ -32,6 +35,7 @@ __all__ = [
     "DEFAULT_DATA_DIR",
     "NIGHT_REFERENCE_COLUMN",
     "OUTPUT_FILENAME",
+    "STITCHED_RAW_COLUMN",
     "add_cleaned_pixels",
     "pixel_matrix",
     "run",
@@ -48,7 +52,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
     pipeline as step_6_pipeline,
 )
 
-from . import cleaning, night_reference
+from . import cleaning, night_reference, stitched
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -67,6 +71,8 @@ CLEANED_PIXEL_COLUMNS = (
 # The column the night reference cleaning adds: an alternative to steps 2
 # and 3, so not one of the steps above.
 NIGHT_REFERENCE_COLUMN = "pixels_clean_night_reference"
+# The column of raw counts stitched across the instrument's re-zeroing.
+STITCHED_RAW_COLUMN = "pixels_stitched_raw"
 # Cleaned values are written to this many decimal places (raw ones are whole
 # DN, so this is well under their precision).
 _DECIMALS = 1
@@ -181,33 +187,46 @@ def _night_reference_pixels(
 
 def add_cleaned_pixels(frames: pl.DataFrame) -> pl.DataFrame:
     """`frames` (`mpi_frames.parquet`'s rows) sorted by recording then frame
-    counter, with `CLEANED_PIXEL_COLUMNS` and `NIGHT_REFERENCE_COLUMN` added --
+    counter, with `CLEANED_PIXEL_COLUMNS`, `NIGHT_REFERENCE_COLUMN` and
+    `STITCHED_RAW_COLUMN` added --
     see the module docstring.
     """
     frames = frames.sort(*_SORT_COLUMNS)
     if frames.is_empty():
         return frames.with_columns(
             pl.lit(None, dtype=pl.String).alias(c)
-            for c in (*CLEANED_PIXEL_COLUMNS, NIGHT_REFERENCE_COLUMN)
+            for c in (
+                *CLEANED_PIXEL_COLUMNS,
+                NIGHT_REFERENCE_COLUMN,
+                STITCHED_RAW_COLUMN,
+            )
         )
     first_pixel, pixels = pixel_matrix(frames)
     recording = (
         frames["collection_started_at"].rank("dense").to_numpy().astype(np.int64)
     )
+    counter = frames["frame_counter"].to_numpy().astype(np.int64)
+    target_voltage = (
+        frames["inner_dome_voltage_setting"].fill_null(-1).to_numpy()
+    ).astype(np.int64)
     cleaned = cleaning.clean_pixels(
-        pixels,
-        counter=frames["frame_counter"].to_numpy().astype(np.int64),
-        target_voltage=(
-            frames["inner_dome_voltage_setting"].fill_null(-1).to_numpy()
-        ).astype(np.int64),
-        recording=recording,
+        pixels, counter=counter, target_voltage=target_voltage, recording=recording
     )
     by_night_reference = _night_reference_pixels(frames, pixels, first_pixel, recording)
+    by_stitching = stitched.stitch_raw_counts(
+        pixels, counter, target_voltage, recording
+    )
     return frames.with_columns(
         pl.Series(name, _to_json(values, frames, first_pixel), dtype=pl.String)
         for name, values in zip(
-            (*CLEANED_PIXEL_COLUMNS, NIGHT_REFERENCE_COLUMN),
-            (cleaned.step_1, cleaned.step_2, cleaned.step_3, by_night_reference),
+            (*CLEANED_PIXEL_COLUMNS, NIGHT_REFERENCE_COLUMN, STITCHED_RAW_COLUMN),
+            (
+                cleaned.step_1,
+                cleaned.step_2,
+                cleaned.step_3,
+                by_night_reference,
+                by_stitching,
+            ),
             strict=True,
         )
     )
@@ -245,5 +264,6 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
     logger.info(
         f"Done. {result.height:,} MPI frame(s) written to {out_path}, with "
         f"cleaned pixels for {counts}, night reference: "
-        f"{result[NIGHT_REFERENCE_COLUMN].is_not_null().sum():,}."
+        f"{result[NIGHT_REFERENCE_COLUMN].is_not_null().sum():,}, stitched raw: "
+        f"{result[STITCHED_RAW_COLUMN].is_not_null().sum():,}."
     )

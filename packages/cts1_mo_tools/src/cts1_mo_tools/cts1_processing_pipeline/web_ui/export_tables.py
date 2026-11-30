@@ -284,7 +284,9 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "(also detrended across the strip) and pixels_clean_step_3 (also "
             "a local, sliding background subtracted -- fully cleaned). "
             "pixels_clean_night_reference is the alternative cleaning, against "
-            "a background measured in the dark instead of steps 2 and 3."
+            "a background measured in the dark instead of steps 2 and 3. "
+            "pixels_stitched_raw is raw counts with only the instrument's "
+            "re-zeroing every 256 frames taken out, no background subtracted."
         ),
         filename=step_9_pipeline.OUTPUT_FILENAME,
         time_column="collected_at",

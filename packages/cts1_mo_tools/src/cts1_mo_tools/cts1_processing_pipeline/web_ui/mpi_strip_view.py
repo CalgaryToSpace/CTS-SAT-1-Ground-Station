@@ -93,12 +93,19 @@ _ScrollAnchor = tuple[float, float]
 _MIN_TICK_GAP_FRACTION = 0.7
 # "Value Processing" choices. `_CLEANED` shows the frames as cleaned by
 # step 9, as far as the "Cleaning Steps Applied" choice (`_CLEAN_STEPS`) says;
-# `_NIGHT_REFERENCE`, as cleaned by its other method, which has no such choice.
+# `_NIGHT_REFERENCE`, as cleaned by its other method, which has no such choice;
+# `_STITCHED_RAW`, the raw counts with only the instrument's re-zeroing out.
 _CLEANED = "cleaned"
 _NIGHT_REFERENCE: mpi_strip.IntensityMode = "clean_night_reference"
+_STITCHED_RAW: mpi_strip.IntensityMode = "stitched_raw"
+_STITCHED_MINUS_MEDIAN: mpi_strip.IntensityMode = "stitched_minus_median"
+_MINUS_MEDIAN_MODES = ("minus_median", _STITCHED_MINUS_MEDIAN)
+_STITCHED_MODES = (_STITCHED_RAW, _STITCHED_MINUS_MEDIAN)
 _PROCESSING: dict[str, str] = {
     "raw": "Raw DN",
+    _STITCHED_RAW: "Raw, stitched",
     "minus_median": "Minus each pixel's median",
+    _STITCHED_MINUS_MEDIAN: "Raw, stitched, minus each pixel's median",
     _CLEANED: "Cleaned",
     _NIGHT_REFERENCE: "Cleaned (night reference)",
 }
@@ -168,6 +175,17 @@ _NIGHT_REFERENCE_STEP_TEXTS: tuple[tuple[str, str], ...] = (
         f"ten pixels at each end is then set to {_PEDESTAL_TEXT}.",
     ),
 )
+# The stitched raw view's steps, likewise.
+_STITCHED_RAW_STEP_TEXTS: tuple[tuple[str, str], ...] = (
+    _NIGHT_REFERENCE_STEP_TEXTS[0],
+    (
+        "Match the levels",
+        "The background frames read a nearly even 80-200 DN off their "
+        "neighbours, so the strip still steps at each one. Each block's "
+        "level is matched to the one before it, keeping the first block's "
+        "raw counts.",
+    ),
+)
 _RANGES: dict[mpi_strip.IntensityRange, str] = {
     "typical": "Scale to typical frames",
     "full": "Scale to all frames",
@@ -194,6 +212,26 @@ def _band_value_text(band: mpi_strip.Band, value: Any) -> str:
         return f"{band.label}: ?"
     unit = f" {band.unit}" if band.unit else ""
     return f"{band.label}: {value:{band.format}}{unit}"
+
+
+def _pixel_value_text(mode: mpi_strip.IntensityMode, value: float | None) -> str:
+    """A pixel's value in the readout, as `mode` shows it."""
+    if value is None:
+        return "none"
+    if mode in _MINUS_MEDIAN_MODES:
+        number = f"{value:+.0f}"
+    elif mode == _NIGHT_REFERENCE or mode in _CLEAN_STEPS:
+        number = f"{value:.1f}"
+    else:
+        number = f"{value:.0f}"
+    suffixes = {
+        "minus_median": " vs its median",
+        _STITCHED_MINUS_MEDIAN: " vs its median (raw, stitched)",
+        _STITCHED_RAW: " (raw, stitched)",
+        _NIGHT_REFERENCE: " (cleaned, night reference)",
+        **{m: f" (cleaned, {steps})" for m, steps in _CLEAN_STEPS.items()},
+    }
+    return f"{number} DN{suffixes.get(mode, '')}"
 
 
 def _readout_lines(
@@ -228,17 +266,7 @@ def _readout_lines(
         lines.append(("Pixel: -", False))
     else:
         value = strip.pixel_value(column.frame_index, pixel)
-        if value is None:
-            text = f"Pixel {pixel}: none"
-        elif mode == "minus_median":
-            text = f"Pixel {pixel}: {value:+.0f} DN vs its median"
-        elif mode == _NIGHT_REFERENCE:
-            text = f"Pixel {pixel}: {value:.1f} DN (cleaned, night reference)"
-        elif mode in _CLEAN_STEPS:
-            text = f"Pixel {pixel}: {value:.1f} DN (cleaned, {_CLEAN_STEPS[mode]})"
-        else:
-            text = f"Pixel {pixel}: {value:.0f} DN"
-        lines.append((text, True))
+        lines.append((f"Pixel {pixel}: {_pixel_value_text(mode, value)}", True))
     band = strip.band_at(image_y)
     lines += [
         (
@@ -572,7 +600,7 @@ def _strip_body(  # noqa: PLR0913
     """
     fit = zoom is None
     with ui.row().classes("w-full items-center gap-6"):
-        suffix = " vs median" if mode == "minus_median" else ""
+        suffix = " vs median" if mode in _MINUS_MEDIAN_MODES else ""
         _legend(
             mpi_strip.INTENSITY_GRADIENT_CSS,
             f"{strip.intensity_low:,.0f} DN{suffix}",
@@ -854,6 +882,28 @@ def _cleaning_explanation() -> None:
         )
 
 
+def _stitched_raw_explanation() -> None:
+    """What the stitched raw view shows."""
+    with ui.column().classes("w-full gap-3 p-2"):
+        _paragraph(
+            "Every 256 frames the MPI keeps a frame (a bright stripe in Raw "
+            "DN) as its new background and subtracts it from every frame "
+            f"after it, so the strip snaps back to {_PEDESTAL_TEXT} however "
+            "far it had drifted. This view undoes that and nothing else: the "
+            "counts the detector measured, with their noise, fixed pattern, "
+            "temperature drift and any ion signal, on one continuous scale."
+        )
+        _step_cards(_STITCHED_RAW_STEP_TEXTS)
+        ui.label("Limits").classes("text-sm font-bold")
+        _paragraph(
+            "The level is matched over the 10 frames either side of each "
+            "background frame, so a real change in the signal right there is "
+            "taken out with the jump. A block with no frames on one side "
+            "keeps the background frame's level; a recording with no "
+            "background frame at all is left blank."
+        )
+
+
 def _night_reference_explanation() -> None:
     """What the night reference view shows, and what it can't be trusted on."""
     with ui.column().classes("w-full gap-3 p-2"):
@@ -1062,6 +1112,17 @@ class _MpiStripView:
                     )
                 ):
                     _night_reference_explanation()
+                with (
+                    ui.expansion("How stitching works", icon="info", value=False)
+                    .props("dense")
+                    .classes("w-full border rounded")
+                    .bind_visibility_from(
+                        processing_toggle,
+                        "value",
+                        backward=lambda v: v in _STITCHED_MODES,
+                    )
+                ):
+                    _stitched_raw_explanation()
                 self._metadata = ui.column().classes("w-full gap-0")
                 self._body = ui.column().classes("w-full gap-2")
         self._viewer = _StripViewer(
@@ -1320,12 +1381,17 @@ class _StripViewer:
                 return
         self._body.clear()
         with self._body:
-            if mode in mpi_strip.CLEANED_MODE_COLUMNS and not strip.has_pixel_values:
+            if (
+                mode in mpi_strip.CLEANED_MODE_COLUMNS or mode == _STITCHED_MINUS_MEDIAN
+            ) and not strip.has_pixel_values:
                 why = (
                     "the night reference needs pixels "
                     f"{_NIGHT_REFERENCE_PIXELS_TEXT}, integration period 260 or "
                     "1000, and a background frame in the recording. Otherwise, "
                     if mode == _NIGHT_REFERENCE
+                    else "stitching needs a background frame in the recording. "
+                    "Otherwise, "
+                    if mode in _STITCHED_MODES
                     else ""
                 )
                 ui.label(
