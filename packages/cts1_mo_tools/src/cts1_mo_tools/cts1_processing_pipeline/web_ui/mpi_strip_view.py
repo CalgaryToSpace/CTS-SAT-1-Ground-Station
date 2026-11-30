@@ -354,6 +354,10 @@ def _readout_lines(
     lines = [
         (f"Frame {column.frame_counter}", False),
         (
+            f"File offset: {frame['file_offset']:,} B (0x{frame['file_offset']:X})",
+            False,
+        ),
+        (
             f"{frame['collected_at']:%Y-%m-%d} {_time_text(frame['collected_at'])} UTC",
             False,
         ),
