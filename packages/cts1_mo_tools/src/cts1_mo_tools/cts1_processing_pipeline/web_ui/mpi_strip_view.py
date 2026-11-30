@@ -281,9 +281,9 @@ _SETTING_OPTIONS: dict[str, dict[Any, str]] = {
     "range": _RANGES,
 }
 _DEFAULT_SETTINGS: dict[str, Any] = {
-    "values": "raw",
+    "values": _CLEANED,
     "baseline": "keep",
-    "method": _LOCAL_BACKGROUND,
+    "method": _FIXED_CALIBRATION,
     "clean_step": _DEFAULT_CLEAN_STEP,
     "range": "typical",
 }
@@ -293,9 +293,22 @@ _LABEL_COLUMN_WIDTH = "17rem"
 # A faint divider between a toggle's adjacent options, which otherwise run
 # together into one line of text. Translucent grey, so it suits dark mode too.
 _TOGGLE_CLASS = "mpi-vis-toggle"
+# The hover readout: a tooltip following the mouse over the strip.
+_READOUT_CLASS = "mpi-strip-readout"
 _TOGGLE_CSS = f"""
     .{_TOGGLE_CLASS} > .q-btn + .q-btn {{
         border-left: 1px solid rgba(128, 128, 128, 0.3);
+    }}
+    .{_READOUT_CLASS} {{
+        position: fixed; z-index: 6000; pointer-events: none; display: none;
+        padding: 0.5rem 0.75rem; border-radius: 6px; max-width: 28rem;
+        background: white; border: 1px solid rgba(128, 128, 128, 0.4);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+    }}
+    .body--dark .{_READOUT_CLASS} {{ background: var(--q-dark); }}
+    .{_READOUT_CLASS}[data-pinned] {{
+        pointer-events: auto; user-select: text; cursor: text;
+        border: 2px solid var(--q-primary);
     }}
 """
 
@@ -353,6 +366,10 @@ def _readout_lines(
     frame = frames[column.frame_index]
     lines = [
         (f"Frame {column.frame_counter}", False),
+        (
+            f"File offset: {frame['file_offset']:,} B (0x{frame['file_offset']:X})",
+            False,
+        ),
         (
             f"{frame['collected_at']:%Y-%m-%d} {_time_text(frame['collected_at'])} UTC",
             False,
@@ -745,15 +762,11 @@ def _strip_body(  # noqa: PLR0913
             "No ADCS attitude or magnetic field beacons during this recording."
         ).classes("text-caption text-grey")
 
-    # Tall enough for a full readout (frame, time, pixel, every band, timing),
-    # so the page's height -- and so its vertical scroll -- doesn't change
-    # as the readout does, nor when a re-render resets it.
-    readout_lines = 4 + len(mpi_strip.BANDS)
-    readout = (
-        ui.html("Hover over the strip for each frame's values.")
-        .classes("font-mono text-sm w-full")
-        .style(f"min-height: {readout_lines * 1.25}rem")
-    )
+    ui.label(
+        "Hover over the strip for each frame's values; "
+        "click to pin them (to select and copy), click again or Escape to unpin."
+    ).classes("text-caption text-grey")
+    readout = ui.html("").classes(f"{_READOUT_CLASS} font-mono text-sm")
 
     def on_mouse(e: GenericEventArguments) -> None:
         lines = _readout_lines(
@@ -766,10 +779,11 @@ def _strip_body(  # noqa: PLR0913
         # them (when the server's busy, e.g. the pipeline's running, and
         # catches up on a backlog of mouse events) ties up the browser's
         # main thread -- freezing the crosshair, which is drawn there.
+        content = orjson.dumps(_readout_html(lines)).decode()
         readout.client.run_javascript(
             f"""(() => {{
                 const el = getHtmlElement({readout.id});
-                if (el) el.innerHTML = {orjson.dumps(_readout_html(lines)).decode()};
+                if (el && !el.dataset.pinned) el.innerHTML = {content};
             }})()"""
         )
 
@@ -782,10 +796,45 @@ def _strip_body(  # noqa: PLR0913
         js_handler=f"""(e) => {{
             const r = getHtmlElement({canvas.id}).getBoundingClientRect();
             if (!r.width || !r.height) return;
+            // Placed here, not on the server, so it keeps up with the mouse;
+            // flipped to the cursor's other side near the window's edges.
+            const tip = getHtmlElement({readout.id});
+            if (tip && tip.dataset.pinned) return;  // Frozen till unpinned.
+            if (tip) {{
+                tip.style.display = 'block';
+                const gap = 16;
+                let x = e.clientX + gap, y = e.clientY + gap;
+                if (x + tip.offsetWidth > window.innerWidth) {{
+                    x = e.clientX - gap - tip.offsetWidth;
+                }}
+                if (y + tip.offsetHeight > window.innerHeight) {{
+                    y = Math.max(0, e.clientY - gap - tip.offsetHeight);
+                }}
+                tip.style.left = x + 'px';
+                tip.style.top = y + 'px';
+            }}
             emit({{
                 image_x: (e.clientX - r.left) * {strip.width} / r.width,
                 image_y: (e.clientY - r.top) * {strip.height} / r.height,
             }});
+        }}""",
+    )
+    canvas.on(
+        "mouseleave",
+        js_handler=f"""() => {{
+            const tip = getHtmlElement({readout.id});
+            if (tip && !tip.dataset.pinned) tip.style.display = 'none';
+        }}""",
+    )
+    # Pin the readout where it is, for copying from; a second click unpins
+    # it, and the next mousemove brings it back under the mouse.
+    canvas.on(
+        "click",
+        js_handler=f"""() => {{
+            const tip = getHtmlElement({readout.id});
+            if (!tip || tip.style.display !== 'block') return;
+            if (tip.dataset.pinned) delete tip.dataset.pinned;
+            else tip.dataset.pinned = '1';
         }}""",
     )
     return scroller
@@ -1585,6 +1634,19 @@ def build_mpi_vis_page(data_dir: Path, *, collection: str | None = None) -> None
     newest collection with any frames downlinked.
     """
     ui.add_css(_TOGGLE_CSS)
+    # Escape unpins the hover readout (see `_strip_body`); once per page, by
+    # class, so it outlives the strip's re-renders.
+    ui.add_head_html(f"""<script>
+        document.addEventListener('keydown', (e) => {{
+            if (e.key !== 'Escape') return;
+            for (const tip of document.querySelectorAll(
+                '.{_READOUT_CLASS}[data-pinned]'
+            )) {{
+                delete tip.dataset.pinned;
+                tip.style.display = 'none';
+            }}
+        }});
+    </script>""")
     with page_shell():
         ui.label("MPI Vis").classes("text-2xl font-bold")
         view = _MpiStripView(data_dir)
