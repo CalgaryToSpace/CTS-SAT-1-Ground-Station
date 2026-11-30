@@ -400,7 +400,10 @@ def latest_beacons(
     lf = _scan_beacons(path, packet_types=packet_types)
     if lf is None:
         return pl.DataFrame()
-    return newest_rows(lf, n, column=BEACON_TIME_COLUMN)
+    # The raw column `BEACON_TIME_COLUMN` is derived from (same order): a filter
+    # on the derived one can't push into the scan, so it decodes every column
+    # of every beacon in the mission.
+    return newest_rows(lf, n, column="unix_epoch_time_ms")
 
 
 @cached(TTLCache(maxsize=3, ttl=_CACHE_TTL_SECONDS), lock=threading.Lock())
