@@ -281,9 +281,9 @@ _SETTING_OPTIONS: dict[str, dict[Any, str]] = {
     "range": _RANGES,
 }
 _DEFAULT_SETTINGS: dict[str, Any] = {
-    "values": "raw",
+    "values": _CLEANED,
     "baseline": "keep",
-    "method": _LOCAL_BACKGROUND,
+    "method": _FIXED_CALIBRATION,
     "clean_step": _DEFAULT_CLEAN_STEP,
     "range": "typical",
 }

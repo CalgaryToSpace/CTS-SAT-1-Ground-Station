@@ -59,16 +59,24 @@ def test_next_zoom_short_collection(
 @pytest.mark.parametrize(
     ("changes", "mode"),
     [
-        ({}, "raw"),
+        ({}, "clean_fixed_calibration"),
         # Raw DN has no baseline choice.
-        ({"baseline": "minus_median"}, "raw"),
+        ({"values": "raw", "baseline": "minus_median"}, "raw"),
         ({"values": "levels_restored"}, "levels_restored"),
         (
             {"values": "levels_restored", "baseline": "minus_median"},
             "levels_restored_minus_median",
         ),
-        ({"values": "cleaned"}, "clean_step_3"),
-        ({"values": "cleaned", "clean_step": "clean_step_1"}, "clean_step_1"),
+        ({"values": "cleaned"}, "clean_fixed_calibration"),
+        ({"values": "cleaned", "method": "local_background"}, "clean_step_3"),
+        (
+            {
+                "values": "cleaned",
+                "method": "local_background",
+                "clean_step": "clean_step_1",
+            },
+            "clean_step_1",
+        ),
         (
             {"values": "cleaned", "method": "clean_night_reference"},
             "clean_night_reference",
@@ -83,7 +91,10 @@ def test_next_zoom_short_collection(
             "clean_fixed_calibration",
         ),
         # A hidden choice is kept, but changes nothing.
-        ({"baseline": "minus_median", "values": "cleaned"}, "clean_step_3"),
+        (
+            {"baseline": "minus_median", "values": "cleaned"},
+            "clean_fixed_calibration",
+        ),
     ],
 )
 def test_each_choice_picks_a_mode(changes: dict[str, Any], mode: str) -> None:
@@ -112,7 +123,7 @@ def test_every_mode_can_be_picked() -> None:
     [None, "junk", {"values": "clean_night_reference"}, {"range": "huge", "values": 3}],
 )
 def test_stale_saved_settings_fall_back_to_defaults(saved: Any) -> None:
-    assert _mode_for(_valid_settings(saved)) == "raw"
+    assert _mode_for(_valid_settings(saved)) == "clean_fixed_calibration"
     assert _valid_settings(saved)["range"] == "typical"
 
 
