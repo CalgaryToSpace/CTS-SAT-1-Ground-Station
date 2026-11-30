@@ -10,6 +10,8 @@ from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
     cleaning,
+    fixed_calibration,
+    levels_restored,
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
     pipeline as step_9_pipeline,
@@ -154,6 +156,8 @@ def test_run_writes_frames_with_each_steps_pixels(tmp_path: Path) -> None:
         *frames.columns,
         *step_9_pipeline.CLEANED_PIXEL_COLUMNS,
         step_9_pipeline.NIGHT_REFERENCE_COLUMN,
+        step_9_pipeline.FIXED_CALIBRATION_COLUMN,
+        step_9_pipeline.LEVELS_RESTORED_COLUMN,
     ]
     assert out["frame_counter"].to_list() == list(range(n))
     assert out["pixels"].to_list() == frames["pixels"].to_list()
@@ -351,3 +355,89 @@ def test_mpi_vis_shows_the_night_reference() -> None:
     value = strip.pixel_value(300, 48 + 32)
     assert value is not None
     assert abs(value - 2500) < 0.2
+
+
+def _reference_frames(frames: pl.DataFrame):  # noqa: ANN202 -- a private type.
+    """`frames` as the night reference and fixed calibration read them."""
+    frames = frames.sort("collection_started_at", "frame_counter")
+    first_pixel, pixels = step_9_pipeline.pixel_matrix(frames)
+    recording = (
+        frames["collection_started_at"].rank("dense").to_numpy().astype(np.int64)
+    )
+    *_, reference = step_9_pipeline.reference_frames(
+        frames, pixels, first_pixel, recording
+    )
+    assert reference is not None
+    return reference
+
+
+def test_fixed_calibration_matches_the_night_reference_on_its_own() -> None:
+    lit = _night_frames(_LIT_AT, 1500, signal=500)
+    stored = json.loads(
+        json.dumps(
+            fixed_calibration.fit_calibration(
+                _reference_frames(pl.concat(_dark_recordings()))
+            )
+        )
+    )
+    alone = fixed_calibration.clean_with_fixed_calibration(
+        _reference_frames(lit), fixed_calibration.backgrounds_from(stored)
+    )
+    night = _night_reference_values(pl.concat([*_dark_recordings(), lit]), _LIT_AT)
+    np.testing.assert_allclose(alone, night, atol=0.2)
+
+
+def test_fixed_calibration_needs_no_other_recording() -> None:
+    cleaned = step_9_pipeline.add_cleaned_pixels(_night_frames(_LIT_AT, 1500))
+    assert cleaned[step_9_pipeline.NIGHT_REFERENCE_COLUMN].is_null().all()
+    assert cleaned[step_9_pipeline.FIXED_CALIBRATION_COLUMN].is_not_null().all()
+
+
+def test_stored_calibration_covers_both_periods() -> None:
+    stored = json.loads(fixed_calibration.CALIBRATION_PATH.read_text())
+    assert set(stored["backgrounds"]) == {"260", "1000"}
+    for bg in stored["backgrounds"].values():
+        assert len(bg["pattern"]) == len(bg["per_count"]) == _NPIX
+
+
+def test_restoring_levels_joins_the_re_zeros_and_keeps_everything_else() -> None:
+    n = 4 * _KEY_EVERY
+    sent, counter, tv = _recording(n, bump_frame=600)
+    # `_recording`'s raw counts.
+    raw = 18_000 + 0.5 * counter[:, None] + 3.0 * np.arange(_NPIX)[None, :]
+    raw[600, 30:35] += 500
+    keys = np.arange(_KEY_EVERY, n, _KEY_EVERY)
+    # As in flight: each estimate reads an even amount off what was taken off.
+    sent[keys] += np.array([-200.0, 100.0, -150.0])[:, None]
+
+    out = levels_restored.restore_levels(sent, counter, tv, np.zeros(n, dtype=int))
+
+    assert np.isfinite(out).all()  # The range ahead of the first is put back.
+    # Raw counts up to one constant: drift, tilt and the bump all kept, no
+    # steps. Within 20 DN: matching across each estimate lags the 0.5 DN/frame
+    # drift by ~5 DN.
+    offset = np.delete(out - raw, keys, axis=0)
+    assert np.ptp(offset) < 20
+    assert abs(out[600, 32] - out[599, 32] - 500.5) < 1
+
+
+def test_mpi_vis_shows_levels_restored() -> None:
+    frames = step_9_pipeline.add_cleaned_pixels(_frames_df(3 * _KEY_EVERY, 300))
+    assert frames[step_9_pipeline.LEVELS_RESTORED_COLUMN].is_not_null().all()
+    strip = mpi_strip.render_strip(frames, mode="levels_restored")
+    assert strip is not None
+    value = strip.pixel_value(300, 0)
+    assert value is not None
+    assert abs(value - (18_000 + 0.5 * 300)) < 20
+
+
+def test_mpi_vis_shows_levels_restored_minus_median() -> None:
+    frames = step_9_pipeline.add_cleaned_pixels(_frames_df(3 * _KEY_EVERY, 300))
+    restored_strip = mpi_strip.render_strip(frames, mode="levels_restored")
+    strip = mpi_strip.render_strip(frames, mode="levels_restored_minus_median")
+    assert restored_strip is not None
+    assert strip is not None
+    values = restored_strip.pixel_values
+    np.testing.assert_allclose(
+        strip.pixel_values, values - np.nanmedian(values, axis=0), equal_nan=True
+    )

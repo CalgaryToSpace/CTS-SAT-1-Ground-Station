@@ -13,13 +13,20 @@ cleaning steps (see `cleaning.py` for what each does), as JSON arrays like
 * `pixels_clean_night_reference`: the other cleaning (`night_reference.py`),
   against a background measured in the dark in place of steps 2 and 3. Null
   for a pixel range or integration period with no such background.
+* `pixels_clean_fixed_calibration`: the night reference's cleaning against
+  a stored background (`fixed_calibration.py`) rather than one fitted each
+  run, so each recording is cleaned from its own frames alone. Null where
+  the night reference's would be for want of pixels or period.
+* `pixels_raw_levels_restored`: raw counts with only the instrument's re-zeroing
+  taken out (`levels_restored.py`), no background subtracted. Null for a recording
+  with no background estimate.
 
 Each is null for a frame that has no value at that step. A frame's cleaned
 values depend on its neighbours (back to its range's background estimate, up
 to 256 frames before it, and the sweeps either side), so they can change as
 more of a recording is downlinked: the whole file is recomputed every run,
 like step 6's. The night reference's also change if more of the recordings
-it's measured on is downlinked.
+it's measured on is downlinked; the fixed calibration's don't.
 
 Each frame collection (`collection_started_at`, from step 6) is cleaned on
 its own, as the frame counter restarts with every recording.
@@ -30,10 +37,14 @@ from __future__ import annotations
 __all__ = [
     "CLEANED_PIXEL_COLUMNS",
     "DEFAULT_DATA_DIR",
+    "FIXED_CALIBRATION_COLUMN",
+    "LEVELS_RESTORED_COLUMN",
     "NIGHT_REFERENCE_COLUMN",
     "OUTPUT_FILENAME",
+    "SORT_COLUMNS",
     "add_cleaned_pixels",
     "pixel_matrix",
+    "reference_frames",
     "run",
 ]
 
@@ -48,9 +59,10 @@ from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
     pipeline as step_6_pipeline,
 )
 
-from . import cleaning, night_reference
+from . import cleaning, fixed_calibration, levels_restored, night_reference
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     import numpy.typing as npt
@@ -67,11 +79,16 @@ CLEANED_PIXEL_COLUMNS = (
 # The column the night reference cleaning adds: an alternative to steps 2
 # and 3, so not one of the steps above.
 NIGHT_REFERENCE_COLUMN = "pixels_clean_night_reference"
+# The column the fixed calibration cleaning adds: the night reference's, but
+# against a stored background, so no other recording is needed.
+FIXED_CALIBRATION_COLUMN = "pixels_clean_fixed_calibration"
+# The column of raw counts with the instrument's re-zeroing undone.
+LEVELS_RESTORED_COLUMN = "pixels_raw_levels_restored"
 # Cleaned values are written to this many decimal places (raw ones are whole
 # DN, so this is well under their precision).
 _DECIMALS = 1
 # The order frames are cleaned in: by recording, then frame counter.
-_SORT_COLUMNS = ("collection_started_at", "frame_counter", "collected_at")
+SORT_COLUMNS = ("collection_started_at", "frame_counter", "collected_at")
 
 
 def _pixel_lists(frames: pl.DataFrame, column: str) -> pl.Series:
@@ -139,28 +156,31 @@ def _to_json(
     return out
 
 
-def _night_reference_pixels(
+def reference_frames(
     frames: pl.DataFrame,
     pixels: npt.NDArray[np.float64],
     first_pixel: int,
     recording: npt.NDArray[np.int64],
-) -> npt.NDArray[np.float64]:
-    """`pixels` cleaned against the night reference, laid out likewise --
-    NaN for frames not on exactly the pixels it covers.
+) -> tuple[npt.NDArray[np.bool_], slice, night_reference.ReferenceFrames | None]:
+    """The frames on exactly the pixels the night reference covers (which,
+    where in `pixels` its pixels are, and those frames as it reads them --
+    None if there are none). `frames` sorted, and `pixels`, `first_pixel`
+    and `recording` laid out, as `add_cleaned_pixels` does.
     """
-    out = np.full_like(pixels, np.nan)
     covered = (
         (frames["first_pixel_index"] == night_reference.FIRST_PIXEL)
         & (_pixel_lists(frames, "pixels").list.len() == night_reference.PIXEL_COUNT)
         & frames["board_temperature_c"].is_not_null()
         & frames["integration_period"].is_not_null()
     ).to_numpy()
-    if not covered.any():
-        return out
     start = night_reference.FIRST_PIXEL - first_pixel
     strip = slice(start, start + night_reference.PIXEL_COUNT)
+    if not covered.any():
+        return covered, strip, None
     used = frames.filter(covered)
-    out[covered, strip] = night_reference.clean_with_night_reference(
+    return (
+        covered,
+        strip,
         night_reference.ReferenceFrames(
             pixels=pixels[covered, strip],
             counter=used["frame_counter"].to_numpy().astype(np.int64),
@@ -174,40 +194,83 @@ def _night_reference_pixels(
                 * step_6_pipeline.BOARD_TEMPERATURE_COUNTS_PER_C
             ),
             integration_period=used["integration_period"].to_numpy().astype(np.int64),
-        )
+        ),
     )
+
+
+def _cleaned_on_reference_pixels(
+    frames: pl.DataFrame,
+    pixels: npt.NDArray[np.float64],
+    first_pixel: int,
+    recording: npt.NDArray[np.int64],
+    clean: Callable[[night_reference.ReferenceFrames], npt.NDArray[np.float64]],
+) -> npt.NDArray[np.float64]:
+    """`pixels` cleaned by `clean` (the night reference's, or the fixed
+    calibration's), laid out likewise -- NaN for frames not on exactly the
+    pixels it covers.
+    """
+    out = np.full_like(pixels, np.nan)
+    covered, strip, reference = reference_frames(frames, pixels, first_pixel, recording)
+    if reference is not None:
+        out[covered, strip] = clean(reference)
     return out
 
 
 def add_cleaned_pixels(frames: pl.DataFrame) -> pl.DataFrame:
     """`frames` (`mpi_frames.parquet`'s rows) sorted by recording then frame
-    counter, with `CLEANED_PIXEL_COLUMNS` and `NIGHT_REFERENCE_COLUMN` added --
+    counter, with `CLEANED_PIXEL_COLUMNS`, `NIGHT_REFERENCE_COLUMN` and
+    `FIXED_CALIBRATION_COLUMN` and `LEVELS_RESTORED_COLUMN` added --
     see the module docstring.
     """
-    frames = frames.sort(*_SORT_COLUMNS)
+    frames = frames.sort(*SORT_COLUMNS)
     if frames.is_empty():
         return frames.with_columns(
             pl.lit(None, dtype=pl.String).alias(c)
-            for c in (*CLEANED_PIXEL_COLUMNS, NIGHT_REFERENCE_COLUMN)
+            for c in (
+                *CLEANED_PIXEL_COLUMNS,
+                NIGHT_REFERENCE_COLUMN,
+                FIXED_CALIBRATION_COLUMN,
+                LEVELS_RESTORED_COLUMN,
+            )
         )
     first_pixel, pixels = pixel_matrix(frames)
     recording = (
         frames["collection_started_at"].rank("dense").to_numpy().astype(np.int64)
     )
+    counter = frames["frame_counter"].to_numpy().astype(np.int64)
+    target_voltage = (
+        frames["inner_dome_voltage_setting"].fill_null(-1).to_numpy()
+    ).astype(np.int64)
     cleaned = cleaning.clean_pixels(
-        pixels,
-        counter=frames["frame_counter"].to_numpy().astype(np.int64),
-        target_voltage=(
-            frames["inner_dome_voltage_setting"].fill_null(-1).to_numpy()
-        ).astype(np.int64),
-        recording=recording,
+        pixels, counter=counter, target_voltage=target_voltage, recording=recording
     )
-    by_night_reference = _night_reference_pixels(frames, pixels, first_pixel, recording)
+    on_reference_pixels = (frames, pixels, first_pixel, recording)
+    by_night_reference = _cleaned_on_reference_pixels(
+        *on_reference_pixels, night_reference.clean_with_night_reference
+    )
+    by_fixed_calibration = _cleaned_on_reference_pixels(
+        *on_reference_pixels, fixed_calibration.clean_with_fixed_calibration
+    )
+    by_restoring_levels = levels_restored.restore_levels(
+        pixels, counter, target_voltage, recording
+    )
     return frames.with_columns(
         pl.Series(name, _to_json(values, frames, first_pixel), dtype=pl.String)
         for name, values in zip(
-            (*CLEANED_PIXEL_COLUMNS, NIGHT_REFERENCE_COLUMN),
-            (cleaned.step_1, cleaned.step_2, cleaned.step_3, by_night_reference),
+            (
+                *CLEANED_PIXEL_COLUMNS,
+                NIGHT_REFERENCE_COLUMN,
+                FIXED_CALIBRATION_COLUMN,
+                LEVELS_RESTORED_COLUMN,
+            ),
+            (
+                cleaned.step_1,
+                cleaned.step_2,
+                cleaned.step_3,
+                by_night_reference,
+                by_fixed_calibration,
+                by_restoring_levels,
+            ),
             strict=True,
         )
     )
@@ -245,5 +308,7 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
     logger.info(
         f"Done. {result.height:,} MPI frame(s) written to {out_path}, with "
         f"cleaned pixels for {counts}, night reference: "
-        f"{result[NIGHT_REFERENCE_COLUMN].is_not_null().sum():,}."
+        f"{result[NIGHT_REFERENCE_COLUMN].is_not_null().sum():,}, fixed "
+        f"calibration: {result[FIXED_CALIBRATION_COLUMN].is_not_null().sum():,}, "
+        f"raw levels restored: {result[LEVELS_RESTORED_COLUMN].is_not_null().sum():,}."
     )

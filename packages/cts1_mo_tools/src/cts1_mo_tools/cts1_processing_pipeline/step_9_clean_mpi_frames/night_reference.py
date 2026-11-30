@@ -262,12 +262,25 @@ def _subtract_background(
         warmer = rec.temperature[use, None] - bg.temperature
         drift = bg.level_per_frame * rec.counter[use, None]
         out[use] = counts[use] - bg.pattern - bg.per_count * warmer - drift
+    out = _match_levels(rec, out)
+    usable = ~np.isnan(out).all(axis=1)
+    if not usable.any():
+        return out
+    edges = np.r_[:_EDGE_PIXEL_COUNT, -_EDGE_PIXEL_COUNT:0]
+    anchor = _upper_median(out[usable][:, edges].mean(axis=1))
+    return out - anchor + PEDESTAL
+
+
+def _match_levels(
+    rec: _Recording, out: npt.NDArray[np.float64]
+) -> npt.NDArray[np.float64]:
+    """`out` with each range's level matched to the one before it, across
+    its estimate (NaN rows left out of the matching), the first range kept.
+    """
     means = out.mean(axis=1)
     usable = ~np.isnan(means)
     if not usable.any():
         return out
-
-    # Each range's level matched to the one before it, across its estimate.
     shifts = np.zeros(len(rec.keys) + 1)
     for r, key in enumerate(rec.keys.tolist(), start=1):
         in_before = usable[:key] & (rec.ranges[:key] == r - 1)
@@ -276,11 +289,7 @@ def _subtract_background(
         after = means[key + 1 :][in_after][:_MATCH_FRAMES]
         jump = after.mean() - before.mean() if len(before) and len(after) else 0.0
         shifts[r] = shifts[r - 1] + jump
-    out -= shifts[rec.ranges, None]
-
-    edges = np.r_[:_EDGE_PIXEL_COUNT, -_EDGE_PIXEL_COUNT:0]
-    anchor = _upper_median(out[usable][:, edges].mean(axis=1))
-    return out - anchor + PEDESTAL
+    return out - shifts[rec.ranges, None]
 
 
 def _dark_frames(frames: ReferenceFrames) -> npt.NDArray[np.bool_]:

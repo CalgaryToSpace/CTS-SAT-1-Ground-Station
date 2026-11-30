@@ -42,7 +42,7 @@ from urllib.parse import quote
 
 import orjson
 import polars as pl
-from nicegui import run, ui
+from nicegui import app, run, ui
 
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
@@ -91,16 +91,38 @@ _ScrollAnchor = tuple[float, float]
 # Time-axis labels closer than this fraction of their usual spacing are
 # skipped, so they don't overlap.
 _MIN_TICK_GAP_FRACTION = 0.7
-# "Value Processing" choices. `_CLEANED` shows the frames as cleaned by
-# step 9, as far as the "Cleaning Steps Applied" choice (`_CLEAN_STEPS`) says;
-# `_NIGHT_REFERENCE`, as cleaned by its other method, which has no such choice.
-_CLEANED = "cleaned"
 _NIGHT_REFERENCE: mpi_strip.IntensityMode = "clean_night_reference"
-_PROCESSING: dict[str, str] = {
+_FIXED_CALIBRATION: mpi_strip.IntensityMode = "clean_fixed_calibration"
+# The raw counts with only the instrument's re-zeroing out, alone or minus
+# each pixel's median.
+_LEVELS_RESTORED: mpi_strip.IntensityMode = "levels_restored"
+_LEVELS_RESTORED_MINUS_MEDIAN: mpi_strip.IntensityMode = "levels_restored_minus_median"
+_LEVELS_RESTORED_MODES = (_LEVELS_RESTORED, _LEVELS_RESTORED_MINUS_MEDIAN)
+# What the strip's colours show is picked in up to three steps: the "Values"
+# (`_VALUES`); for levels-restored values, the "Per-Pixel Baseline"
+# (`_BASELINES`); for cleaned ones, the "Cleaning Method" (`_METHODS`) --
+# and for the local background method, the "Cleaning Steps Applied"
+# (`_CLEAN_STEPS`). See `_mode_for`.
+_CLEANED = "cleaned"
+_VALUES: dict[str, str] = {
     "raw": "Raw DN",
-    "minus_median": "Minus each pixel's median",
+    "levels_restored": "Raw, levels restored",
     _CLEANED: "Cleaned",
-    _NIGHT_REFERENCE: "Cleaned (night reference)",
+}
+_BASELINES: dict[str, str] = {
+    "keep": "As measured",
+    "minus_median": "Minus each pixel's median",
+}
+_LOCAL_BACKGROUND = "local_background"
+_METHODS: dict[str, str] = {
+    _LOCAL_BACKGROUND: "Local background",
+    _NIGHT_REFERENCE: "Night reference",
+    _FIXED_CALIBRATION: "Fixed calibration",
+}
+# The mode for levels-restored values, by baseline.
+_LEVELS_RESTORED_BY_BASELINE: dict[str, mpi_strip.IntensityMode] = {
+    "keep": _LEVELS_RESTORED,
+    "minus_median": _LEVELS_RESTORED_MINUS_MEDIAN,
 }
 # The cleaning steps are cumulative, so each choice is a run of them.
 _CLEAN_STEPS: dict[mpi_strip.IntensityMode, str] = {
@@ -110,67 +132,160 @@ _CLEAN_STEPS: dict[mpi_strip.IntensityMode, str] = {
 }
 _DEFAULT_CLEAN_STEP: mpi_strip.IntensityMode = "clean_step_3"
 _PEDESTAL_TEXT = f"{step_9_cleaning.PEDESTAL:,.0f} DN"
-# The cleaning steps, for the explanation: (name, what it does).
-_CLEANING_STEP_TEXTS: tuple[tuple[str, str], ...] = (
-    (
-        "Undo the instrument's subtraction",
-        "Each frame gets the last background frame before it added back on, "
-        f"and the {_PEDESTAL_TEXT} offset taken off. That leaves raw counts "
-        "(around 18,000-24,000 DN), and the bright stripes go. What's left "
-        "jumps between 256-frame blocks, wherever a background estimate had "
-        "gone stale by the end of its block. Frames before a recording's "
-        "first background frame have nothing to add back, so are blank.",
-    ),
-    (
-        "Detrend each frame",
-        "A least-squares straight line through each frame's first two and "
-        "last two pixels is taken off the frame, and the "
-        f"{_PEDESTAL_TEXT} offset is put back on. This removes the jumps "
-        "between blocks, and any tilt across the frame. The strip's own "
-        "curve isn't a straight line, so the middle pixels still read high "
-        "until step 3.",
-    ),
-    (
-        "Subtract a local background",
-        "Each sweep's first frame is taken at 0 V, so it holds no ion "
-        "signal: a measurement of the background alone. The pixel-by-pixel "
-        "median of those first frames over the "
-        f"{step_9_cleaning.BACKGROUND_WINDOW_IMAGES} sweeps centred on each "
-        f"sweep is taken off every frame in it, and the {_PEDESTAL_TEXT} "
-        "offset is put back on. The result reads on the scale the frames "
-        "arrived on, against a background measured a few sweeps away "
-        "instead of one up to 255 frames old.",
-    ),
-)
+# Each kind of values' name as the controls pick it, for the explanations --
+# from the controls' own labels, so they stay in step.
+_RAW_NAME = f'"{_VALUES["raw"]}"'
+_LEVELS_RESTORED_NAME = f'"{_VALUES["levels_restored"]}"'
+_LOCAL_BACKGROUND_NAME = f'"{_VALUES[_CLEANED]} → {_METHODS[_LOCAL_BACKGROUND]}"'
+_NIGHT_REFERENCE_NAME = f'"{_VALUES[_CLEANED]} → {_METHODS[_NIGHT_REFERENCE]}"'
+_FIXED_CALIBRATION_NAME = f'"{_VALUES[_CLEANED]} → {_METHODS[_FIXED_CALIBRATION]}"'
 _NIGHT_REFERENCE_PIXELS_TEXT = (
     f"{step_9_night_reference.FIRST_PIXEL}-"
     f"{step_9_night_reference.FIRST_PIXEL + step_9_night_reference.PIXEL_COUNT - 1}"
 )
-# The night reference's steps, likewise.
-_NIGHT_REFERENCE_STEP_TEXTS: tuple[tuple[str, str], ...] = (
+_DOME_SWEEP_WARNING = (
+    f"{_LOCAL_BACKGROUND_NAME} only works if the MPI's inner dome voltage "
+    "sweep works. In flight it doesn't, so this also removes any steady ion "
+    "signal."
+)
+# Step texts shared between methods, less the note on which others share them.
+_UNDO_AND_REBUILD_TEXT = (
+    "Adds each 256-frame block's background frame (the bright stripe in "
+    f"{_RAW_NAME}) back onto the block's frames and removes the "
+    f"{_PEDESTAL_TEXT} offset, giving raw counts. A block whose background "
+    "frame is missing is rebuilt by matching the frames either side; if that "
+    "fails, it's blank."
+)
+_DARK_BACKGROUND_TEXT = (
+    "one per integration period (260 and 1000), made of a per-pixel pattern, "
+    "each pixel's change with board temperature, and a drift with the frame "
+    "counter."
+)
+_MATCH_AND_SET_LEVEL_TEXT = (
+    "Shifts each block so its first 10 frames match the last 10 frames of "
+    "the block before, then shifts the whole recording so the median of the "
+    f"10 pixels at each end of the strip is {_PEDESTAL_TEXT}."
+)
+_DARK_BACKGROUND_LIMITS_TEXT = (
+    f"Only pixels {_NIGHT_REFERENCE_PIXELS_TEXT} at integration periods 260 "
+    "and 1000. The background was measured at board temperatures of 4-25 °C "
+    "(260) and 16-32 °C (1000); outside those, it's extrapolated."
+)
+# Each method's steps, for its explanation: (name, what it does).
+_LOCAL_BACKGROUND_STEP_TEXTS: tuple[tuple[str, str], ...] = (
     (
         "Undo the instrument's subtraction",
-        "As in the other cleaning, but a block whose background frame never "
-        "came down, including the one before the first, gets it back by "
-        "matching the frames either side of where it fell.",
+        "Adds the last background frame (the bright stripe in "
+        f"{_RAW_NAME}) back onto each frame and removes the {_PEDESTAL_TEXT} "
+        "offset, giving raw counts. Frames before the first background frame "
+        f"are blank. Like step 1 of {_LEVELS_RESTORED_NAME}, "
+        f"{_NIGHT_REFERENCE_NAME} and {_FIXED_CALIBRATION_NAME}, but without "
+        "rebuilding blocks whose background frame is missing.",
     ),
     (
-        "Subtract the night reference",
-        "A background measured where there are no ions and no sunlight is "
-        "taken off: one for each integration period, following the board "
-        "temperature pixel by pixel, with a slow drift of the whole strip "
-        "over the recording.",
+        "Detrend each frame",
+        "Subtracts a straight line fitted through each frame's first two and "
+        f"last two pixels, then adds {_PEDESTAL_TEXT}.",
+    ),
+    (
+        "Subtract a local background",
+        "Subtracts, pixel by pixel, the median of the 0 V frames of the "
+        f"{step_9_cleaning.BACKGROUND_WINDOW_IMAGES} nearest sweeps, then adds "
+        f"{_PEDESTAL_TEXT}.",
+    ),
+)
+_LEVELS_RESTORED_STEP_TEXTS: tuple[tuple[str, str], ...] = (
+    (
+        "Undo the instrument's subtraction",
+        f"{_UNDO_AND_REBUILD_TEXT} Same as step 1 of {_NIGHT_REFERENCE_NAME} "
+        f"and {_FIXED_CALIBRATION_NAME}.",
     ),
     (
         "Match the levels",
-        "The strip's level jumps at every background frame, so each block is "
-        "matched to the one before it. The recording's median level at its "
-        f"ten pixels at each end is then set to {_PEDESTAL_TEXT}.",
+        "Shifts each block so its first 10 frames match the last 10 frames of "
+        "the block before. The first block isn't shifted, so values stay in "
+        f"raw counts. {_NIGHT_REFERENCE_NAME} and {_FIXED_CALIBRATION_NAME} "
+        "do the same in their step 3, after subtracting their background, "
+        f"then set the level to {_PEDESTAL_TEXT}.",
     ),
 )
+_NIGHT_REFERENCE_STEP_TEXTS: tuple[tuple[str, str], ...] = (
+    (
+        "Undo the instrument's subtraction",
+        f"{_UNDO_AND_REBUILD_TEXT} Same as step 1 of {_LEVELS_RESTORED_NAME} "
+        f"and {_FIXED_CALIBRATION_NAME}.",
+    ),
+    (
+        "Subtract the night reference",
+        "Subtracts a background fitted, each time pipeline step 9 runs, from "
+        f"dark frames in past recordings: {_DARK_BACKGROUND_TEXT} "
+        f"{_FIXED_CALIBRATION_NAME} subtracts a stored copy of it.",
+    ),
+    (
+        "Match the levels",
+        f"{_MATCH_AND_SET_LEVEL_TEXT} Same as step 3 of "
+        f"{_FIXED_CALIBRATION_NAME}. {_LEVELS_RESTORED_NAME} matches blocks "
+        f"the same way, but with no background subtracted or {_PEDESTAL_TEXT} "
+        "level set.",
+    ),
+)
+_FIXED_CALIBRATION_STEP_TEXTS: tuple[tuple[str, str], ...] = (
+    (
+        "Undo the instrument's subtraction",
+        f"{_UNDO_AND_REBUILD_TEXT} Same as step 1 of {_LEVELS_RESTORED_NAME} "
+        f"and {_NIGHT_REFERENCE_NAME}.",
+    ),
+    (
+        "Subtract the stored background",
+        "Subtracts the background stored in pipeline step 9's "
+        f"`fixed_calibration.json`: {_DARK_BACKGROUND_TEXT} It's the background "
+        f"{_NIGHT_REFERENCE_NAME} fits each run, stored once.",
+    ),
+    (
+        "Match the levels",
+        f"{_MATCH_AND_SET_LEVEL_TEXT} Same as step 3 of "
+        f"{_NIGHT_REFERENCE_NAME}. {_LEVELS_RESTORED_NAME} matches blocks the "
+        f"same way, but with no background subtracted or {_PEDESTAL_TEXT} "
+        "level set.",
+    ),
+)
+# What each kind of values needs, for when a collection has none.
+_DARK_BACKGROUND_NEEDS = (
+    f"pixels {_NIGHT_REFERENCE_PIXELS_TEXT}, integration period 260 or 1000, "
+    "a board temperature and a background frame in the recording"
+)
+_NEEDS: dict[mpi_strip.IntensityMode, str] = {
+    _NIGHT_REFERENCE: f"{_NIGHT_REFERENCE_NAME} needs {_DARK_BACKGROUND_NEEDS}, "
+    "and the dark recordings it's fitted on in the data. Otherwise, ",
+    _FIXED_CALIBRATION: f"{_FIXED_CALIBRATION_NAME} needs "
+    f"{_DARK_BACKGROUND_NEEDS}. Otherwise, ",
+    **dict.fromkeys(
+        _LEVELS_RESTORED_MODES,
+        f"{_LEVELS_RESTORED_NAME} needs a background frame in the recording. "
+        "Otherwise, ",
+    ),
+}
 _RANGES: dict[mpi_strip.IntensityRange, str] = {
     "typical": "Scale to typical frames",
     "full": "Scale to all frames",
+}
+# The value choices, remembered per browser (in `app.storage.user`) so they
+# carry over to the next recording viewed, on this page or a later visit:
+# each control's options, and its value until one's picked.
+_SETTINGS_STORAGE_KEY = "mpi_vis_values"
+_SETTING_OPTIONS: dict[str, dict[Any, str]] = {
+    "values": _VALUES,
+    "baseline": _BASELINES,
+    "method": _METHODS,
+    "clean_step": _CLEAN_STEPS,
+    "range": _RANGES,
+}
+_DEFAULT_SETTINGS: dict[str, Any] = {
+    "values": "raw",
+    "baseline": "keep",
+    "method": _LOCAL_BACKGROUND,
+    "clean_step": _DEFAULT_CLEAN_STEP,
+    "range": "typical",
 }
 # Roughly how far apart (in screen pixels) the time axis's labels are.
 _TICK_SPACING_PX = 160
@@ -194,6 +309,26 @@ def _band_value_text(band: mpi_strip.Band, value: Any) -> str:
         return f"{band.label}: ?"
     unit = f" {band.unit}" if band.unit else ""
     return f"{band.label}: {value:{band.format}}{unit}"
+
+
+def _pixel_value_text(mode: mpi_strip.IntensityMode, value: float | None) -> str:
+    """A pixel's value in the readout, as `mode` shows it."""
+    if value is None:
+        return "none"
+    if mode == _LEVELS_RESTORED_MINUS_MEDIAN:
+        number = f"{value:+.0f}"
+    elif mode in (_NIGHT_REFERENCE, _FIXED_CALIBRATION) or mode in _CLEAN_STEPS:
+        number = f"{value:.1f}"
+    else:
+        number = f"{value:.0f}"
+    suffixes = {
+        _LEVELS_RESTORED_MINUS_MEDIAN: " vs its median (raw, levels restored)",
+        _LEVELS_RESTORED: " (raw, levels restored)",
+        _NIGHT_REFERENCE: " (cleaned, night reference)",
+        _FIXED_CALIBRATION: " (cleaned, fixed calibration)",
+        **{m: f" (cleaned, {steps})" for m, steps in _CLEAN_STEPS.items()},
+    }
+    return f"{number} DN{suffixes.get(mode, '')}"
 
 
 def _readout_lines(
@@ -228,17 +363,7 @@ def _readout_lines(
         lines.append(("Pixel: -", False))
     else:
         value = strip.pixel_value(column.frame_index, pixel)
-        if value is None:
-            text = f"Pixel {pixel}: none"
-        elif mode == "minus_median":
-            text = f"Pixel {pixel}: {value:+.0f} DN vs its median"
-        elif mode == _NIGHT_REFERENCE:
-            text = f"Pixel {pixel}: {value:.1f} DN (cleaned, night reference)"
-        elif mode in _CLEAN_STEPS:
-            text = f"Pixel {pixel}: {value:.1f} DN (cleaned, {_CLEAN_STEPS[mode]})"
-        else:
-            text = f"Pixel {pixel}: {value:.0f} DN"
-        lines.append((text, True))
+        lines.append((f"Pixel {pixel}: {_pixel_value_text(mode, value)}", True))
     band = strip.band_at(image_y)
     lines += [
         (
@@ -572,7 +697,7 @@ def _strip_body(  # noqa: PLR0913
     """
     fit = zoom is None
     with ui.row().classes("w-full items-center gap-6"):
-        suffix = " vs median" if mode == "minus_median" else ""
+        suffix = " vs median" if mode == _LEVELS_RESTORED_MINUS_MEDIAN else ""
         _legend(
             mpi_strip.INTENSITY_GRADIENT_CSS,
             f"{strip.intensity_low:,.0f} DN{suffix}",
@@ -802,7 +927,8 @@ def _next_zoom(
 
 
 def _paragraph(text: str) -> None:
-    ui.label(text).classes("text-sm")
+    """`text` as a paragraph -- markdown, for filenames in backticks."""
+    ui.markdown(text).classes("text-sm")
 
 
 def _step_cards(steps: tuple[tuple[str, str], ...]) -> None:
@@ -818,65 +944,191 @@ def _step_cards(steps: tuple[tuple[str, str], ...]) -> None:
                 _paragraph(text)
 
 
-def _cleaning_explanation() -> None:
-    """What the Cleaned views show, and how each cleaning step works."""
+def _explanation(intro: str, steps: tuple[tuple[str, str], ...], limits: str) -> None:
+    """A method's explanation: what it gives, its steps, and its limits."""
     with ui.column().classes("w-full gap-3 p-2"):
-        _paragraph(
-            "The Cleaned views use the MPI cleaning from simple_sat_ops' MPI "
-            "viewer, computed by pipeline step 9 (into "
-            "mpi_frames_cleaned.parquet). The steps are cumulative: "
-            '"Steps 1-2" means step 1, then step 2 on its result. Each '
-            "recording is cleaned on its own."
-        )
+        _paragraph(intro)
+        _step_cards(steps)
+        ui.label("Limits").classes("text-sm font-bold")
+        _paragraph(limits)
 
-        ui.label("What the instrument sends").classes("text-sm font-bold")
-        _paragraph(
-            "The MPI subtracts a background of its own on board. Every 256 "
-            "frames (16 sweeps), it keeps the frame it takes at 0 V as its "
-            "background. It takes that frame's counts off every frame until "
-            "its next estimate, which lands them on a fixed offset of about "
-            f"{_PEDESTAL_TEXT}. The frame it kept is sent as measured, about "
-            "10x its neighbours: the bright vertical stripes in the Raw DN "
-            "view."
-        )
 
-        ui.label("The cleaning steps").classes("text-sm font-bold")
-        _step_cards(_CLEANING_STEP_TEXTS)
+def _local_background_explanation() -> None:
+    _explanation(
+        f"{_LOCAL_BACKGROUND_NAME} is simple_sat_ops' MPI viewer cleaning. Its "
+        'steps are cumulative: "Steps 1-2" is step 1, then step 2.',
+        _LOCAL_BACKGROUND_STEP_TEXTS,
+        "A frame with no value at a step is blank: e.g. no 0 V frame nearby "
+        "for step 3, or its previous frame missing, which places a frame in "
+        "its sweep.",
+    )
 
-        ui.label("Blank frames").classes("text-sm font-bold")
-        _paragraph(
-            "A frame with no value at a step is drawn blank, like a frame "
-            "that wasn't received: e.g. one with no 0 V frame in its window "
-            "for step 3. Where a frame sits in its sweep comes from the "
-            "previous frame's inner dome target voltage, as a frame's pixels "
-            "were collected during the previous frame's slot. So a frame "
-            "whose previous frame is missing can't be placed in its sweep."
-        )
+
+def _levels_restored_explanation() -> None:
+    _explanation(
+        f"{_LEVELS_RESTORED_NAME} is raw counts with only the instrument's "
+        "re-zeroing undone: noise, fixed pattern, drift and any ion signal "
+        "are kept.",
+        _LEVELS_RESTORED_STEP_TEXTS,
+        "A real change in the signal right at a background frame is removed "
+        "along with the step. A recording with no background frame is blank.",
+    )
 
 
 def _night_reference_explanation() -> None:
-    """What the night reference view shows, and what it can't be trusted on."""
-    with ui.column().classes("w-full gap-3 p-2"):
-        _paragraph(
-            "The inner dome doesn't sweep in flight, so the instrument's "
-            "background frames, and the local background of the other "
-            "cleaning, hold any steady ion signal and subtract it away. This "
-            "cleaning, also from simple_sat_ops' MPI viewer and pipeline step "
-            "9, uses a background measured in the dark instead, so a steady "
-            "signal stays."
-        )
-        _step_cards(_NIGHT_REFERENCE_STEP_TEXTS)
+    _explanation(
+        f"{_NIGHT_REFERENCE_NAME} subtracts a background measured in the "
+        "dark, refitted from the dark recordings in the data each time "
+        "pipeline step 9 runs. Without them, it's blank. "
+        f"{_FIXED_CALIBRATION_NAME} uses a stored copy instead.",
+        _NIGHT_REFERENCE_STEP_TEXTS,
+        _DARK_BACKGROUND_LIMITS_TEXT,
+    )
 
-        ui.label("Limits").classes("text-sm font-bold")
-        _paragraph(
-            "There are backgrounds only for pixels "
-            f"{_NIGHT_REFERENCE_PIXELS_TEXT} at integration periods 260 and "
-            "1000. They were measured at board temperatures of about 4-22 °C "
-            "(260) and 16-32 °C (1000): outside those, the cleaning is an "
-            "extrapolation (see the Board temperature band). At 260 the "
-            "reference frames were taken at any attitude, on nights that "
-            "showed no ions. A block that can't be matched is left blank."
+
+def _fixed_calibration_explanation() -> None:
+    _explanation(
+        f"{_FIXED_CALIBRATION_NAME} subtracts a background measured in the "
+        "dark and stored in `fixed_calibration.json`, using no other recording. "
+        f"It matches {_NIGHT_REFERENCE_NAME} while the same dark recordings "
+        "are in the data.",
+        _FIXED_CALIBRATION_STEP_TEXTS,
+        f"{_DARK_BACKGROUND_LIMITS_TEXT} The stored background is refitted by "
+        "hand (see step 9's `fixed_calibration.py`).",
+    )
+
+
+def _valid_settings(saved: Any) -> dict[str, Any]:
+    """`saved` (as stored under `_SETTINGS_STORAGE_KEY`, from any earlier
+    version of this page -- or anything else) with each setting that isn't
+    one of its control's options back at its default.
+    """
+    saved = saved if isinstance(saved, dict) else {}
+    return {
+        name: saved[name] if saved.get(name) in options else _DEFAULT_SETTINGS[name]
+        for name, options in _SETTING_OPTIONS.items()
+    }
+
+
+def _mode_for(settings: dict[str, Any]) -> mpi_strip.IntensityMode:
+    """What the strip's colours show, for `_valid_settings`' `settings`."""
+    if settings["values"] == _CLEANED:
+        method = settings["method"]
+        return settings["clean_step"] if method == _LOCAL_BACKGROUND else method
+    if settings["values"] == "raw":
+        return "raw"
+    return _LEVELS_RESTORED_BY_BASELINE[settings["baseline"]]
+
+
+class _ValueControls:
+    """The controls picking what the strip's colours show, and their scale:
+    only those that apply to the values picked are shown. Each change is
+    remembered per browser (see `_SETTINGS_STORAGE_KEY`), and the next
+    recording, or visit, starts from it.
+    """
+
+    def __init__(self) -> None:
+        self._settings = _valid_settings(app.storage.user.get(_SETTINGS_STORAGE_KEY))
+        self._toggles: dict[str, ui.toggle] = {}
+        self._boxes: dict[str, ui.column] = {}
+        for name, label in (
+            ("values", "Values"),
+            ("baseline", "Per-Pixel Baseline"),
+            ("method", "Cleaning Method"),
+            ("clean_step", "Cleaning Steps Applied"),
+            ("range", "Value Scale"),
+        ):
+            with _labelled(label) as box:
+                toggle = ui.toggle(
+                    _SETTING_OPTIONS[name], value=self._settings[name]
+                ).props("dense no-caps")
+                toggle.classes(_TOGGLE_CLASS)
+                toggle.on_value_change(lambda e, n=name: self._on_change(n, e.value))
+            self._toggles[name] = toggle
+            self._boxes[name] = box
+        self._explanations: dict[str, ui.column] = {}
+        self._listeners: list[Callable[[], Awaitable[None]]] = []
+        self._sync_visibility()
+
+    @property
+    def mode(self) -> mpi_strip.IntensityMode:
+        return _mode_for(self._settings)
+
+    @property
+    def intensity_range(self) -> mpi_strip.IntensityRange:
+        return self._settings["range"]
+
+    def on_change(self, listener: Callable[[], Awaitable[None]]) -> None:
+        """Call `listener` when what the strip shows (its mode or scale)
+        changes -- not for a choice that's hidden, so changes nothing.
+        """
+        self._listeners.append(listener)
+
+    def add_explanations(self) -> None:
+        """Add how each kind of values is made, as expansions, shown only
+        while those values are.
+        """
+        for key, title, explain, warning in (
+            (
+                _LOCAL_BACKGROUND,
+                "How local background cleaning works",
+                _local_background_explanation,
+                _DOME_SWEEP_WARNING,
+            ),
+            (
+                _NIGHT_REFERENCE,
+                "How night reference cleaning works",
+                _night_reference_explanation,
+                None,
+            ),
+            (
+                _FIXED_CALIBRATION,
+                "How fixed calibration cleaning works",
+                _fixed_calibration_explanation,
+                None,
+            ),
+            (
+                "levels_restored",
+                "How level restoring works",
+                _levels_restored_explanation,
+                None,
+            ),
+        ):
+            with ui.column().classes("w-full gap-1") as shown_with:
+                if warning is not None:
+                    with ui.row().classes("items-center gap-1 no-wrap"):
+                        ui.icon("warning", color="warning")
+                        ui.label(warning).classes("text-caption")
+                with (
+                    ui.expansion(title, icon="info", value=False)
+                    .props("dense")
+                    .classes("w-full border rounded")
+                ):
+                    explain()
+            self._explanations[key] = shown_with
+        self._sync_visibility()
+
+    async def _on_change(self, name: str, value: Any) -> None:
+        before = (self.mode, self.intensity_range)
+        self._settings[name] = value
+        app.storage.user[_SETTINGS_STORAGE_KEY] = dict(self._settings)
+        self._sync_visibility()
+        if (self.mode, self.intensity_range) != before:
+            for listener in self._listeners:
+                await listener()
+
+    def _sync_visibility(self) -> None:
+        values = self._settings["values"]
+        cleaned = values == _CLEANED
+        method = self._settings["method"]
+        self._boxes["baseline"].set_visibility(values == "levels_restored")
+        self._boxes["method"].set_visibility(cleaned)
+        self._boxes["clean_step"].set_visibility(
+            cleaned and method == _LOCAL_BACKGROUND
         )
+        shown = method if cleaned else values
+        for key, explanation in self._explanations.items():
+            explanation.set_visibility(key == shown)
 
 
 def _labelled(label: str) -> ui.column:
@@ -1027,49 +1279,15 @@ class _MpiStripView:
                 with ui.row().classes("items-end gap-4 flex-wrap"):
                     with _labelled("Time Scale"):
                         zoom_toggle = ui.toggle(_ZOOMS, value=_DEFAULT_ZOOM)
-                    with _labelled("Value Processing"):
-                        processing_toggle = ui.toggle(_PROCESSING, value="raw")
-                    with _labelled("Cleaning Steps Applied").bind_visibility_from(
-                        processing_toggle, "value", value=_CLEANED
-                    ):
-                        clean_step_toggle = ui.toggle(
-                            _CLEAN_STEPS, value=_DEFAULT_CLEAN_STEP
-                        )
-                    with _labelled("Value Scale"):
-                        range_toggle = ui.toggle(_RANGES, value="typical")
-                    for toggle in (
-                        zoom_toggle,
-                        processing_toggle,
-                        clean_step_toggle,
-                        range_toggle,
-                    ):
-                        toggle.props("dense").classes(_TOGGLE_CLASS)
-                with (
-                    ui.expansion("How the cleaning works", icon="info", value=False)
-                    .props("dense")
-                    .classes("w-full border rounded")
-                    .bind_visibility_from(processing_toggle, "value", value=_CLEANED)
-                ):
-                    _cleaning_explanation()
-                with (
-                    ui.expansion(
-                        "How the night reference works", icon="info", value=False
-                    )
-                    .props("dense")
-                    .classes("w-full border rounded")
-                    .bind_visibility_from(
-                        processing_toggle, "value", value=_NIGHT_REFERENCE
-                    )
-                ):
-                    _night_reference_explanation()
+                    zoom_toggle.props("dense no-caps").classes(_TOGGLE_CLASS)
+                    controls = _ValueControls()
+                controls.add_explanations()
                 self._metadata = ui.column().classes("w-full gap-0")
                 self._body = ui.column().classes("w-full gap-2")
         self._viewer = _StripViewer(
             body=self._body,
             zoom_toggle=zoom_toggle,
-            processing_toggle=processing_toggle,
-            clean_step_toggle=clean_step_toggle,
-            range_toggle=range_toggle,
+            controls=controls,
         )
         _install_wheel_handler(self._body)
 
@@ -1084,9 +1302,9 @@ class _MpiStripView:
         self._list.clear()
         with self._list:
             if not rows:
-                ui.label(
-                    "No MPI collections yet -- run the pipeline (step_1..step_3, "
-                    "then step_6 through step_9) first."
+                ui.markdown(
+                    "No MPI collections yet -- run the pipeline (`step_1` to "
+                    "`step_3`, then `step_6` through `step_9`) first."
                 ).classes("text-caption text-grey p-2")
             for key, row in self._rows_by_key.items():
                 # NiceGUI passes the click event first; the key's bound after.
@@ -1217,15 +1435,11 @@ class _StripViewer:
         *,
         body: ui.element,
         zoom_toggle: ui.toggle,
-        processing_toggle: ui.toggle,
-        clean_step_toggle: ui.toggle,
-        range_toggle: ui.toggle,
+        controls: _ValueControls,
     ) -> None:
         self._body = body
         self._zoom_toggle = zoom_toggle
-        self._processing_toggle = processing_toggle
-        self._clean_step_toggle = clean_step_toggle
-        self._range_toggle = range_toggle
+        self._controls = controls
         self._loaded: _LoadedCollection | None = None
         self._strips: dict[_StripKey, mpi_strip.MpiStrip] = {}
         self._filename = ""
@@ -1236,10 +1450,8 @@ class _StripViewer:
         self._pending_anchor: _ScrollAnchor | None = None
         self._rendering = False
 
-        for toggle in (zoom_toggle, processing_toggle, range_toggle):
-            toggle.on_value_change(self.render)
-        # Only changes the strip while it's showing cleaned values.
-        clean_step_toggle.on_value_change(self._on_clean_step_change)
+        zoom_toggle.on_value_change(self.render)
+        controls.on_change(self.render)
         # Registered now, before `body` reaches the browser: a listener added
         # to an element it already has isn't reliably wired up there.
         body.on(
@@ -1270,16 +1482,6 @@ class _StripViewer:
         self._pending_anchor = None
         await self.render()
 
-    @property
-    def _mode(self) -> mpi_strip.IntensityMode:
-        """What the strip's colours show, per the two processing toggles."""
-        processing = self._processing_toggle.value
-        return self._clean_step_toggle.value if processing == _CLEANED else processing
-
-    async def _on_clean_step_change(self) -> None:
-        if self._processing_toggle.value == _CLEANED:
-            await self.render()
-
     async def render(self) -> None:
         if self._loaded is None:
             return
@@ -1290,9 +1492,9 @@ class _StripViewer:
             self._rendering = False
 
     async def _render(self, loaded: _LoadedCollection) -> None:
-        mode = self._mode
+        mode = self._controls.mode
         zoom = None if self._zoom_toggle.value == _FIT else self._zoom_toggle.value
-        intensity_range = self._range_toggle.value
+        intensity_range = self._controls.intensity_range
         key = (mode, intensity_range, zoom is None)
         strip = self._strips.get(key)
         if strip is None:
@@ -1320,17 +1522,14 @@ class _StripViewer:
                 return
         self._body.clear()
         with self._body:
-            if mode in mpi_strip.CLEANED_MODE_COLUMNS and not strip.has_pixel_values:
-                why = (
-                    "the night reference needs pixels "
-                    f"{_NIGHT_REFERENCE_PIXELS_TEXT}, integration period 260 or "
-                    "1000, and a background frame in the recording. Otherwise, "
-                    if mode == _NIGHT_REFERENCE
-                    else ""
-                )
-                ui.label(
-                    f"No cleaned values for this collection -- {why}run pipeline "
-                    "step 9 (cts1_processing_pipeline step_9)."
+            if (
+                mode in mpi_strip.CLEANED_MODE_COLUMNS
+                or mode == _LEVELS_RESTORED_MINUS_MEDIAN
+            ) and not strip.has_pixel_values:
+                ui.markdown(
+                    "No values for this collection -- "
+                    f"{_NEEDS.get(mode, '')}run pipeline step 9 "
+                    "(`cts1_processing_pipeline step_9`)."
                 ).classes("text-caption text-warning")
             self._scroller = _strip_body(
                 strip,

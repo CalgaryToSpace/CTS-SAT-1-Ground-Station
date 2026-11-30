@@ -79,13 +79,6 @@ def test_typical_scale_leaves_out_warm_up_frames() -> None:
     assert full.intensity_high == 7504
 
 
-def test_minus_median_takes_out_each_pixels_baseline() -> None:
-    strip = mpi_strip.render_strip(_frames([0, 1, 2]), mode="minus_median")
-    assert strip is not None
-    assert strip.pixel_value(0, 48) == 0
-    assert strip.pixel_value(0, 49) == -1
-
-
 def test_no_frames_no_strip() -> None:
     assert mpi_strip.render_strip(pl.DataFrame()) is None
 

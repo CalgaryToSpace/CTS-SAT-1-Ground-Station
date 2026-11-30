@@ -57,27 +57,40 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
-# What each pixel's colour shows: its raw value; how far it is above (or
-# below) that pixel's median over the collection -- which takes out each
-# pixel's own baseline, so a signal stands out from the background; or its
-# value after step 1, 2 or 3 of simple_sat_ops' cleaning, or after its night
-# reference cleaning (from step 9 -- see `step_9_clean_mpi_frames.cleaning`
-# and `.night_reference`).
+# What each pixel's colour shows: its raw value; its value after step 1, 2
+# or 3 of simple_sat_ops' cleaning, or after its night reference cleaning,
+# against a background fitted each run or a stored one; or its raw counts
+# with the instrument's re-zeroing undone, alone or minus that pixel's median
+# over the collection -- which takes out each pixel's own baseline, so a
+# signal stands out from the background (from step 9 -- see
+# `step_9_clean_mpi_frames.cleaning`, `.night_reference`,
+# `.fixed_calibration` and `.levels_restored`).
 IntensityMode = Literal[
     "raw",
-    "minus_median",
     "clean_step_1",
     "clean_step_2",
     "clean_step_3",
     "clean_night_reference",
+    "clean_fixed_calibration",
+    "levels_restored",
+    "levels_restored_minus_median",
 ]
 # The step 9 column each cleaned mode shows.
 CLEANED_MODE_COLUMNS: dict[IntensityMode, str] = dict(
     zip(
-        ("clean_step_1", "clean_step_2", "clean_step_3", "clean_night_reference"),
+        (
+            "clean_step_1",
+            "clean_step_2",
+            "clean_step_3",
+            "clean_night_reference",
+            "clean_fixed_calibration",
+            "levels_restored",
+        ),
         (
             *step_9_pipeline.CLEANED_PIXEL_COLUMNS,
             step_9_pipeline.NIGHT_REFERENCE_COLUMN,
+            step_9_pipeline.FIXED_CALIBRATION_COLUMN,
+            step_9_pipeline.LEVELS_RESTORED_COLUMN,
         ),
         strict=True,
     )
@@ -547,6 +560,21 @@ def _png(image: npt.NDArray[np.uint8]) -> bytes:
     return buf.getvalue()
 
 
+def _mode_values(
+    prepared: PreparedFrames, mode: IntensityMode
+) -> npt.NDArray[np.float64]:
+    """Each frame's pixel values as `mode` colours them."""
+    if mode == "raw":
+        return prepared.raw_pixels
+    if mode in CLEANED_MODE_COLUMNS:
+        return prepared.cleaned_pixels[mode]
+    # "levels_restored_minus_median".
+    by_frame = prepared.cleaned_pixels["levels_restored"]
+    if np.isnan(by_frame).all():  # nanmedian warns on all-NaN.
+        return by_frame
+    return by_frame - np.nanmedian(by_frame, axis=0)
+
+
 def render_prepared(  # noqa: PLR0913
     prepared: PreparedFrames,
     *,
@@ -574,11 +602,7 @@ def render_prepared(  # noqa: PLR0913
     rows = frame_columns[is_frame]
 
     first_pixel, pixel_count = prepared.first_pixel_index, prepared.pixel_count
-    by_frame = prepared.raw_pixels
-    if mode == "minus_median":
-        by_frame = by_frame - np.nanmedian(by_frame, axis=0)
-    elif mode in CLEANED_MODE_COLUMNS:
-        by_frame = prepared.cleaned_pixels[mode]
+    by_frame = _mode_values(prepared, mode)
     if np.isnan(by_frame).all():
         low = high = 0.0  # Nothing to show, e.g. no frame could be cleaned.
     elif intensity_range == "typical":
