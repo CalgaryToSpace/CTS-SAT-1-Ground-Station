@@ -60,9 +60,13 @@ def test_next_zoom_short_collection(
     ("changes", "mode"),
     [
         ({}, "raw"),
-        ({"baseline": "minus_median"}, "minus_median"),
-        ({"values": "stitched"}, "stitched_raw"),
-        ({"values": "stitched", "baseline": "minus_median"}, "stitched_minus_median"),
+        # Raw DN has no baseline choice.
+        ({"baseline": "minus_median"}, "raw"),
+        ({"values": "levels_restored"}, "levels_restored"),
+        (
+            {"values": "levels_restored", "baseline": "minus_median"},
+            "levels_restored_minus_median",
+        ),
         ({"values": "cleaned"}, "clean_step_3"),
         ({"values": "cleaned", "clean_step": "clean_step_1"}, "clean_step_1"),
         (
@@ -91,7 +95,7 @@ def test_every_mode_can_be_picked() -> None:
         _mode_for(
             _valid_settings({"values": v, "baseline": b, "method": m, "clean_step": c})
         )
-        for v in ("raw", "stitched", "cleaned")
+        for v in ("raw", "levels_restored", "cleaned")
         for b in ("keep", "minus_median")
         for m in (
             "local_background",

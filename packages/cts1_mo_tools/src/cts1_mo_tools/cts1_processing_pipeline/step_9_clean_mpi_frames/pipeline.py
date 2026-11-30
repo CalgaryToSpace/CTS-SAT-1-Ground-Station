@@ -17,8 +17,8 @@ cleaning steps (see `cleaning.py` for what each does), as JSON arrays like
   a stored background (`fixed_calibration.py`) rather than one fitted each
   run, so each recording is cleaned from its own frames alone. Null where
   the night reference's would be for want of pixels or period.
-* `pixels_stitched_raw`: raw counts with only the instrument's re-zeroing
-  taken out (`stitched.py`), no background subtracted. Null for a recording
+* `pixels_raw_levels_restored`: raw counts with only the instrument's re-zeroing
+  taken out (`levels_restored.py`), no background subtracted. Null for a recording
   with no background estimate.
 
 Each is null for a frame that has no value at that step. A frame's cleaned
@@ -38,10 +38,10 @@ __all__ = [
     "CLEANED_PIXEL_COLUMNS",
     "DEFAULT_DATA_DIR",
     "FIXED_CALIBRATION_COLUMN",
+    "LEVELS_RESTORED_COLUMN",
     "NIGHT_REFERENCE_COLUMN",
     "OUTPUT_FILENAME",
     "SORT_COLUMNS",
-    "STITCHED_RAW_COLUMN",
     "add_cleaned_pixels",
     "pixel_matrix",
     "reference_frames",
@@ -59,7 +59,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
     pipeline as step_6_pipeline,
 )
 
-from . import cleaning, fixed_calibration, night_reference, stitched
+from . import cleaning, fixed_calibration, levels_restored, night_reference
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -82,8 +82,8 @@ NIGHT_REFERENCE_COLUMN = "pixels_clean_night_reference"
 # The column the fixed calibration cleaning adds: the night reference's, but
 # against a stored background, so no other recording is needed.
 FIXED_CALIBRATION_COLUMN = "pixels_clean_fixed_calibration"
-# The column of raw counts stitched across the instrument's re-zeroing.
-STITCHED_RAW_COLUMN = "pixels_stitched_raw"
+# The column of raw counts with the instrument's re-zeroing undone.
+LEVELS_RESTORED_COLUMN = "pixels_raw_levels_restored"
 # Cleaned values are written to this many decimal places (raw ones are whole
 # DN, so this is well under their precision).
 _DECIMALS = 1
@@ -219,7 +219,7 @@ def _cleaned_on_reference_pixels(
 def add_cleaned_pixels(frames: pl.DataFrame) -> pl.DataFrame:
     """`frames` (`mpi_frames.parquet`'s rows) sorted by recording then frame
     counter, with `CLEANED_PIXEL_COLUMNS`, `NIGHT_REFERENCE_COLUMN` and
-    `FIXED_CALIBRATION_COLUMN` and `STITCHED_RAW_COLUMN` added --
+    `FIXED_CALIBRATION_COLUMN` and `LEVELS_RESTORED_COLUMN` added --
     see the module docstring.
     """
     frames = frames.sort(*SORT_COLUMNS)
@@ -230,7 +230,7 @@ def add_cleaned_pixels(frames: pl.DataFrame) -> pl.DataFrame:
                 *CLEANED_PIXEL_COLUMNS,
                 NIGHT_REFERENCE_COLUMN,
                 FIXED_CALIBRATION_COLUMN,
-                STITCHED_RAW_COLUMN,
+                LEVELS_RESTORED_COLUMN,
             )
         )
     first_pixel, pixels = pixel_matrix(frames)
@@ -251,7 +251,7 @@ def add_cleaned_pixels(frames: pl.DataFrame) -> pl.DataFrame:
     by_fixed_calibration = _cleaned_on_reference_pixels(
         *on_reference_pixels, fixed_calibration.clean_with_fixed_calibration
     )
-    by_stitching = stitched.stitch_raw_counts(
+    by_restoring_levels = levels_restored.restore_levels(
         pixels, counter, target_voltage, recording
     )
     return frames.with_columns(
@@ -261,7 +261,7 @@ def add_cleaned_pixels(frames: pl.DataFrame) -> pl.DataFrame:
                 *CLEANED_PIXEL_COLUMNS,
                 NIGHT_REFERENCE_COLUMN,
                 FIXED_CALIBRATION_COLUMN,
-                STITCHED_RAW_COLUMN,
+                LEVELS_RESTORED_COLUMN,
             ),
             (
                 cleaned.step_1,
@@ -269,7 +269,7 @@ def add_cleaned_pixels(frames: pl.DataFrame) -> pl.DataFrame:
                 cleaned.step_3,
                 by_night_reference,
                 by_fixed_calibration,
-                by_stitching,
+                by_restoring_levels,
             ),
             strict=True,
         )
@@ -310,5 +310,5 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
         f"cleaned pixels for {counts}, night reference: "
         f"{result[NIGHT_REFERENCE_COLUMN].is_not_null().sum():,}, fixed "
         f"calibration: {result[FIXED_CALIBRATION_COLUMN].is_not_null().sum():,}, "
-        f"stitched raw: {result[STITCHED_RAW_COLUMN].is_not_null().sum():,}."
+        f"raw levels restored: {result[LEVELS_RESTORED_COLUMN].is_not_null().sum():,}."
     )

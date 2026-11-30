@@ -1,4 +1,4 @@
-"""Step 9's stitched raw counts: the frames as the detector measured them,
+"""Step 9's raw counts, levels restored: the frames as the detector measured them,
 with the instrument's re-zeroing taken out, and nothing else.
 
 Every 256 frames the MPI keeps a frame as its new background estimate and
@@ -27,7 +27,7 @@ Pure numpy: see `pipeline.py` for reading and writing the frames.
 
 from __future__ import annotations
 
-__all__ = ["stitch_raw_counts"]
+__all__ = ["restore_levels"]
 
 from typing import TYPE_CHECKING
 
@@ -39,14 +39,14 @@ if TYPE_CHECKING:
     import numpy.typing as npt
 
 
-def stitch_raw_counts(
+def restore_levels(
     pixels: npt.NDArray[np.float64],
     counter: npt.NDArray[np.int64],
     target_voltage: npt.NDArray[np.int64],
     recording: npt.NDArray[np.int64],
 ) -> npt.NDArray[np.float64]:
     """`pixels` (one row per frame, sorted by `recording` then `counter`, as
-    for `cleaning.clean_pixels`) stitched as in the module docstring -- NaN
+    for `cleaning.clean_pixels`) with levels restored as in the module docstring -- NaN
     for a frame in a recording with no estimate, or one that can't be put
     back, and for pixels a recording doesn't have.
     """

@@ -95,19 +95,18 @@ _NIGHT_REFERENCE: mpi_strip.IntensityMode = "clean_night_reference"
 _FIXED_CALIBRATION: mpi_strip.IntensityMode = "clean_fixed_calibration"
 # The raw counts with only the instrument's re-zeroing out, alone or minus
 # each pixel's median.
-_STITCHED_RAW: mpi_strip.IntensityMode = "stitched_raw"
-_STITCHED_MINUS_MEDIAN: mpi_strip.IntensityMode = "stitched_minus_median"
-_MINUS_MEDIAN_MODES = ("minus_median", _STITCHED_MINUS_MEDIAN)
-_STITCHED_MODES = (_STITCHED_RAW, _STITCHED_MINUS_MEDIAN)
+_LEVELS_RESTORED: mpi_strip.IntensityMode = "levels_restored"
+_LEVELS_RESTORED_MINUS_MEDIAN: mpi_strip.IntensityMode = "levels_restored_minus_median"
+_LEVELS_RESTORED_MODES = (_LEVELS_RESTORED, _LEVELS_RESTORED_MINUS_MEDIAN)
 # What the strip's colours show is picked in up to three steps: the "Values"
-# (`_VALUES`); for raw or stitched values, the "Per-Pixel Baseline"
+# (`_VALUES`); for levels-restored values, the "Per-Pixel Baseline"
 # (`_BASELINES`); for cleaned ones, the "Cleaning Method" (`_METHODS`) --
 # and for the local background method, the "Cleaning Steps Applied"
 # (`_CLEAN_STEPS`). See `_mode_for`.
 _CLEANED = "cleaned"
 _VALUES: dict[str, str] = {
     "raw": "Raw DN",
-    "stitched": "Raw, stitched",
+    "levels_restored": "Raw, levels restored",
     _CLEANED: "Cleaned",
 }
 _BASELINES: dict[str, str] = {
@@ -120,12 +119,10 @@ _METHODS: dict[str, str] = {
     _NIGHT_REFERENCE: "Night reference",
     _FIXED_CALIBRATION: "Fixed calibration",
 }
-# The mode for raw or stitched values, by (values, baseline).
-_UNCLEANED_MODES: dict[tuple[str, str], mpi_strip.IntensityMode] = {
-    ("raw", "keep"): "raw",
-    ("raw", "minus_median"): "minus_median",
-    ("stitched", "keep"): _STITCHED_RAW,
-    ("stitched", "minus_median"): _STITCHED_MINUS_MEDIAN,
+# The mode for levels-restored values, by baseline.
+_LEVELS_RESTORED_BY_BASELINE: dict[str, mpi_strip.IntensityMode] = {
+    "keep": _LEVELS_RESTORED,
+    "minus_median": _LEVELS_RESTORED_MINUS_MEDIAN,
 }
 # The cleaning steps are cumulative, so each choice is a run of them.
 _CLEAN_STEPS: dict[mpi_strip.IntensityMode, str] = {
@@ -213,8 +210,8 @@ _FIXED_CALIBRATION_STEP_TEXTS: tuple[tuple[str, str], ...] = (
     ),
     _NIGHT_REFERENCE_STEP_TEXTS[2],
 )
-# The stitched raw view's steps, likewise.
-_STITCHED_RAW_STEP_TEXTS: tuple[tuple[str, str], ...] = (
+# The levels-restored view's steps, likewise.
+_LEVELS_RESTORED_STEP_TEXTS: tuple[tuple[str, str], ...] = (
     _NIGHT_REFERENCE_STEP_TEXTS[0],
     (
         "Match the levels",
@@ -274,16 +271,15 @@ def _pixel_value_text(mode: mpi_strip.IntensityMode, value: float | None) -> str
     """A pixel's value in the readout, as `mode` shows it."""
     if value is None:
         return "none"
-    if mode in _MINUS_MEDIAN_MODES:
+    if mode == _LEVELS_RESTORED_MINUS_MEDIAN:
         number = f"{value:+.0f}"
     elif mode in (_NIGHT_REFERENCE, _FIXED_CALIBRATION) or mode in _CLEAN_STEPS:
         number = f"{value:.1f}"
     else:
         number = f"{value:.0f}"
     suffixes = {
-        "minus_median": " vs its median",
-        _STITCHED_MINUS_MEDIAN: " vs its median (raw, stitched)",
-        _STITCHED_RAW: " (raw, stitched)",
+        _LEVELS_RESTORED_MINUS_MEDIAN: " vs its median (raw, levels restored)",
+        _LEVELS_RESTORED: " (raw, levels restored)",
         _NIGHT_REFERENCE: " (cleaned, night reference)",
         _FIXED_CALIBRATION: " (cleaned, fixed calibration)",
         **{m: f" (cleaned, {steps})" for m, steps in _CLEAN_STEPS.items()},
@@ -657,7 +653,7 @@ def _strip_body(  # noqa: PLR0913
     """
     fit = zoom is None
     with ui.row().classes("w-full items-center gap-6"):
-        suffix = " vs median" if mode in _MINUS_MEDIAN_MODES else ""
+        suffix = " vs median" if mode == _LEVELS_RESTORED_MINUS_MEDIAN else ""
         _legend(
             mpi_strip.INTENSITY_GRADIENT_CSS,
             f"{strip.intensity_low:,.0f} DN{suffix}",
@@ -942,8 +938,8 @@ def _cleaning_explanation() -> None:
         )
 
 
-def _stitched_raw_explanation() -> None:
-    """What the stitched raw view shows."""
+def _levels_restored_explanation() -> None:
+    """What the levels-restored view shows."""
     with ui.column().classes("w-full gap-3 p-2"):
         _paragraph(
             "Every 256 frames the MPI keeps a frame (a bright stripe in Raw "
@@ -953,7 +949,7 @@ def _stitched_raw_explanation() -> None:
             "counts the detector measured, with their noise, fixed pattern, "
             "temperature drift and any ion signal, on one continuous scale."
         )
-        _step_cards(_STITCHED_RAW_STEP_TEXTS)
+        _step_cards(_LEVELS_RESTORED_STEP_TEXTS)
         ui.label("Limits").classes("text-sm font-bold")
         _paragraph(
             "The level is matched over the 10 frames either side of each "
@@ -1033,7 +1029,9 @@ def _mode_for(settings: dict[str, Any]) -> mpi_strip.IntensityMode:
     if settings["values"] == _CLEANED:
         method = settings["method"]
         return settings["clean_step"] if method == _LOCAL_BACKGROUND else method
-    return _UNCLEANED_MODES[settings["values"], settings["baseline"]]
+    if settings["values"] == "raw":
+        return "raw"
+    return _LEVELS_RESTORED_BY_BASELINE[settings["baseline"]]
 
 
 class _ValueControls:
@@ -1103,7 +1101,12 @@ class _ValueControls:
                 _fixed_calibration_explanation,
                 None,
             ),
-            ("stitched", "How raw stitching works", _stitched_raw_explanation, None),
+            (
+                "levels_restored",
+                "How level restoring works",
+                _levels_restored_explanation,
+                None,
+            ),
         ):
             with ui.column().classes("w-full gap-1") as shown_with:
                 if warning is not None:
@@ -1132,7 +1135,7 @@ class _ValueControls:
         values = self._settings["values"]
         cleaned = values == _CLEANED
         method = self._settings["method"]
-        self._boxes["baseline"].set_visibility(not cleaned)
+        self._boxes["baseline"].set_visibility(values == "levels_restored")
         self._boxes["method"].set_visibility(cleaned)
         self._boxes["clean_step"].set_visibility(
             cleaned and method == _LOCAL_BACKGROUND
@@ -1534,16 +1537,17 @@ class _StripViewer:
         self._body.clear()
         with self._body:
             if (
-                mode in mpi_strip.CLEANED_MODE_COLUMNS or mode == _STITCHED_MINUS_MEDIAN
+                mode in mpi_strip.CLEANED_MODE_COLUMNS
+                or mode == _LEVELS_RESTORED_MINUS_MEDIAN
             ) and not strip.has_pixel_values:
                 why = (
                     "the night reference needs pixels "
                     f"{_NIGHT_REFERENCE_PIXELS_TEXT}, integration period 260 or "
                     "1000, and a background frame in the recording. Otherwise, "
                     if mode in (_NIGHT_REFERENCE, _FIXED_CALIBRATION)
-                    else "stitching needs a background frame in the recording. "
+                    else "restoring levels needs a background frame in the recording. "
                     "Otherwise, "
-                    if mode in _STITCHED_MODES
+                    if mode in _LEVELS_RESTORED_MODES
                     else ""
                 )
                 ui.label(
