@@ -293,10 +293,19 @@ _LABEL_COLUMN_WIDTH = "17rem"
 # A faint divider between a toggle's adjacent options, which otherwise run
 # together into one line of text. Translucent grey, so it suits dark mode too.
 _TOGGLE_CLASS = "mpi-vis-toggle"
+# The hover readout: a tooltip following the mouse over the strip.
+_READOUT_CLASS = "mpi-strip-readout"
 _TOGGLE_CSS = f"""
     .{_TOGGLE_CLASS} > .q-btn + .q-btn {{
         border-left: 1px solid rgba(128, 128, 128, 0.3);
     }}
+    .{_READOUT_CLASS} {{
+        position: fixed; z-index: 6000; pointer-events: none; display: none;
+        padding: 0.5rem 0.75rem; border-radius: 6px; max-width: 28rem;
+        background: white; border: 1px solid rgba(128, 128, 128, 0.4);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+    }}
+    .body--dark .{_READOUT_CLASS} {{ background: var(--q-dark); }}
 """
 
 
@@ -749,15 +758,10 @@ def _strip_body(  # noqa: PLR0913
             "No ADCS attitude or magnetic field beacons during this recording."
         ).classes("text-caption text-grey")
 
-    # Tall enough for a full readout (frame, time, pixel, every band, timing),
-    # so the page's height -- and so its vertical scroll -- doesn't change
-    # as the readout does, nor when a re-render resets it.
-    readout_lines = 4 + len(mpi_strip.BANDS)
-    readout = (
-        ui.html("Hover over the strip for each frame's values.")
-        .classes("font-mono text-sm w-full")
-        .style(f"min-height: {readout_lines * 1.25}rem")
+    ui.label("Hover over the strip for each frame's values.").classes(
+        "text-caption text-grey"
     )
+    readout = ui.html("").classes(f"{_READOUT_CLASS} font-mono text-sm")
 
     def on_mouse(e: GenericEventArguments) -> None:
         lines = _readout_lines(
@@ -786,10 +790,33 @@ def _strip_body(  # noqa: PLR0913
         js_handler=f"""(e) => {{
             const r = getHtmlElement({canvas.id}).getBoundingClientRect();
             if (!r.width || !r.height) return;
+            // Placed here, not on the server, so it keeps up with the mouse;
+            // flipped to the cursor's other side near the window's edges.
+            const tip = getHtmlElement({readout.id});
+            if (tip) {{
+                tip.style.display = 'block';
+                const gap = 16;
+                let x = e.clientX + gap, y = e.clientY + gap;
+                if (x + tip.offsetWidth > window.innerWidth) {{
+                    x = e.clientX - gap - tip.offsetWidth;
+                }}
+                if (y + tip.offsetHeight > window.innerHeight) {{
+                    y = Math.max(0, e.clientY - gap - tip.offsetHeight);
+                }}
+                tip.style.left = x + 'px';
+                tip.style.top = y + 'px';
+            }}
             emit({{
                 image_x: (e.clientX - r.left) * {strip.width} / r.width,
                 image_y: (e.clientY - r.top) * {strip.height} / r.height,
             }});
+        }}""",
+    )
+    canvas.on(
+        "mouseleave",
+        js_handler=f"""() => {{
+            const tip = getHtmlElement({readout.id});
+            if (tip) tip.style.display = 'none';
         }}""",
     )
     return scroller
