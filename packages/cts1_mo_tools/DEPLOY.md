@@ -54,6 +54,16 @@ docker compose build
 docker compose up -d
 ```
 
+Services are split into two profiles: `web` (web UI + nginx + certbot) and
+`daemon`. `COMPOSE_PROFILES=web,daemon` in `.env` (see `.env.sample`) makes
+plain `docker compose` commands cover both. To work with just one, e.g.
+rebuild and run only the web side (a shell variable overrides `.env`):
+
+```bash
+COMPOSE_PROFILES=web docker compose build
+COMPOSE_PROFILES=web docker compose up -d
+```
+
 ## Backup
 
 ```bash

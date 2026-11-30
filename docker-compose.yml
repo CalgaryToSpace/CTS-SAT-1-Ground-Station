@@ -3,8 +3,12 @@ x-logging: &default-logging
   options:
     max-size: "30m" # cap each container's log file so it can't fill the disk
 
+# Profiles: `web` (web UI + nginx + certbot) and `daemon` (the pipeline).
+# Services with a profile only start when it's selected, e.g.
+# `docker compose --profile web up -d`, or set COMPOSE_PROFILES in .env.
 services:
   daemon:
+    profiles: [daemon]
     build:
       context: .
       dockerfile: packages/cts1_mo_tools/Dockerfile.daemon
@@ -37,6 +41,7 @@ services:
     restart: unless-stopped
 
   web:
+    profiles: [web]
     build:
       context: .
       dockerfile: packages/cts1_mo_tools/Dockerfile.web
@@ -58,6 +63,7 @@ services:
     restart: unless-stopped
 
   nginx:
+    profiles: [web]
     image: nginx:alpine
     depends_on:
       - web
@@ -72,6 +78,7 @@ services:
     restart: unless-stopped
 
   certbot:
+    profiles: [web]
     image: certbot/certbot
     volumes:
       - /opt/cts1_ssl/letsencrypt:/etc/letsencrypt
