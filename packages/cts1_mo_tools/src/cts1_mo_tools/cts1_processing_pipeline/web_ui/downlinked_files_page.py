@@ -27,6 +27,8 @@ from urllib.parse import urlencode
 import orjson
 from nicegui import run, ui
 
+from cts1_mo_tools.time_str import duration_str
+
 from . import downlinked_files
 from .file_reassembler_page import coverage_map
 from .layout import page_shell
@@ -48,6 +50,10 @@ HEX_BYTES_PER_LINE = 16
 # Rendering a coverage map is one pixel per byte; past this it's more
 # scrolling than information.
 MAX_COVERAGE_MAP_BYTES = 4 * 1024 * 1024
+
+# The bulk downlink's throughput, for estimating each range's re-downlink time.
+DOWNLINK_BYTES_PER_SEC = 780
+DEFAULT_JOIN_BELOW_KIB = 16
 
 TABLE_ROWS_PER_PAGE = 50
 GALLERY_THUMBNAIL_HEIGHT_PX = 160
@@ -520,6 +526,78 @@ def _downlinks_card(downlinks: pl.DataFrame) -> None:
         ).classes("w-full").props("dense flat")
 
 
+_RANGE_COLUMNS = (
+    ("status", "Status"),
+    ("start", "Start Offset"),
+    ("length", "Length (B)"),
+    ("end", "End Offset"),
+    ("already_received", "Already Received (B)"),
+    ("downlink_time", f"Downlink Time @ {DOWNLINK_BYTES_PER_SEC} B/s"),
+)
+
+
+def _ranges_card(file: downlinked_files.DownlinkedFile) -> None:
+    @ui.refreshable
+    def table(join_below_kib: float | None) -> None:
+        ranges = downlinked_files.join_downlink_ranges(
+            file.result.segments, int((join_below_kib or 0) * 1024)
+        )
+        rows = [
+            {
+                "_i": i,
+                "status": "Missing" if r.needed else "Received",
+                "start": f"{r.start:,}",
+                "length": f"{r.end - r.start:,}",
+                "end": f"{r.end:,}",
+                "already_received": f"{r.already_received:,}"
+                if r.already_received
+                else "",
+                "downlink_time": duration_str(
+                    (r.end - r.start) / DOWNLINK_BYTES_PER_SEC
+                ),
+            }
+            for i, r in enumerate(ranges)
+        ]
+        t = ui.table(
+            columns=[
+                {"name": f, "label": label, "field": f, "align": "left"}
+                for f, label in _RANGE_COLUMNS
+            ],
+            rows=rows,
+            row_key="_i",
+            pagination={"rowsPerPage": TABLE_ROWS_PER_PAGE},
+        ).classes("w-full")
+        t.props("dense flat")
+        t.add_slot(
+            "body-cell-status",
+            '<q-td :props="props"><q-badge :label="props.value" '
+            ":color=\"props.value === 'Missing' ? 'negative' : 'positive'\" />"
+            "</q-td>",
+        )
+        needed = [r for r in ranges if r.needed]
+        needed_bytes = sum(r.end - r.start for r in needed)
+        ui.label(
+            f"{len(needed):,} range(s) to re-request: {needed_bytes:,} B, "
+            f"~{duration_str(needed_bytes / DOWNLINK_BYTES_PER_SEC)} at "
+            f"{DOWNLINK_BYTES_PER_SEC} B/s."
+        ).classes("text-caption text-grey")
+
+    with ui.card().classes("w-full"):
+        ui.label("Byte Ranges").classes("text-lg font-bold")
+        ui.label(
+            "Missing ranges include conflicting bytes. Received ranges shorter "
+            "than the join size, between two missing ones, are folded into "
+            "them, so fewer, larger re-downlink requests cover the file."
+        ).classes("text-caption text-grey")
+        ui.number(
+            "Join received ranges smaller than (KiB)",
+            value=DEFAULT_JOIN_BELOW_KIB,
+            min=0,
+            on_change=lambda e: table.refresh(e.value),
+        ).props("dense outlined").classes("w-72")
+        table(DEFAULT_JOIN_BELOW_KIB)
+
+
 def _file_viewer(
     file: downlinked_files.DownlinkedFile | None,
     downlinks: pl.DataFrame,
@@ -547,6 +625,7 @@ def _file_viewer(
             ui.label("Too big to map.").classes("text-caption text-grey")
         else:
             coverage_map(file.result)
+    _ranges_card(file)
     _downlinks_card(downlinks)
 
 
