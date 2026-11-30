@@ -42,7 +42,7 @@ from urllib.parse import quote
 
 import orjson
 import polars as pl
-from nicegui import run, ui
+from nicegui import app, run, ui
 
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
@@ -91,26 +91,41 @@ _ScrollAnchor = tuple[float, float]
 # Time-axis labels closer than this fraction of their usual spacing are
 # skipped, so they don't overlap.
 _MIN_TICK_GAP_FRACTION = 0.7
-# "Value Processing" choices. `_CLEANED` shows the frames as cleaned by
-# step 9, as far as the "Cleaning Steps Applied" choice (`_CLEAN_STEPS`) says;
-# `_NIGHT_REFERENCE`, as cleaned by its other method, which has no such choice;
-# `_FIXED_CALIBRATION`, likewise but against a stored background.
-_CLEANED = "cleaned"
 _NIGHT_REFERENCE: mpi_strip.IntensityMode = "clean_night_reference"
 _FIXED_CALIBRATION: mpi_strip.IntensityMode = "clean_fixed_calibration"
-# `_STITCHED_RAW`, the raw counts with only the instrument's re-zeroing out.
+# The raw counts with only the instrument's re-zeroing out, alone or minus
+# each pixel's median.
 _STITCHED_RAW: mpi_strip.IntensityMode = "stitched_raw"
 _STITCHED_MINUS_MEDIAN: mpi_strip.IntensityMode = "stitched_minus_median"
 _MINUS_MEDIAN_MODES = ("minus_median", _STITCHED_MINUS_MEDIAN)
 _STITCHED_MODES = (_STITCHED_RAW, _STITCHED_MINUS_MEDIAN)
-_PROCESSING: dict[str, str] = {
+# What the strip's colours show is picked in up to three steps: the "Values"
+# (`_VALUES`); for raw or stitched values, the "Per-Pixel Baseline"
+# (`_BASELINES`); for cleaned ones, the "Cleaning Method" (`_METHODS`) --
+# and for the local background method, the "Cleaning Steps Applied"
+# (`_CLEAN_STEPS`). See `_mode_for`.
+_CLEANED = "cleaned"
+_VALUES: dict[str, str] = {
     "raw": "Raw DN",
-    _STITCHED_RAW: "Raw, stitched",
-    "minus_median": "Minus each pixel's median",
-    _STITCHED_MINUS_MEDIAN: "Raw, stitched, minus each pixel's median",
+    "stitched": "Raw, stitched",
     _CLEANED: "Cleaned",
-    _NIGHT_REFERENCE: "Cleaned (night reference)",
-    _FIXED_CALIBRATION: "Cleaned (fixed calibration)",
+}
+_BASELINES: dict[str, str] = {
+    "keep": "As measured",
+    "minus_median": "Minus each pixel's median",
+}
+_LOCAL_BACKGROUND = "local_background"
+_METHODS: dict[str, str] = {
+    _LOCAL_BACKGROUND: "Local background",
+    _NIGHT_REFERENCE: "Night reference",
+    _FIXED_CALIBRATION: "Fixed calibration",
+}
+# The mode for raw or stitched values, by (values, baseline).
+_UNCLEANED_MODES: dict[tuple[str, str], mpi_strip.IntensityMode] = {
+    ("raw", "keep"): "raw",
+    ("raw", "minus_median"): "minus_median",
+    ("stitched", "keep"): _STITCHED_RAW,
+    ("stitched", "minus_median"): _STITCHED_MINUS_MEDIAN,
 }
 # The cleaning steps are cumulative, so each choice is a run of them.
 _CLEAN_STEPS: dict[mpi_strip.IntensityMode, str] = {
@@ -120,6 +135,13 @@ _CLEAN_STEPS: dict[mpi_strip.IntensityMode, str] = {
 }
 _DEFAULT_CLEAN_STEP: mpi_strip.IntensityMode = "clean_step_3"
 _PEDESTAL_TEXT = f"{step_9_cleaning.PEDESTAL:,.0f} DN"
+_DOME_SWEEP_WARNING = (
+    "Local background cleaning only works if the MPI's inner dome voltage "
+    "sweep works: it takes each sweep's 0 V frame as holding no ion signal. "
+    "The dome doesn't sweep in flight, so any steady ion signal is "
+    "subtracted along with the background -- night reference or fixed "
+    "calibration cleaning keeps it."
+)
 # The cleaning steps, for the explanation: (name, what it does).
 _CLEANING_STEP_TEXTS: tuple[tuple[str, str], ...] = (
     (
@@ -205,6 +227,24 @@ _STITCHED_RAW_STEP_TEXTS: tuple[tuple[str, str], ...] = (
 _RANGES: dict[mpi_strip.IntensityRange, str] = {
     "typical": "Scale to typical frames",
     "full": "Scale to all frames",
+}
+# The value choices, remembered per browser (in `app.storage.user`) so they
+# carry over to the next recording viewed, on this page or a later visit:
+# each control's options, and its value until one's picked.
+_SETTINGS_STORAGE_KEY = "mpi_vis_values"
+_SETTING_OPTIONS: dict[str, dict[Any, str]] = {
+    "values": _VALUES,
+    "baseline": _BASELINES,
+    "method": _METHODS,
+    "clean_step": _CLEAN_STEPS,
+    "range": _RANGES,
+}
+_DEFAULT_SETTINGS: dict[str, Any] = {
+    "values": "raw",
+    "baseline": "keep",
+    "method": _LOCAL_BACKGROUND,
+    "clean_step": _DEFAULT_CLEAN_STEP,
+    "range": "typical",
 }
 # Roughly how far apart (in screen pixels) the time axis's labels are.
 _TICK_SPACING_PX = 160
@@ -866,9 +906,12 @@ def _step_cards(steps: tuple[tuple[str, str], ...]) -> None:
 def _cleaning_explanation() -> None:
     """What the Cleaned views show, and how each cleaning step works."""
     with ui.column().classes("w-full gap-3 p-2"):
+        ui.label("Needs a working dome sweep").classes("text-sm font-bold")
+        _paragraph(_DOME_SWEEP_WARNING)
+
         _paragraph(
-            "The Cleaned views use the MPI cleaning from simple_sat_ops' MPI "
-            "viewer, computed by pipeline step 9 (into "
+            "Local background cleaning is simple_sat_ops' MPI viewer's own, "
+            "computed by pipeline step 9 (into "
             "mpi_frames_cleaned.parquet). The steps are cumulative: "
             '"Steps 1-2" means step 1, then step 2 on its result. Each '
             "recording is cleaned on its own."
@@ -971,6 +1014,132 @@ def _fixed_calibration_explanation() -> None:
             "night recordings were taken at. The stored background is refitted "
             "by hand (see step 9's fixed_calibration.py)."
         )
+
+
+def _valid_settings(saved: Any) -> dict[str, Any]:
+    """`saved` (as stored under `_SETTINGS_STORAGE_KEY`, from any earlier
+    version of this page -- or anything else) with each setting that isn't
+    one of its control's options back at its default.
+    """
+    saved = saved if isinstance(saved, dict) else {}
+    return {
+        name: saved[name] if saved.get(name) in options else _DEFAULT_SETTINGS[name]
+        for name, options in _SETTING_OPTIONS.items()
+    }
+
+
+def _mode_for(settings: dict[str, Any]) -> mpi_strip.IntensityMode:
+    """What the strip's colours show, for `_valid_settings`' `settings`."""
+    if settings["values"] == _CLEANED:
+        method = settings["method"]
+        return settings["clean_step"] if method == _LOCAL_BACKGROUND else method
+    return _UNCLEANED_MODES[settings["values"], settings["baseline"]]
+
+
+class _ValueControls:
+    """The controls picking what the strip's colours show, and their scale:
+    only those that apply to the values picked are shown. Each change is
+    remembered per browser (see `_SETTINGS_STORAGE_KEY`), and the next
+    recording, or visit, starts from it.
+    """
+
+    def __init__(self) -> None:
+        self._settings = _valid_settings(app.storage.user.get(_SETTINGS_STORAGE_KEY))
+        self._toggles: dict[str, ui.toggle] = {}
+        self._boxes: dict[str, ui.column] = {}
+        for name, label in (
+            ("values", "Values"),
+            ("baseline", "Per-Pixel Baseline"),
+            ("method", "Cleaning Method"),
+            ("clean_step", "Cleaning Steps Applied"),
+            ("range", "Value Scale"),
+        ):
+            with _labelled(label) as box:
+                toggle = ui.toggle(
+                    _SETTING_OPTIONS[name], value=self._settings[name]
+                ).props("dense no-caps")
+                toggle.classes(_TOGGLE_CLASS)
+                toggle.on_value_change(lambda e, n=name: self._on_change(n, e.value))
+            self._toggles[name] = toggle
+            self._boxes[name] = box
+        self._explanations: dict[str, ui.column] = {}
+        self._listeners: list[Callable[[], Awaitable[None]]] = []
+        self._sync_visibility()
+
+    @property
+    def mode(self) -> mpi_strip.IntensityMode:
+        return _mode_for(self._settings)
+
+    @property
+    def intensity_range(self) -> mpi_strip.IntensityRange:
+        return self._settings["range"]
+
+    def on_change(self, listener: Callable[[], Awaitable[None]]) -> None:
+        """Call `listener` when what the strip shows (its mode or scale)
+        changes -- not for a choice that's hidden, so changes nothing.
+        """
+        self._listeners.append(listener)
+
+    def add_explanations(self) -> None:
+        """Add how each kind of values is made, as expansions, shown only
+        while those values are.
+        """
+        for key, title, explain, warning in (
+            (
+                _LOCAL_BACKGROUND,
+                "How local background cleaning works",
+                _cleaning_explanation,
+                _DOME_SWEEP_WARNING,
+            ),
+            (
+                _NIGHT_REFERENCE,
+                "How night reference cleaning works",
+                _night_reference_explanation,
+                None,
+            ),
+            (
+                _FIXED_CALIBRATION,
+                "How fixed calibration cleaning works",
+                _fixed_calibration_explanation,
+                None,
+            ),
+            ("stitched", "How raw stitching works", _stitched_raw_explanation, None),
+        ):
+            with ui.column().classes("w-full gap-1") as shown_with:
+                if warning is not None:
+                    with ui.row().classes("items-center gap-1 no-wrap"):
+                        ui.icon("warning", color="warning")
+                        ui.label(warning).classes("text-caption")
+                with (
+                    ui.expansion(title, icon="info", value=False)
+                    .props("dense")
+                    .classes("w-full border rounded")
+                ):
+                    explain()
+            self._explanations[key] = shown_with
+        self._sync_visibility()
+
+    async def _on_change(self, name: str, value: Any) -> None:
+        before = (self.mode, self.intensity_range)
+        self._settings[name] = value
+        app.storage.user[_SETTINGS_STORAGE_KEY] = dict(self._settings)
+        self._sync_visibility()
+        if (self.mode, self.intensity_range) != before:
+            for listener in self._listeners:
+                await listener()
+
+    def _sync_visibility(self) -> None:
+        values = self._settings["values"]
+        cleaned = values == _CLEANED
+        method = self._settings["method"]
+        self._boxes["baseline"].set_visibility(not cleaned)
+        self._boxes["method"].set_visibility(cleaned)
+        self._boxes["clean_step"].set_visibility(
+            cleaned and method == _LOCAL_BACKGROUND
+        )
+        shown = method if cleaned else values
+        for key, explanation in self._explanations.items():
+            explanation.set_visibility(key == shown)
 
 
 def _labelled(label: str) -> ui.column:
@@ -1121,71 +1290,15 @@ class _MpiStripView:
                 with ui.row().classes("items-end gap-4 flex-wrap"):
                     with _labelled("Time Scale"):
                         zoom_toggle = ui.toggle(_ZOOMS, value=_DEFAULT_ZOOM)
-                    with _labelled("Value Processing"):
-                        processing_toggle = ui.toggle(_PROCESSING, value="raw")
-                    with _labelled("Cleaning Steps Applied").bind_visibility_from(
-                        processing_toggle, "value", value=_CLEANED
-                    ):
-                        clean_step_toggle = ui.toggle(
-                            _CLEAN_STEPS, value=_DEFAULT_CLEAN_STEP
-                        )
-                    with _labelled("Value Scale"):
-                        range_toggle = ui.toggle(_RANGES, value="typical")
-                    for toggle in (
-                        zoom_toggle,
-                        processing_toggle,
-                        clean_step_toggle,
-                        range_toggle,
-                    ):
-                        toggle.props("dense").classes(_TOGGLE_CLASS)
-                with (
-                    ui.expansion("How the cleaning works", icon="info", value=False)
-                    .props("dense")
-                    .classes("w-full border rounded")
-                    .bind_visibility_from(processing_toggle, "value", value=_CLEANED)
-                ):
-                    _cleaning_explanation()
-                with (
-                    ui.expansion(
-                        "How the night reference works", icon="info", value=False
-                    )
-                    .props("dense")
-                    .classes("w-full border rounded")
-                    .bind_visibility_from(
-                        processing_toggle, "value", value=_NIGHT_REFERENCE
-                    )
-                ):
-                    _night_reference_explanation()
-                with (
-                    ui.expansion(
-                        "How the fixed calibration works", icon="info", value=False
-                    )
-                    .props("dense")
-                    .classes("w-full border rounded")
-                    .bind_visibility_from(
-                        processing_toggle, "value", value=_FIXED_CALIBRATION
-                    )
-                ):
-                    _fixed_calibration_explanation()
-                with (
-                    ui.expansion("How stitching works", icon="info", value=False)
-                    .props("dense")
-                    .classes("w-full border rounded")
-                    .bind_visibility_from(
-                        processing_toggle,
-                        "value",
-                        backward=lambda v: v in _STITCHED_MODES,
-                    )
-                ):
-                    _stitched_raw_explanation()
+                    zoom_toggle.props("dense no-caps").classes(_TOGGLE_CLASS)
+                    controls = _ValueControls()
+                controls.add_explanations()
                 self._metadata = ui.column().classes("w-full gap-0")
                 self._body = ui.column().classes("w-full gap-2")
         self._viewer = _StripViewer(
             body=self._body,
             zoom_toggle=zoom_toggle,
-            processing_toggle=processing_toggle,
-            clean_step_toggle=clean_step_toggle,
-            range_toggle=range_toggle,
+            controls=controls,
         )
         _install_wheel_handler(self._body)
 
@@ -1333,15 +1446,11 @@ class _StripViewer:
         *,
         body: ui.element,
         zoom_toggle: ui.toggle,
-        processing_toggle: ui.toggle,
-        clean_step_toggle: ui.toggle,
-        range_toggle: ui.toggle,
+        controls: _ValueControls,
     ) -> None:
         self._body = body
         self._zoom_toggle = zoom_toggle
-        self._processing_toggle = processing_toggle
-        self._clean_step_toggle = clean_step_toggle
-        self._range_toggle = range_toggle
+        self._controls = controls
         self._loaded: _LoadedCollection | None = None
         self._strips: dict[_StripKey, mpi_strip.MpiStrip] = {}
         self._filename = ""
@@ -1352,10 +1461,8 @@ class _StripViewer:
         self._pending_anchor: _ScrollAnchor | None = None
         self._rendering = False
 
-        for toggle in (zoom_toggle, processing_toggle, range_toggle):
-            toggle.on_value_change(self.render)
-        # Only changes the strip while it's showing cleaned values.
-        clean_step_toggle.on_value_change(self._on_clean_step_change)
+        zoom_toggle.on_value_change(self.render)
+        controls.on_change(self.render)
         # Registered now, before `body` reaches the browser: a listener added
         # to an element it already has isn't reliably wired up there.
         body.on(
@@ -1386,16 +1493,6 @@ class _StripViewer:
         self._pending_anchor = None
         await self.render()
 
-    @property
-    def _mode(self) -> mpi_strip.IntensityMode:
-        """What the strip's colours show, per the two processing toggles."""
-        processing = self._processing_toggle.value
-        return self._clean_step_toggle.value if processing == _CLEANED else processing
-
-    async def _on_clean_step_change(self) -> None:
-        if self._processing_toggle.value == _CLEANED:
-            await self.render()
-
     async def render(self) -> None:
         if self._loaded is None:
             return
@@ -1406,9 +1503,9 @@ class _StripViewer:
             self._rendering = False
 
     async def _render(self, loaded: _LoadedCollection) -> None:
-        mode = self._mode
+        mode = self._controls.mode
         zoom = None if self._zoom_toggle.value == _FIT else self._zoom_toggle.value
-        intensity_range = self._range_toggle.value
+        intensity_range = self._controls.intensity_range
         key = (mode, intensity_range, zoom is None)
         strip = self._strips.get(key)
         if strip is None:
