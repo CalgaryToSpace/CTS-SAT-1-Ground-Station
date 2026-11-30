@@ -6,6 +6,7 @@ Run from the repo root, on the target machine:
 
 ```bash
 sudo mkdir -p /opt/cts1_processing_pipeline
+sudo chown -R 1000:1000 /opt/cts1_processing_pipeline  # containers run as uid 1000
 cp .env.sample .env
 nano .env   # SATNOGS_NETWORK_API_KEY, optional
 docker compose up --build -d
