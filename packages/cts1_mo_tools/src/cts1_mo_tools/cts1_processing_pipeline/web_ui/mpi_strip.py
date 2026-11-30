@@ -61,8 +61,9 @@ if TYPE_CHECKING:
 # below) that pixel's median over the collection -- which takes out each
 # pixel's own baseline, so a signal stands out from the background; or its
 # value after step 1, 2 or 3 of simple_sat_ops' cleaning, or after its night
-# reference cleaning (from step 9 -- see `step_9_clean_mpi_frames.cleaning`
-# and `.night_reference`).
+# reference cleaning, against a background fitted each run or a stored one
+# (from step 9 -- see `step_9_clean_mpi_frames.cleaning`, `.night_reference`
+# and `.fixed_calibration`).
 IntensityMode = Literal[
     "raw",
     "minus_median",
@@ -70,14 +71,22 @@ IntensityMode = Literal[
     "clean_step_2",
     "clean_step_3",
     "clean_night_reference",
+    "clean_fixed_calibration",
 ]
 # The step 9 column each cleaned mode shows.
 CLEANED_MODE_COLUMNS: dict[IntensityMode, str] = dict(
     zip(
-        ("clean_step_1", "clean_step_2", "clean_step_3", "clean_night_reference"),
+        (
+            "clean_step_1",
+            "clean_step_2",
+            "clean_step_3",
+            "clean_night_reference",
+            "clean_fixed_calibration",
+        ),
         (
             *step_9_pipeline.CLEANED_PIXEL_COLUMNS,
             step_9_pipeline.NIGHT_REFERENCE_COLUMN,
+            step_9_pipeline.FIXED_CALIBRATION_COLUMN,
         ),
         strict=True,
     )

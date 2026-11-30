@@ -93,14 +93,17 @@ _ScrollAnchor = tuple[float, float]
 _MIN_TICK_GAP_FRACTION = 0.7
 # "Value Processing" choices. `_CLEANED` shows the frames as cleaned by
 # step 9, as far as the "Cleaning Steps Applied" choice (`_CLEAN_STEPS`) says;
-# `_NIGHT_REFERENCE`, as cleaned by its other method, which has no such choice.
+# `_NIGHT_REFERENCE`, as cleaned by its other method, which has no such choice;
+# `_FIXED_CALIBRATION`, likewise but against a stored background.
 _CLEANED = "cleaned"
 _NIGHT_REFERENCE: mpi_strip.IntensityMode = "clean_night_reference"
+_FIXED_CALIBRATION: mpi_strip.IntensityMode = "clean_fixed_calibration"
 _PROCESSING: dict[str, str] = {
     "raw": "Raw DN",
     "minus_median": "Minus each pixel's median",
     _CLEANED: "Cleaned",
     _NIGHT_REFERENCE: "Cleaned (night reference)",
+    _FIXED_CALIBRATION: "Cleaned (fixed calibration)",
 }
 # The cleaning steps are cumulative, so each choice is a run of them.
 _CLEAN_STEPS: dict[mpi_strip.IntensityMode, str] = {
@@ -168,6 +171,19 @@ _NIGHT_REFERENCE_STEP_TEXTS: tuple[tuple[str, str], ...] = (
         f"ten pixels at each end is then set to {_PEDESTAL_TEXT}.",
     ),
 )
+# The fixed calibration's steps: the night reference's, from a stored
+# background.
+_FIXED_CALIBRATION_STEP_TEXTS: tuple[tuple[str, str], ...] = (
+    _NIGHT_REFERENCE_STEP_TEXTS[0],
+    (
+        "Subtract the stored background",
+        "The night reference's background, fitted once on its dark "
+        "recordings and stored, is taken off: one for each integration "
+        "period, following the board temperature pixel by pixel, with a slow "
+        "drift of the whole strip over the recording.",
+    ),
+    _NIGHT_REFERENCE_STEP_TEXTS[2],
+)
 _RANGES: dict[mpi_strip.IntensityRange, str] = {
     "typical": "Scale to typical frames",
     "full": "Scale to all frames",
@@ -234,6 +250,8 @@ def _readout_lines(
             text = f"Pixel {pixel}: {value:+.0f} DN vs its median"
         elif mode == _NIGHT_REFERENCE:
             text = f"Pixel {pixel}: {value:.1f} DN (cleaned, night reference)"
+        elif mode == _FIXED_CALIBRATION:
+            text = f"Pixel {pixel}: {value:.1f} DN (cleaned, fixed calibration)"
         elif mode in _CLEAN_STEPS:
             text = f"Pixel {pixel}: {value:.1f} DN (cleaned, {_CLEAN_STEPS[mode]})"
         else:
@@ -879,6 +897,33 @@ def _night_reference_explanation() -> None:
         )
 
 
+def _fixed_calibration_explanation() -> None:
+    """What the fixed calibration view shows, and how it differs from the
+    night reference's.
+    """
+    with ui.column().classes("w-full gap-3 p-2"):
+        _paragraph(
+            "The night reference's cleaning, but its background isn't "
+            "refitted from the night recordings every run: it was fitted once "
+            "and stored, so each recording is cleaned from its own frames "
+            "alone. The background is an instrument constant -- fitted on "
+            "each night recording alone, it agrees to within 1-17 DN, against "
+            "a pattern ~5000 DN across -- so the two views match while the "
+            "same night recordings are downlinked. Unlike the night "
+            "reference, this one doesn't change as more of them come down."
+        )
+        _step_cards(_FIXED_CALIBRATION_STEP_TEXTS)
+
+        ui.label("Limits").classes("text-sm font-bold")
+        _paragraph(
+            "As for the night reference: only pixels "
+            f"{_NIGHT_REFERENCE_PIXELS_TEXT} at integration periods 260 and "
+            "1000, and an extrapolation outside the board temperatures the "
+            "night recordings were taken at. The stored background is refitted "
+            "by hand (see step 9's fixed_calibration.py)."
+        )
+
+
 def _labelled(label: str) -> ui.column:
     """A column with a small caption `label`, for a control placed in it."""
     with ui.column().classes("gap-0") as column:
@@ -1062,6 +1107,17 @@ class _MpiStripView:
                     )
                 ):
                     _night_reference_explanation()
+                with (
+                    ui.expansion(
+                        "How the fixed calibration works", icon="info", value=False
+                    )
+                    .props("dense")
+                    .classes("w-full border rounded")
+                    .bind_visibility_from(
+                        processing_toggle, "value", value=_FIXED_CALIBRATION
+                    )
+                ):
+                    _fixed_calibration_explanation()
                 self._metadata = ui.column().classes("w-full gap-0")
                 self._body = ui.column().classes("w-full gap-2")
         self._viewer = _StripViewer(
@@ -1325,7 +1381,7 @@ class _StripViewer:
                     "the night reference needs pixels "
                     f"{_NIGHT_REFERENCE_PIXELS_TEXT}, integration period 260 or "
                     "1000, and a background frame in the recording. Otherwise, "
-                    if mode == _NIGHT_REFERENCE
+                    if mode in (_NIGHT_REFERENCE, _FIXED_CALIBRATION)
                     else ""
                 )
                 ui.label(
