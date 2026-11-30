@@ -241,10 +241,13 @@ MPI_COLLECTION_MAX_DURATION = timedelta(minutes=20)
 _MAX_OUT_OF_ORDER_FRAMES = 64
 _MAX_OUT_OF_ORDER_TIME = timedelta(seconds=2)
 
-# Inner dome voltage conversion, from the MPI's data packet definition.
-_INNER_DOME_ADC_MASK = 0x3FF
-_INNER_DOME_VOLTS_PER_COUNT = 0.105361
-_INNER_DOME_VOLTS_OFFSET = -101.808
+# Inner dome voltage from its 12-bit ADC counts:
+#   V = V_REF * (counts / 2^12 - 0.05) / 0.1533, with V_REF = 2.50 V.
+_INNER_DOME_ADC_MASK = 0xFFF
+_INNER_DOME_ADC_FULL_SCALE = 4096
+_INNER_DOME_ADC_V_REF = 2.50
+_INNER_DOME_ADC_OFFSET = 0.05
+_INNER_DOME_ADC_GAIN = 0.1533
 BOARD_TEMPERATURE_COUNTS_PER_C = 128.0
 
 # The firmware's JSON markers never contain braces. The `\Z` alternative
@@ -347,8 +350,12 @@ def _parse_frame(frame: bytes) -> dict[str, Any]:
         "inner_dome_scan_index": frame[13],
         "inner_dome_voltage_adc": inner_dome_adc,
         "inner_dome_voltage_v": (
-            (inner_dome_adc & _INNER_DOME_ADC_MASK) * _INNER_DOME_VOLTS_PER_COUNT
-            + _INNER_DOME_VOLTS_OFFSET
+            _INNER_DOME_ADC_V_REF
+            * (
+                (inner_dome_adc & _INNER_DOME_ADC_MASK) / _INNER_DOME_ADC_FULL_SCALE
+                - _INNER_DOME_ADC_OFFSET
+            )
+            / _INNER_DOME_ADC_GAIN
         ),
         "first_pixel_index": frame[16],
         "last_pixel_index": frame[17],

@@ -9,6 +9,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames.pipeline i
     MPI_BUFFER_LEN,
     MPI_COLLECTION_MAX_DURATION,
     MPI_SYNC,
+    _parse_frame,  # pyright: ignore[reportPrivateUsage]
     assign_mpi_collections,
     compute_mpi_frames,
     compute_mpi_frames_with_outcomes,
@@ -564,3 +565,10 @@ def test_full_downlink_is_one_collection() -> None:
     ]
     assert set(result["collection_first_frame_counter"]) == {0}
     assert result["frame_counter"].n_unique() == result.height
+
+
+def test_inner_dome_voltage_from_its_12_bit_adc() -> None:
+    frame = _parse_frame(bytes.fromhex(_REAL_FRAME_HEX))
+    assert frame["inner_dome_voltage_adc"] == 3920
+    # 2.50 V reference, 0.05 offset, 0.1533 gain: 2.50 (3920/4096 - 0.05) / 0.1533.
+    assert abs(frame["inner_dome_voltage_v"] - 14.7917) < 1e-4
