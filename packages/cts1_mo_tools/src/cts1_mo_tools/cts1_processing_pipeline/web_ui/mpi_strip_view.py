@@ -132,95 +132,139 @@ _CLEAN_STEPS: dict[mpi_strip.IntensityMode, str] = {
 }
 _DEFAULT_CLEAN_STEP: mpi_strip.IntensityMode = "clean_step_3"
 _PEDESTAL_TEXT = f"{step_9_cleaning.PEDESTAL:,.0f} DN"
-_DOME_SWEEP_WARNING = (
-    "Local background cleaning only works if the MPI's inner dome voltage "
-    "sweep works: it takes each sweep's 0 V frame as holding no ion signal. "
-    "The dome doesn't sweep in flight, so any steady ion signal is "
-    "subtracted along with the background -- night reference or fixed "
-    "calibration cleaning keeps it."
-)
-# The cleaning steps, for the explanation: (name, what it does).
-_CLEANING_STEP_TEXTS: tuple[tuple[str, str], ...] = (
-    (
-        "Undo the instrument's subtraction",
-        "Each frame gets the last background frame before it added back on, "
-        f"and the {_PEDESTAL_TEXT} offset taken off. That leaves raw counts "
-        "(around 18,000-24,000 DN), and the bright stripes go. What's left "
-        "jumps between 256-frame blocks, wherever a background estimate had "
-        "gone stale by the end of its block. Frames before a recording's "
-        "first background frame have nothing to add back, so are blank.",
-    ),
-    (
-        "Detrend each frame",
-        "A least-squares straight line through each frame's first two and "
-        "last two pixels is taken off the frame, and the "
-        f"{_PEDESTAL_TEXT} offset is put back on. This removes the jumps "
-        "between blocks, and any tilt across the frame. The strip's own "
-        "curve isn't a straight line, so the middle pixels still read high "
-        "until step 3.",
-    ),
-    (
-        "Subtract a local background",
-        "Each sweep's first frame is taken at 0 V, so it holds no ion "
-        "signal: a measurement of the background alone. The pixel-by-pixel "
-        "median of those first frames over the "
-        f"{step_9_cleaning.BACKGROUND_WINDOW_IMAGES} sweeps centred on each "
-        f"sweep is taken off every frame in it, and the {_PEDESTAL_TEXT} "
-        "offset is put back on. The result reads on the scale the frames "
-        "arrived on, against a background measured a few sweeps away "
-        "instead of one up to 255 frames old.",
-    ),
-)
+# Each kind of values' name as the controls pick it, for the explanations --
+# from the controls' own labels, so they stay in step.
+_RAW_NAME = f'"{_VALUES["raw"]}"'
+_LEVELS_RESTORED_NAME = f'"{_VALUES["levels_restored"]}"'
+_LOCAL_BACKGROUND_NAME = f'"{_VALUES[_CLEANED]} → {_METHODS[_LOCAL_BACKGROUND]}"'
+_NIGHT_REFERENCE_NAME = f'"{_VALUES[_CLEANED]} → {_METHODS[_NIGHT_REFERENCE]}"'
+_FIXED_CALIBRATION_NAME = f'"{_VALUES[_CLEANED]} → {_METHODS[_FIXED_CALIBRATION]}"'
 _NIGHT_REFERENCE_PIXELS_TEXT = (
     f"{step_9_night_reference.FIRST_PIXEL}-"
     f"{step_9_night_reference.FIRST_PIXEL + step_9_night_reference.PIXEL_COUNT - 1}"
 )
-# The night reference's steps, likewise.
+_DOME_SWEEP_WARNING = (
+    f"{_LOCAL_BACKGROUND_NAME} only works if the MPI's inner dome voltage "
+    "sweep works. In flight it doesn't, so this also removes any steady ion "
+    "signal."
+)
+# Step texts shared between methods, less the note on which others share them.
+_UNDO_AND_REBUILD_TEXT = (
+    "Adds each 256-frame block's background frame (the bright stripe in "
+    f"{_RAW_NAME}) back onto the block's frames and removes the "
+    f"{_PEDESTAL_TEXT} offset, giving raw counts. A block whose background "
+    "frame is missing is rebuilt by matching the frames either side; if that "
+    "fails, it's blank."
+)
+_DARK_BACKGROUND_TEXT = (
+    "one per integration period (260 and 1000), made of a per-pixel pattern, "
+    "each pixel's change with board temperature, and a drift with the frame "
+    "counter."
+)
+_MATCH_AND_SET_LEVEL_TEXT = (
+    "Shifts each block so its first 10 frames match the last 10 frames of "
+    "the block before, then shifts the whole recording so the median of the "
+    f"10 pixels at each end of the strip is {_PEDESTAL_TEXT}."
+)
+_DARK_BACKGROUND_LIMITS_TEXT = (
+    f"Only pixels {_NIGHT_REFERENCE_PIXELS_TEXT} at integration periods 260 "
+    "and 1000. The background was measured at board temperatures of 4-25 °C "
+    "(260) and 16-32 °C (1000); outside those, it's extrapolated."
+)
+# Each method's steps, for its explanation: (name, what it does).
+_LOCAL_BACKGROUND_STEP_TEXTS: tuple[tuple[str, str], ...] = (
+    (
+        "Undo the instrument's subtraction",
+        "Adds the last background frame (the bright stripe in "
+        f"{_RAW_NAME}) back onto each frame and removes the {_PEDESTAL_TEXT} "
+        "offset, giving raw counts. Frames before the first background frame "
+        f"are blank. Like step 1 of {_LEVELS_RESTORED_NAME}, "
+        f"{_NIGHT_REFERENCE_NAME} and {_FIXED_CALIBRATION_NAME}, but without "
+        "rebuilding blocks whose background frame is missing.",
+    ),
+    (
+        "Detrend each frame",
+        "Subtracts a straight line fitted through each frame's first two and "
+        f"last two pixels, then adds {_PEDESTAL_TEXT}.",
+    ),
+    (
+        "Subtract a local background",
+        "Subtracts, pixel by pixel, the median of the 0 V frames of the "
+        f"{step_9_cleaning.BACKGROUND_WINDOW_IMAGES} nearest sweeps, then adds "
+        f"{_PEDESTAL_TEXT}.",
+    ),
+)
+_LEVELS_RESTORED_STEP_TEXTS: tuple[tuple[str, str], ...] = (
+    (
+        "Undo the instrument's subtraction",
+        f"{_UNDO_AND_REBUILD_TEXT} Same as step 1 of {_NIGHT_REFERENCE_NAME} "
+        f"and {_FIXED_CALIBRATION_NAME}.",
+    ),
+    (
+        "Match the levels",
+        "Shifts each block so its first 10 frames match the last 10 frames of "
+        "the block before. The first block isn't shifted, so values stay in "
+        f"raw counts. {_NIGHT_REFERENCE_NAME} and {_FIXED_CALIBRATION_NAME} "
+        "do the same in their step 3, after subtracting their background, "
+        f"then set the level to {_PEDESTAL_TEXT}.",
+    ),
+)
 _NIGHT_REFERENCE_STEP_TEXTS: tuple[tuple[str, str], ...] = (
     (
         "Undo the instrument's subtraction",
-        "As in the other cleaning, but a block whose background frame never "
-        "came down, including the one before the first, gets it back by "
-        "matching the frames either side of where it fell.",
+        f"{_UNDO_AND_REBUILD_TEXT} Same as step 1 of {_LEVELS_RESTORED_NAME} "
+        f"and {_FIXED_CALIBRATION_NAME}.",
     ),
     (
         "Subtract the night reference",
-        "A background measured where there are no ions and no sunlight is "
-        "taken off: one for each integration period, following the board "
-        "temperature pixel by pixel, with a slow drift of the whole strip "
-        "over the recording.",
+        "Subtracts a background fitted, each time pipeline step 9 runs, from "
+        f"dark frames in past recordings: {_DARK_BACKGROUND_TEXT} "
+        f"{_FIXED_CALIBRATION_NAME} subtracts a stored copy of it.",
     ),
     (
         "Match the levels",
-        "The strip's level jumps at every background frame, so each block is "
-        "matched to the one before it. The recording's median level at its "
-        f"ten pixels at each end is then set to {_PEDESTAL_TEXT}.",
+        f"{_MATCH_AND_SET_LEVEL_TEXT} Same as step 3 of "
+        f"{_FIXED_CALIBRATION_NAME}. {_LEVELS_RESTORED_NAME} matches blocks "
+        f"the same way, but with no background subtracted or {_PEDESTAL_TEXT} "
+        "level set.",
     ),
 )
-# The fixed calibration's steps: the night reference's, from a stored
-# background.
 _FIXED_CALIBRATION_STEP_TEXTS: tuple[tuple[str, str], ...] = (
-    _NIGHT_REFERENCE_STEP_TEXTS[0],
+    (
+        "Undo the instrument's subtraction",
+        f"{_UNDO_AND_REBUILD_TEXT} Same as step 1 of {_LEVELS_RESTORED_NAME} "
+        f"and {_NIGHT_REFERENCE_NAME}.",
+    ),
     (
         "Subtract the stored background",
-        "The night reference's background, fitted once on its dark "
-        "recordings and stored, is taken off: one for each integration "
-        "period, following the board temperature pixel by pixel, with a slow "
-        "drift of the whole strip over the recording.",
+        "Subtracts the background stored in pipeline step 9's "
+        f"`fixed_calibration.json`: {_DARK_BACKGROUND_TEXT} It's the background "
+        f"{_NIGHT_REFERENCE_NAME} fits each run, stored once.",
     ),
-    _NIGHT_REFERENCE_STEP_TEXTS[2],
-)
-# The levels-restored view's steps, likewise.
-_LEVELS_RESTORED_STEP_TEXTS: tuple[tuple[str, str], ...] = (
-    _NIGHT_REFERENCE_STEP_TEXTS[0],
     (
         "Match the levels",
-        "The background frames read a nearly even 80-200 DN off their "
-        "neighbours, so the strip still steps at each one. Each block's "
-        "level is matched to the one before it, keeping the first block's "
-        "raw counts.",
+        f"{_MATCH_AND_SET_LEVEL_TEXT} Same as step 3 of "
+        f"{_NIGHT_REFERENCE_NAME}. {_LEVELS_RESTORED_NAME} matches blocks the "
+        f"same way, but with no background subtracted or {_PEDESTAL_TEXT} "
+        "level set.",
     ),
 )
+# What each kind of values needs, for when a collection has none.
+_DARK_BACKGROUND_NEEDS = (
+    f"pixels {_NIGHT_REFERENCE_PIXELS_TEXT}, integration period 260 or 1000, "
+    "a board temperature and a background frame in the recording"
+)
+_NEEDS: dict[mpi_strip.IntensityMode, str] = {
+    _NIGHT_REFERENCE: f"{_NIGHT_REFERENCE_NAME} needs {_DARK_BACKGROUND_NEEDS}, "
+    "and the dark recordings it's fitted on in the data. Otherwise, ",
+    _FIXED_CALIBRATION: f"{_FIXED_CALIBRATION_NAME} needs "
+    f"{_DARK_BACKGROUND_NEEDS}. Otherwise, ",
+    **dict.fromkeys(
+        _LEVELS_RESTORED_MODES,
+        f"{_LEVELS_RESTORED_NAME} needs a background frame in the recording. "
+        "Otherwise, ",
+    ),
+}
 _RANGES: dict[mpi_strip.IntensityRange, str] = {
     "typical": "Scale to typical frames",
     "full": "Scale to all frames",
@@ -883,7 +927,8 @@ def _next_zoom(
 
 
 def _paragraph(text: str) -> None:
-    ui.label(text).classes("text-sm")
+    """`text` as a paragraph -- markdown, for filenames in backticks."""
+    ui.markdown(text).classes("text-sm")
 
 
 def _step_cards(steps: tuple[tuple[str, str], ...]) -> None:
@@ -899,117 +944,58 @@ def _step_cards(steps: tuple[tuple[str, str], ...]) -> None:
                 _paragraph(text)
 
 
-def _cleaning_explanation() -> None:
-    """What the Cleaned views show, and how each cleaning step works."""
+def _explanation(intro: str, steps: tuple[tuple[str, str], ...], limits: str) -> None:
+    """A method's explanation: what it gives, its steps, and its limits."""
     with ui.column().classes("w-full gap-3 p-2"):
-        ui.label("Needs a working dome sweep").classes("text-sm font-bold")
-        _paragraph(_DOME_SWEEP_WARNING)
+        _paragraph(intro)
+        _step_cards(steps)
+        ui.label("Limits").classes("text-sm font-bold")
+        _paragraph(limits)
 
-        _paragraph(
-            "Local background cleaning is simple_sat_ops' MPI viewer's own, "
-            "computed by pipeline step 9 (into "
-            "mpi_frames_cleaned.parquet). The steps are cumulative: "
-            '"Steps 1-2" means step 1, then step 2 on its result. Each '
-            "recording is cleaned on its own."
-        )
 
-        ui.label("What the instrument sends").classes("text-sm font-bold")
-        _paragraph(
-            "The MPI subtracts a background of its own on board. Every 256 "
-            "frames (16 sweeps), it keeps the frame it takes at 0 V as its "
-            "background. It takes that frame's counts off every frame until "
-            "its next estimate, which lands them on a fixed offset of about "
-            f"{_PEDESTAL_TEXT}. The frame it kept is sent as measured, about "
-            "10x its neighbours: the bright vertical stripes in the Raw DN "
-            "view."
-        )
-
-        ui.label("The cleaning steps").classes("text-sm font-bold")
-        _step_cards(_CLEANING_STEP_TEXTS)
-
-        ui.label("Blank frames").classes("text-sm font-bold")
-        _paragraph(
-            "A frame with no value at a step is drawn blank, like a frame "
-            "that wasn't received: e.g. one with no 0 V frame in its window "
-            "for step 3. Where a frame sits in its sweep comes from the "
-            "previous frame's inner dome target voltage, as a frame's pixels "
-            "were collected during the previous frame's slot. So a frame "
-            "whose previous frame is missing can't be placed in its sweep."
-        )
+def _local_background_explanation() -> None:
+    _explanation(
+        f"{_LOCAL_BACKGROUND_NAME} is simple_sat_ops' MPI viewer cleaning. Its "
+        'steps are cumulative: "Steps 1-2" is step 1, then step 2.',
+        _LOCAL_BACKGROUND_STEP_TEXTS,
+        "A frame with no value at a step is blank: e.g. no 0 V frame nearby "
+        "for step 3, or its previous frame missing, which places a frame in "
+        "its sweep.",
+    )
 
 
 def _levels_restored_explanation() -> None:
-    """What the levels-restored view shows."""
-    with ui.column().classes("w-full gap-3 p-2"):
-        _paragraph(
-            "Every 256 frames the MPI keeps a frame (a bright stripe in Raw "
-            "DN) as its new background and subtracts it from every frame "
-            f"after it, so the strip snaps back to {_PEDESTAL_TEXT} however "
-            "far it had drifted. This view undoes that and nothing else: the "
-            "counts the detector measured, with their noise, fixed pattern, "
-            "temperature drift and any ion signal, on one continuous scale."
-        )
-        _step_cards(_LEVELS_RESTORED_STEP_TEXTS)
-        ui.label("Limits").classes("text-sm font-bold")
-        _paragraph(
-            "The level is matched over the 10 frames either side of each "
-            "background frame, so a real change in the signal right there is "
-            "taken out with the jump. A block with no frames on one side "
-            "keeps the background frame's level; a recording with no "
-            "background frame at all is left blank."
-        )
+    _explanation(
+        f"{_LEVELS_RESTORED_NAME} is raw counts with only the instrument's "
+        "re-zeroing undone: noise, fixed pattern, drift and any ion signal "
+        "are kept.",
+        _LEVELS_RESTORED_STEP_TEXTS,
+        "A real change in the signal right at a background frame is removed "
+        "along with the step. A recording with no background frame is blank.",
+    )
 
 
 def _night_reference_explanation() -> None:
-    """What the night reference view shows, and what it can't be trusted on."""
-    with ui.column().classes("w-full gap-3 p-2"):
-        _paragraph(
-            "The inner dome doesn't sweep in flight, so the instrument's "
-            "background frames, and the local background of the other "
-            "cleaning, hold any steady ion signal and subtract it away. This "
-            "cleaning, also from simple_sat_ops' MPI viewer and pipeline step "
-            "9, uses a background measured in the dark instead, so a steady "
-            "signal stays."
-        )
-        _step_cards(_NIGHT_REFERENCE_STEP_TEXTS)
-
-        ui.label("Limits").classes("text-sm font-bold")
-        _paragraph(
-            "There are backgrounds only for pixels "
-            f"{_NIGHT_REFERENCE_PIXELS_TEXT} at integration periods 260 and "
-            "1000. They were measured at board temperatures of about 4-22 °C "
-            "(260) and 16-32 °C (1000): outside those, the cleaning is an "
-            "extrapolation (see the Board temperature band). At 260 the "
-            "reference frames were taken at any attitude, on nights that "
-            "showed no ions. A block that can't be matched is left blank."
-        )
+    _explanation(
+        f"{_NIGHT_REFERENCE_NAME} subtracts a background measured in the "
+        "dark, refitted from the dark recordings in the data each time "
+        "pipeline step 9 runs. Without them, it's blank. "
+        f"{_FIXED_CALIBRATION_NAME} uses a stored copy instead.",
+        _NIGHT_REFERENCE_STEP_TEXTS,
+        _DARK_BACKGROUND_LIMITS_TEXT,
+    )
 
 
 def _fixed_calibration_explanation() -> None:
-    """What the fixed calibration view shows, and how it differs from the
-    night reference's.
-    """
-    with ui.column().classes("w-full gap-3 p-2"):
-        _paragraph(
-            "The night reference's cleaning, but its background isn't "
-            "refitted from the night recordings every run: it was fitted once "
-            "and stored, so each recording is cleaned from its own frames "
-            "alone. The background is an instrument constant -- fitted on "
-            "each night recording alone, it agrees to within 1-17 DN, against "
-            "a pattern ~5000 DN across -- so the two views match while the "
-            "same night recordings are downlinked. Unlike the night "
-            "reference, this one doesn't change as more of them come down."
-        )
-        _step_cards(_FIXED_CALIBRATION_STEP_TEXTS)
-
-        ui.label("Limits").classes("text-sm font-bold")
-        _paragraph(
-            "As for the night reference: only pixels "
-            f"{_NIGHT_REFERENCE_PIXELS_TEXT} at integration periods 260 and "
-            "1000, and an extrapolation outside the board temperatures the "
-            "night recordings were taken at. The stored background is refitted "
-            "by hand (see step 9's fixed_calibration.py)."
-        )
+    _explanation(
+        f"{_FIXED_CALIBRATION_NAME} subtracts a background measured in the "
+        "dark and stored in `fixed_calibration.json`, using no other recording. "
+        f"It matches {_NIGHT_REFERENCE_NAME} while the same dark recordings "
+        "are in the data.",
+        _FIXED_CALIBRATION_STEP_TEXTS,
+        f"{_DARK_BACKGROUND_LIMITS_TEXT} The stored background is refitted by "
+        "hand (see step 9's `fixed_calibration.py`).",
+    )
 
 
 def _valid_settings(saved: Any) -> dict[str, Any]:
@@ -1086,7 +1072,7 @@ class _ValueControls:
             (
                 _LOCAL_BACKGROUND,
                 "How local background cleaning works",
-                _cleaning_explanation,
+                _local_background_explanation,
                 _DOME_SWEEP_WARNING,
             ),
             (
@@ -1316,9 +1302,9 @@ class _MpiStripView:
         self._list.clear()
         with self._list:
             if not rows:
-                ui.label(
-                    "No MPI collections yet -- run the pipeline (step_1..step_3, "
-                    "then step_6 through step_9) first."
+                ui.markdown(
+                    "No MPI collections yet -- run the pipeline (`step_1` to "
+                    "`step_3`, then `step_6` through `step_9`) first."
                 ).classes("text-caption text-grey p-2")
             for key, row in self._rows_by_key.items():
                 # NiceGUI passes the click event first; the key's bound after.
@@ -1540,19 +1526,10 @@ class _StripViewer:
                 mode in mpi_strip.CLEANED_MODE_COLUMNS
                 or mode == _LEVELS_RESTORED_MINUS_MEDIAN
             ) and not strip.has_pixel_values:
-                why = (
-                    "the night reference needs pixels "
-                    f"{_NIGHT_REFERENCE_PIXELS_TEXT}, integration period 260 or "
-                    "1000, and a background frame in the recording. Otherwise, "
-                    if mode in (_NIGHT_REFERENCE, _FIXED_CALIBRATION)
-                    else "restoring levels needs a background frame in the recording. "
-                    "Otherwise, "
-                    if mode in _LEVELS_RESTORED_MODES
-                    else ""
-                )
-                ui.label(
-                    f"No cleaned values for this collection -- {why}run pipeline "
-                    "step 9 (cts1_processing_pipeline step_9)."
+                ui.markdown(
+                    "No values for this collection -- "
+                    f"{_NEEDS.get(mode, '')}run pipeline step 9 "
+                    "(`cts1_processing_pipeline step_9`)."
                 ).classes("text-caption text-warning")
             self._scroller = _strip_body(
                 strip,
