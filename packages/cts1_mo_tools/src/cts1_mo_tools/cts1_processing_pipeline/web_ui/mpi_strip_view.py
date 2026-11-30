@@ -306,6 +306,10 @@ _TOGGLE_CSS = f"""
         box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
     }}
     .body--dark .{_READOUT_CLASS} {{ background: var(--q-dark); }}
+    .{_READOUT_CLASS}[data-pinned] {{
+        pointer-events: auto; user-select: text; cursor: text;
+        border: 2px solid var(--q-primary);
+    }}
 """
 
 
@@ -758,9 +762,10 @@ def _strip_body(  # noqa: PLR0913
             "No ADCS attitude or magnetic field beacons during this recording."
         ).classes("text-caption text-grey")
 
-    ui.label("Hover over the strip for each frame's values.").classes(
-        "text-caption text-grey"
-    )
+    ui.label(
+        "Hover over the strip for each frame's values; "
+        "click to pin them (to select and copy), click again or Escape to unpin."
+    ).classes("text-caption text-grey")
     readout = ui.html("").classes(f"{_READOUT_CLASS} font-mono text-sm")
 
     def on_mouse(e: GenericEventArguments) -> None:
@@ -774,10 +779,11 @@ def _strip_body(  # noqa: PLR0913
         # them (when the server's busy, e.g. the pipeline's running, and
         # catches up on a backlog of mouse events) ties up the browser's
         # main thread -- freezing the crosshair, which is drawn there.
+        content = orjson.dumps(_readout_html(lines)).decode()
         readout.client.run_javascript(
             f"""(() => {{
                 const el = getHtmlElement({readout.id});
-                if (el) el.innerHTML = {orjson.dumps(_readout_html(lines)).decode()};
+                if (el && !el.dataset.pinned) el.innerHTML = {content};
             }})()"""
         )
 
@@ -793,6 +799,7 @@ def _strip_body(  # noqa: PLR0913
             // Placed here, not on the server, so it keeps up with the mouse;
             // flipped to the cursor's other side near the window's edges.
             const tip = getHtmlElement({readout.id});
+            if (tip && tip.dataset.pinned) return;  // Frozen till unpinned.
             if (tip) {{
                 tip.style.display = 'block';
                 const gap = 16;
@@ -816,7 +823,18 @@ def _strip_body(  # noqa: PLR0913
         "mouseleave",
         js_handler=f"""() => {{
             const tip = getHtmlElement({readout.id});
-            if (tip) tip.style.display = 'none';
+            if (tip && !tip.dataset.pinned) tip.style.display = 'none';
+        }}""",
+    )
+    # Pin the readout where it is, for copying from; a second click unpins
+    # it, and the next mousemove brings it back under the mouse.
+    canvas.on(
+        "click",
+        js_handler=f"""() => {{
+            const tip = getHtmlElement({readout.id});
+            if (!tip || tip.style.display !== 'block') return;
+            if (tip.dataset.pinned) delete tip.dataset.pinned;
+            else tip.dataset.pinned = '1';
         }}""",
     )
     return scroller
@@ -1616,6 +1634,19 @@ def build_mpi_vis_page(data_dir: Path, *, collection: str | None = None) -> None
     newest collection with any frames downlinked.
     """
     ui.add_css(_TOGGLE_CSS)
+    # Escape unpins the hover readout (see `_strip_body`); once per page, by
+    # class, so it outlives the strip's re-renders.
+    ui.add_head_html(f"""<script>
+        document.addEventListener('keydown', (e) => {{
+            if (e.key !== 'Escape') return;
+            for (const tip of document.querySelectorAll(
+                '.{_READOUT_CLASS}[data-pinned]'
+            )) {{
+                delete tip.dataset.pinned;
+                tip.style.display = 'none';
+            }}
+        }});
+    </script>""")
     with page_shell():
         ui.label("MPI Vis").classes("text-2xl font-bold")
         view = _MpiStripView(data_dir)
