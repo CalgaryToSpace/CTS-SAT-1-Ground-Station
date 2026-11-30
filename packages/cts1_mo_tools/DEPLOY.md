@@ -6,6 +6,7 @@ Run from the repo root, on the target machine:
 
 ```bash
 sudo mkdir -p /opt/cts1_processing_pipeline
+sudo chown -R 1000:1000 /opt/cts1_processing_pipeline  # containers run as uid 1000
 cp .env.sample .env
 nano .env   # SATNOGS_NETWORK_API_KEY, optional
 docker compose up --build -d
@@ -51,6 +52,16 @@ docker compose down daemon  # Optionally shut off the daemon for faster builds.
 git pull
 docker compose build
 docker compose up -d
+```
+
+Services are split into two profiles: `web` (web UI + nginx + certbot) and
+`daemon`. `COMPOSE_PROFILES=web,daemon` in `.env` (see `.env.sample`) makes
+plain `docker compose` commands cover both. To work with just one, e.g.
+rebuild and run only the web side (a shell variable overrides `.env`):
+
+```bash
+COMPOSE_PROFILES=web docker compose build
+COMPOSE_PROFILES=web docker compose up -d
 ```
 
 ## Backup

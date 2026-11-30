@@ -14,14 +14,13 @@ RUN cargo install --locked --version "~0.3" askew-radio-tools
 RUN which askew_demod_from_file
 
 # ----- Final image ----
-FROM python:3.13-slim-bookworm
+# Plain Debian: the app's Python comes from uv (see below); Debian's own
+# python3 is only there for gnuradio/gr_satellites. Kept on bookworm so
+# gnuradio stays on the version gr-satellites was tested against.
+FROM debian:bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         sox \
-        libssl3 \
-        libsndfile1 \
-        libsqlite3-0 \
-        libncurses6 \
         libsndfile1-dev \
         libsqlite3-dev \
         libncurses-dev \
@@ -79,6 +78,7 @@ WORKDIR /repo
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/repo/.venv \
+    UV_PYTHON_INSTALL_DIR=/opt/uv-python \
     PATH=/repo/.venv/bin:$PATH \
     CTS1_DATA_DIR=/opt/cts1_processing_pipeline
 
@@ -88,8 +88,13 @@ ENV UV_COMPILE_BYTECODE=1 \
 # cts1_mo_tools actually gets installed below.
 COPY . .
 
-# RUN --mount=type=cache,target=/root/.cache/uv \
 RUN uv sync --frozen --no-dev --package cts1_mo_tools
+
+# Run unprivileged. A bind-mounted CTS1_DATA_DIR must be owned by 1000:1000
+# on the host (see DEPLOY.md).
+RUN useradd --uid 1000 --create-home app \
+    && mkdir -p "$CTS1_DATA_DIR" && chown app:app "$CTS1_DATA_DIR"
+USER app
 
 VOLUME ["/opt/cts1_processing_pipeline"]
 
