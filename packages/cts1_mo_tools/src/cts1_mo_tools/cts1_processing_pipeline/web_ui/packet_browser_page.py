@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 import fracturedjson
 import orjson
 import polars as pl
-from nicegui import ui
+from nicegui import run, ui
 
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
@@ -34,7 +34,7 @@ from . import packet_browser
 from .layout import page_shell
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
 RANGE_INPUT_MASK = "####-##-## ##:##:##"
 RANGE_INPUT_PLACEHOLDER = "YYYY-MM-DD HH:MM:SS"
@@ -202,14 +202,14 @@ def _filters_section(
     packet_types: list[str],
     *,
     reassembly_available: bool,
-    on_search: Callable[[], None],
+    on_search: Callable[[], Awaitable[None]],
 ) -> None:
     with ui.card().classes("w-full"):
         ui.label("Filters").classes("text-lg font-bold")
 
-        def _set_and_search(attr: str, value: object) -> None:
+        async def _set_and_search(attr: str, value: object) -> None:
             setattr(state, attr, value)
-            on_search()
+            await on_search()
 
         with ui.row().classes("w-full items-end gap-4 flex-wrap mt-2"):
             ui.select(
@@ -330,24 +330,19 @@ def build_packet_browser_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
         packet_types=[t for t in DEFAULT_PACKET_TYPES if t in packet_types],
         reassemble_tcmd_responses=reassembly_available,
     )
-    # The grid currently on screen (replaced on every refresh), and the row
-    # the details panel is showing -- kept across page turns/searches, since
-    # it's a snapshot of that one row rather than a view into the grid.
-    grid_ref: dict[str, ui.aggrid | None] = {"grid": None}
+    # The row the details panel is showing -- kept across page turns/searches,
+    # since it's a snapshot of that one row rather than a view into the grid.
     detail: dict[str, dict[str, object] | None] = {"row": None}
     detail_query: dict[str, str] = {"text": ""}
+    # Bumped by every `_reload`, so a slow load finishing after a newer one
+    # started (e.g. several filter chips clicked in a row) is dropped.
+    load_generation = {"n": 0}
+    grid_columns: list[str] = []  # the columns the grid currently has
 
     @ui.refreshable
-    def grid_section() -> None:
-        grid_ref["grid"] = None
-        filters = state.to_filters()
-        page = packet_browser.load_page(
-            parquet_path,
-            filters,
-            offset=state.offset,
-            limit=state.page_size,
-            sort=state.sort,
-        )
+    def pager(page: packet_browser.PacketPage | None) -> None:
+        if page is None:  # First load still running.
+            return
         if page.total_rows == 0:
             ui.label("No packets match these filters.").classes(
                 "text-caption text-grey"
@@ -359,7 +354,7 @@ def build_packet_browser_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
         has_prev = state.offset > 0
         has_next = state.offset + state.page_size < page.total_rows
 
-        with ui.row().classes("w-full items-center justify-between"):
+        with ui.row().classes("flex-1 items-center justify-between"):
             ui.label(
                 f"{state.offset + 1:,}-"
                 f"{min(state.offset + state.page_size, page.total_rows):,} of "
@@ -385,7 +380,8 @@ def build_packet_browser_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
                         icon=icon, on_click=lambda _, t=target: _go_to_page(t)
                     ).props("flat dense round").tooltip(tip).set_enabled(enabled)
 
-        column_defs = [
+    def _column_defs(columns: list[str]) -> list[dict[str, object]]:
+        return [
             {
                 "field": col,
                 # AG Grid auto-title-cases the header when headerName isn't
@@ -413,48 +409,55 @@ def build_packet_browser_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
                     else {}
                 ),
             }
-            for col in _grid_column_order(page.columns)
+            for col in _grid_column_order(columns)
         ]
-        grid = (
-            ui.aggrid(
-                {
-                    "columnDefs": column_defs,
-                    "rowData": _grid_ready(page.rows),
-                    "defaultColDef": {
-                        "sortable": True,
-                        "resizable": True,
-                        "filter": False,
-                        "maxWidth": MAX_COLUMN_WIDTH_PX,
-                    },
-                    "autoSizeStrategy": {"type": "fitCellContents"},
-                    # Plain mouse text selection inside cells, so any value
-                    # can be highlighted and Ctrl+C'd straight off the grid.
-                    "enableCellTextSelection": True,
-                    "ensureDomOrder": True,
-                    "rowSelection": {
-                        "mode": "singleRow",
-                        "checkboxes": False,
-                        "enableClickSelection": True,
-                    },
-                    # Only one column sorts at a time, server-side --
-                    # shift-click multi-sort would be silently ignored.
-                    "multiSortKey": "none",
-                    "rowHeight": 26,
-                    "headerHeight": 30,
-                    "tooltipShowDelay": 300,
-                    "suppressFieldDotNotation": True,
-                },
-                auto_size_columns=False,
-            )
-            .classes("w-full")
-            .style("height: 75vh")
+
+    def _show_page(page: packet_browser.PacketPage) -> None:
+        """Swap `page` into the existing grid via AG Grid's API, rather than
+        rebuilding it (any NiceGUI update to the grid recreates it) --
+        so column widths survive, and only newly-appearing columns are
+        auto-sized.
+        """
+        # general_message is sized by its colDef -- `autoSizeColumns` would
+        # ignore its `suppressAutoSize` when named explicitly.
+        new_columns = [
+            c for c in page.columns if c not in grid_columns and c != "general_message"
+        ]
+        # Not `grid.options`: it's observed, so writing to it would rebuild
+        # the grid just like `grid.update()`.
+        grid_columns[:] = page.columns
+        grid.run_grid_method("setGridOption", "columnDefs", _column_defs(page.columns))
+        grid.run_grid_method("setGridOption", "rowData", _grid_ready(page.rows))
+        grid.run_grid_method("ensureIndexVisible", 0, "top")
+        if new_columns:
+            grid.run_grid_method("autoSizeColumns", new_columns)
+
+    async def _reload() -> None:
+        """Load the current page in a thread (keeping the server responsive
+        meanwhile), then show it -- unless a newer `_reload` has started.
+        """
+        load_generation["n"] += 1
+        generation = load_generation["n"]
+        spinner.set_visibility(True)
+        page = await run.io_bound(
+            packet_browser.load_page,
+            parquet_path,
+            state.to_filters(),
+            offset=state.offset,
+            limit=state.page_size,
+            sort=state.sort,
         )
-        # Explicit arg lists: NiceGUI otherwise serializes every event field,
-        # and AG Grid's `context` is a circular object that JSON.stringify
-        # chokes on -- so the event never reaches the server at all.
-        grid.on("rowClicked", lambda e: _show_detail(e.args.get("data")), ["data"])
-        grid.on("sortChanged", _on_sort_changed, [])
-        grid_ref["grid"] = grid
+        # None only when the server's shutting down.
+        if page is None or generation != load_generation["n"]:
+            return
+        spinner.set_visibility(False)
+        pager.refresh(page)
+        if page.total_rows > 0:
+            _show_page(page)
+        else:
+            # Emptied rather than hidden: a hidden grid can't auto-size the
+            # columns the next non-empty page brings.
+            grid.run_grid_method("setGridOption", "rowData", [])
 
     @ui.refreshable
     def detail_panel() -> None:
@@ -514,9 +517,6 @@ def build_packet_browser_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
         detail_fields.refresh()
 
     async def _on_sort_changed() -> None:
-        grid = grid_ref["grid"]
-        if grid is None:
-            return
         column_state = await grid.run_grid_method("getColumnState")
         sorted_cols = [c for c in column_state or [] if c.get("sort")]
         new_sort = (
@@ -528,31 +528,27 @@ def build_packet_browser_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
             else packet_browser.PacketSort()
         )
         if new_sort == state.sort:
-            return  # e.g. the grid echoing back the sort it was built with
+            return  # e.g. the grid echoing back the sort it was given
         state.sort = new_sort
         state.offset = 0
-        grid_section.refresh()
+        await _reload()
 
     def _apply_column_query(query: str) -> None:
         state.column_query = query
-        grid = grid_ref["grid"]
-        if grid is None:
-            return
-        columns = [c["field"] for c in grid.options["columnDefs"]]
-        shown = [c for c in columns if _column_matches(c, query)]
-        hidden = [c for c in columns if c not in shown]
+        shown = [c for c in grid_columns if _column_matches(c, query)]
+        hidden = [c for c in grid_columns if c not in shown]
         # AG Grid's JS API takes the visibility flag positionally.
         grid.run_grid_method("setColumnsVisible", shown, True)  # noqa: FBT003
         if hidden:
             grid.run_grid_method("setColumnsVisible", hidden, False)  # noqa: FBT003
 
-    def _go_to_page(page_number: int) -> None:
+    async def _go_to_page(page_number: int) -> None:
         state.offset = max(0, (page_number - 1) * state.page_size)
-        grid_section.refresh()
+        await _reload()
 
-    def _search() -> None:
+    async def _search() -> None:
         state.offset = 0
-        grid_section.refresh()
+        await _reload()
 
     def _export_csv() -> None:
         result = packet_browser.export_filtered_csv(parquet_path, state.to_filters())
@@ -592,5 +588,55 @@ def build_packet_browser_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
 
         with ui.row().classes("w-full items-start gap-4 flex-nowrap"):
             with ui.column().classes("flex-1 min-w-0 gap-2"):
-                grid_section()
+                with ui.row().classes("w-full items-center gap-2 flex-nowrap"):
+                    spinner = ui.spinner(size="sm")
+                    pager(None)
+                # Built once and fed new rows/columns by `_show_page`.
+                grid = (
+                    ui.aggrid(
+                        {
+                            "columnDefs": [],
+                            "rowData": [],
+                            "defaultColDef": {
+                                "sortable": True,
+                                "resizable": True,
+                                "filter": False,
+                                "maxWidth": MAX_COLUMN_WIDTH_PX,
+                            },
+                            # Plain mouse text selection inside cells, so any
+                            # value can be highlighted and Ctrl+C'd straight
+                            # off the grid.
+                            "enableCellTextSelection": True,
+                            "ensureDomOrder": True,
+                            "rowSelection": {
+                                "mode": "singleRow",
+                                "checkboxes": False,
+                                "enableClickSelection": True,
+                            },
+                            # Only one column sorts at a time, server-side --
+                            # shift-click multi-sort would be silently ignored.
+                            "multiSortKey": "none",
+                            "rowHeight": 26,
+                            "headerHeight": 30,
+                            "tooltipShowDelay": 300,
+                            "suppressFieldDotNotation": True,
+                        },
+                        auto_size_columns=False,
+                    )
+                    .classes("w-full")
+                    .style("height: 75vh")
+                )
+                # Explicit arg lists: NiceGUI otherwise serializes every event
+                # field, and AG Grid's `context` is a circular object that
+                # JSON.stringify chokes on -- so the event never reaches the
+                # server at all.
+                grid.on(
+                    "rowClicked",
+                    lambda e: _show_detail(e.args.get("data")),
+                    ["data"],
+                )
+                grid.on("sortChanged", _on_sort_changed, [])
             detail_panel()
+
+    # Loaded after the page is sent, so it shows up straight away.
+    ui.timer(0, _reload, once=True)
