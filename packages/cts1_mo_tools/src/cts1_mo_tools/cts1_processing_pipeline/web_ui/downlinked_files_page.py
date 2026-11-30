@@ -29,9 +29,10 @@ from nicegui import run, ui
 
 from cts1_mo_tools.time_str import duration_str
 
-from . import downlinked_files
+from . import downlinked_files, mpi_collections
 from .file_reassembler_page import coverage_map
 from .layout import page_shell
+from .mpi_strip_view import collection_key, vis_page_url
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -602,6 +603,7 @@ def _file_viewer(
     file: downlinked_files.DownlinkedFile | None,
     downlinks: pl.DataFrame,
     file_key: str,
+    mpi_collection_starts: list[datetime],
 ) -> None:
     if file is None:
         ui.label(f"No downlinked file {file_key!r} -- it may be from an older run.")
@@ -616,6 +618,14 @@ def _file_viewer(
                 f'type=a href="{downlinked_files.file_download_url(row["file_key"])}"'
             )
         _summary_row(row)
+        if mpi_collection_starts:
+            with ui.row().classes("items-center gap-2"):
+                ui.label("MPI collections in this file:").classes("text-sm text-grey")
+                for started_at in mpi_collection_starts:
+                    ui.button(f"{_when(started_at)} UTC", icon="ssid_chart").props(
+                        f"flat dense no-caps type=a "
+                        f'href="{vis_page_url(collection_key(started_at))}"'
+                    ).tooltip("View in MPI Vis")
     if metadata := row.get("file_metadata"):
         _capture_metadata_card(metadata)
     _preview_section(file)
@@ -641,6 +651,7 @@ class _ListData:
 class _ViewerData:
     file: downlinked_files.DownlinkedFile | None
     downlinks: pl.DataFrame
+    mpi_collection_starts: list[datetime]
 
 
 def _load_list_data(data_dir: Path) -> _ListData:
@@ -652,9 +663,15 @@ def _load_list_data(data_dir: Path) -> _ListData:
 
 def _load_viewer_data(data_dir: Path, file_key: str) -> _ViewerData:
     """Blocking -- run it via `run.io_bound`."""
+    file = downlinked_files.load_downlinked_file(data_dir, file_key)
     return _ViewerData(
-        file=downlinked_files.load_downlinked_file(data_dir, file_key),
+        file=file,
         downlinks=downlinked_files.load_file_downlink_time_periods(data_dir, file_key),
+        mpi_collection_starts=mpi_collections.collection_starts_for_file(
+            data_dir, file.row["file_path"]
+        )
+        if file is not None and file.row["file_path"]
+        else [],
     )
 
 
@@ -668,7 +685,9 @@ def build_satellite_files_page(data_dir: Path, *, file_key: str | None = None) -
                 _loading()
             else:
                 assert isinstance(data, _ViewerData)
-                _file_viewer(data.file, data.downlinks, file_key)
+                _file_viewer(
+                    data.file, data.downlinks, file_key, data.mpi_collection_starts
+                )
             return
         list_data = data if isinstance(data, _ListData) else None
         _files_card(data_dir, list_data and list_data.files)

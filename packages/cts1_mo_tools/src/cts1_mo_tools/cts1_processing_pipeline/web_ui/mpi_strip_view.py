@@ -53,6 +53,9 @@ from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
 from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
     night_reference as step_9_night_reference,
 )
+from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files import (
+    pipeline as step_10_pipeline,
+)
 
 from . import data as beacon_data
 from . import mpi_collection_fields as fields
@@ -664,6 +667,21 @@ def _metadata_group(label: str, items: list[tuple[str, Any]]) -> None:
                 with ui.row().classes("no-wrap gap-2 min-w-0"):
                     ui.label(item_label).classes("text-grey flex-none")
                     ui.label(str(value)).classes("font-mono break-all")
+
+
+def _file_link(row: dict[str, Any]) -> None:
+    """A link to the file the collection was recorded to, in the Satellite
+    Files page's viewer -- if the MPI analysis named it."""
+    # Imported here: `downlinked_files_page` imports this module.
+    from .downlinked_files_page import file_page_url  # noqa: PLC0415
+
+    path = row.get("analysis_file") and step_10_pipeline.normalize_path(
+        row["analysis_file"]
+    )
+    if path:
+        ui.button(f"View file {path}", icon="description").props(
+            f'flat dense no-caps type=a href="{file_page_url(path)}"'
+        ).tooltip("Its coverage, downlinks and missing byte ranges")
 
 
 def _recording_metadata(row: dict[str, Any]) -> None:
@@ -1406,6 +1424,7 @@ class _MpiStripView:
         self._summary.set_text("")
         self._metadata.clear()
         with self._metadata:
+            _file_link(row)
             _recording_metadata(row)
         self._viewer.clear_strip()
         with self._body, ui.row().classes("items-center gap-2 p-2"):

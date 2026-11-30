@@ -9,6 +9,7 @@ from __future__ import annotations
 
 __all__ = [
     "analyses_of",
+    "collection_starts_for_file",
     "downlinked_percent_text",
     "integration_periods_text",
     "load_analyses",
@@ -28,8 +29,12 @@ import polars as pl
 from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections import (
     pipeline as step_8_pipeline,
 )
+from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files import (
+    pipeline as step_10_pipeline,
+)
 
 if TYPE_CHECKING:
+    from datetime import datetime
     from pathlib import Path
 
 
@@ -39,6 +44,22 @@ def load_collections(data_dir: Path) -> pl.DataFrame:
     if not path.exists():
         return pl.DataFrame()
     return pl.read_parquet(path).sort("collection_started_at", descending=True)
+
+
+def collection_starts_for_file(data_dir: Path, file_path: str) -> list[datetime]:
+    """When each MPI collection recorded to `file_path` (a satellite file
+    path, normalized as step 10 does) started, oldest first."""
+    collections = load_collections(data_dir)
+    if "analysis_file" not in collections.columns:
+        return []
+    return sorted(
+        row["collection_started_at"]
+        for row in collections.select(
+            "analysis_file", "collection_started_at"
+        ).iter_rows(named=True)
+        if row["analysis_file"]
+        and step_10_pipeline.normalize_path(row["analysis_file"]) == file_path
+    )
 
 
 def load_analyses(data_dir: Path) -> pl.DataFrame:
