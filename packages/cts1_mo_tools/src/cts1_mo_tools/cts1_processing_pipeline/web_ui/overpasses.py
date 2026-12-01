@@ -15,11 +15,13 @@ __all__ = [
     "GroundStation",
     "Overpass",
     "Tle",
+    "cached_overpasses",
     "compass_direction",
     "compute_overpasses",
     "load_latest_tle",
 ]
 
+import functools
 import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -233,6 +235,30 @@ def compute_overpasses(
                 overpasses.append(_build_overpass(calc, aos, los))
             aos = None
     return overpasses
+
+
+def cached_overpasses(
+    tle: Tle, station: GroundStation, start: datetime, end: datetime
+) -> list[Overpass]:
+    """`compute_overpasses(tle, station, start, end)`, worked out over the
+    whole hours around [start, end] and kept, so reloading the page (whose
+    window moves with the clock) doesn't redo it: it's a second of CPU on
+    the deployment box.
+    """
+    hour_start = start.replace(minute=0, second=0, microsecond=0)
+    hour_end = end.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    passes = _hourly_overpasses(tuple(tle.row.items()), station, hour_start, hour_end)
+    return [p for p in passes if p.los >= start and p.aos <= end]
+
+
+@functools.lru_cache(maxsize=8)
+def _hourly_overpasses(
+    tle_items: tuple[tuple[str, Any], ...],
+    station: GroundStation,
+    start: datetime,
+    end: datetime,
+) -> list[Overpass]:
+    return compute_overpasses(Tle(dict(tle_items)), station, start, end)
 
 
 def _build_overpass(

@@ -538,7 +538,7 @@ def _fetch_and_predict(  # noqa: PLR0913
     neighbours from counting its telecommands.
     """
     tle = overpasses.load_latest_tle(data_dir, norad_id)
-    passes = overpasses.compute_overpasses(tle, station, start, end)
+    passes = overpasses.cached_overpasses(tle, station, start, end)
     tcmds = _tcmds_per_pass(data_dir / step_3_pipeline.OUTPUT_FILENAME, passes)
     shown = [
         (p, t)

@@ -11,6 +11,7 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses import (
     RAO,
     Tle,
     _LookAngleCalculator,  # pyright: ignore[reportPrivateUsage]
+    cached_overpasses,
     compass_direction,
     compute_overpasses,
     load_latest_tle,
@@ -107,6 +108,22 @@ def test_pass_in_progress_at_start_is_reported_whole() -> None:
 
     assert abs(passes[0].aos - first.aos) < timedelta(seconds=0.1)
     assert abs(passes[0].los - first.los) < timedelta(seconds=0.1)
+
+
+def test_cached_overpasses_match_uncached_mid_hour_window() -> None:
+    # Mid-pass and mid-hour at both ends, so the hourly window's trimmed.
+    first = compute_overpasses(TLE, RAO, START, START + timedelta(days=1))[0]
+    start = first.aos + first.duration / 2
+    end = start + timedelta(hours=20, minutes=17)
+
+    expected = compute_overpasses(TLE, RAO, start, end)
+    cached = cached_overpasses(TLE, RAO, start, end)
+
+    assert len(cached) == len(expected)
+    for got, want in zip(cached, expected, strict=True):
+        assert abs(got.aos - want.aos) < timedelta(seconds=0.1)
+        assert abs(got.los - want.los) < timedelta(seconds=0.1)
+    assert cached_overpasses(TLE, RAO, start, end) == cached
 
 
 @pytest.mark.parametrize(
