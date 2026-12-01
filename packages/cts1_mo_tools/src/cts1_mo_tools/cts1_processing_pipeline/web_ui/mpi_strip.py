@@ -498,22 +498,27 @@ def render_strip(
     )
 
 
-def raw_thumbnails(
-    data_dir: Path, collections: pl.DataFrame, width: int
-) -> list[bytes | None]:
+def thumbnails(
+    data_dir: Path,
+    collections: pl.DataFrame,
+    width: int,
+    modes: tuple[IntensityMode, ...] = ("raw",),
+) -> list[tuple[bytes | None, ...]]:
     """Each of `collections`' (`mpi_collections.parquet`'s rows, in order)
-    raw frames as a detector-only strip PNG at most `width` wide -- None for
-    one with no frames downlinked. From step 6's `mpi_frames.parquet`, read
-    once for them all.
+    frames as a detector-only strip PNG at most `width` wide, one per `modes`
+    -- None for one with no frames downlinked. From the same file as
+    `load_collection_frames`, read once for them all.
     """
-    path = data_dir / step_6_pipeline.OUTPUT_FILENAME
+    path = data_dir / step_9_pipeline.OUTPUT_FILENAME
+    if not path.exists():
+        path = data_dir / step_6_pipeline.OUTPUT_FILENAME
     if not path.exists() or collections.is_empty():
-        return [None] * collections.height
+        return [(None,) * len(modes)] * collections.height
     frames = pl.read_parquet(path)
     frame_collections = frames.group_by("collection_started_at").agg(
         collection_ended_at=pl.col("collected_at").max()
     )
-    thumbnails: list[bytes | None] = []
+    out: list[tuple[bytes | None, ...]] = []
     for row in collections.iter_rows(named=True):
         starts = step_8_pipeline.frame_collections_in(
             row, collections, frame_collections
@@ -527,12 +532,17 @@ def raw_thumbnails(
                 )
             ).sort("collection_started_at", "frame_counter", "collected_at")
         )
-        thumbnails.append(
-            None
-            if prepared is None
-            else render_prepared(prepared, max_width=width, detector_only=True).png
+        out.append(
+            tuple(
+                None
+                if prepared is None
+                else render_prepared(
+                    prepared, mode=mode, max_width=width, detector_only=True
+                ).png
+                for mode in modes
+            )
         )
-    return thumbnails
+    return out
 
 
 def _shrunk(image: npt.NDArray[np.uint8], bin_columns: int) -> npt.NDArray[np.uint8]:

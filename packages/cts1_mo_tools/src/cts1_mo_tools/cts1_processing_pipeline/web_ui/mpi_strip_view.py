@@ -27,6 +27,7 @@ from __future__ import annotations
 
 __all__ = [
     "COLLECTION_QUERY_PARAM",
+    "DEFAULT_INTENSITY_MODE",
     "MPI_VIS_PATH",
     "build_mpi_vis_page",
     "collection_key",
@@ -1085,6 +1086,10 @@ def _mode_for(settings: dict[str, Any]) -> mpi_strip.IntensityMode:
     if settings["values"] == "raw":
         return "raw"
     return _LEVELS_RESTORED_BY_BASELINE[settings["baseline"]]
+
+
+# What the strip shows until a viewer picks otherwise.
+DEFAULT_INTENSITY_MODE = _mode_for(_DEFAULT_SETTINGS)
 
 
 class _ValueControls:

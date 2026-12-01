@@ -35,13 +35,16 @@ from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections imp
 from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections import (
     pipeline as step_8_pipeline,
 )
+from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
+    pipeline as step_9_pipeline,
+)
 
 from . import collection_timeline, mpi_collections, mpi_strip
 from . import mpi_collection_fields as fields
 from .attitude_sparkline import attitude_sparkline_svg
 from .charts import collection_timeline_option
 from .layout import page_shell
-from .mpi_strip_view import collection_key, vis_page_url
+from .mpi_strip_view import DEFAULT_INTENSITY_MODE, collection_key, vis_page_url
 
 if TYPE_CHECKING:
     import polars as pl
@@ -74,8 +77,8 @@ def _collection_timeline_card(timeline: pl.DataFrame | None) -> None:
 
 # The page-only plot columns -- pictures, not values the exports or the
 # metadata panel could show. The attitude plot is an inline SVG (see
-# `attitude_sparkline`); the raw MPI one a thumbnail PNG of the frames,
-# linking to them in MPI Vis.
+# `attitude_sparkline`); the raw and cleaned MPI ones thumbnail PNGs of the
+# frames (cleaned as MPI Vis shows them by default), linking to them there.
 _ATTITUDE_PLOT_COLUMN = "_beacon_attitude_plot"
 _THUMBNAIL_WIDTH = 140  # px, as wide as the attitude plot.
 _RAW_MPI_PLOT_COLUMN = "_raw_mpi_plot"
@@ -83,16 +86,21 @@ _ATTITUDE_PLOT_CELL_SLOT = (
     '<q-td :props="props" style="padding-top: 0; padding-bottom: 0">'
     '<span v-html="props.row._beacon_attitude_plot"></span></q-td>'
 )
-_RAW_MPI_PLOT_CELL_SLOT = (
-    '<q-td :props="props" style="padding-top: 0; padding-bottom: 0">'
-    '<a v-if="props.row._raw_mpi_plot" :href="props.row._strip_href">'
-    '<img :src="props.row._raw_mpi_plot" alt="Raw MPI frames" '
-    # `max-width: none`: the page's base CSS caps images at their cell's width.
-    f'style="display: block; width: {_THUMBNAIL_WIDTH}px; max-width: none; '
-    'height: 36px">'
-    "<q-tooltip>Raw MPI frames (pixels top to bottom, time left to right)"
-    " -- view them in MPI Vis</q-tooltip></a></q-td>"
-)
+_CLEANED_MPI_PLOT_COLUMN = "_cleaned_mpi_plot"
+
+
+def _mpi_plot_cell_slot(column: str, name: str) -> str:
+    return (
+        '<q-td :props="props" style="padding-top: 0; padding-bottom: 0">'
+        f'<a v-if="props.row.{column}" :href="props.row._strip_href">'
+        f'<img :src="props.row.{column}" alt="{name} frames" '
+        # `max-width: none`: the page's base CSS caps images at their cell's width.
+        f'style="display: block; width: {_THUMBNAIL_WIDTH}px; max-width: none; '
+        'height: 36px">'
+        f"<q-tooltip>{name} frames (pixels top to bottom, time left to right)"
+        " -- view them in MPI Vis</q-tooltip></a></q-td>"
+    )
+
 
 # The collections table's groups: the buttons and plots, then the shared
 # ones -- each group gets its own header row above its columns', so it's
@@ -104,6 +112,7 @@ _COLLECTION_COLUMN_GROUPS = (
         (
             fields.Column("_strip", "Vis"),
             fields.Column(_RAW_MPI_PLOT_COLUMN, "Raw MPI"),
+            fields.Column(_CLEANED_MPI_PLOT_COLUMN, "Cleaned MPI"),
             fields.Column(_ATTITUDE_PLOT_COLUMN, "Attitude Plot"),
         ),
     ),
@@ -133,6 +142,7 @@ _PINNED_WIDTHS = {
     _DETAILS_COLUMN: 44,
     "_strip": 52,
     _RAW_MPI_PLOT_COLUMN: _THUMBNAIL_WIDTH + 16,  # Plus the cell's padding.
+    _CLEANED_MPI_PLOT_COLUMN: _THUMBNAIL_WIDTH + 16,
     _ATTITUDE_PLOT_COLUMN: _THUMBNAIL_WIDTH + 16,
 }
 # Each one's offset from the left: the widths of those before it.
@@ -407,7 +417,14 @@ def _collections_card(
         table.add_slot(f"body-cell-{_DETAILS_COLUMN}", _DETAILS_CELL_SLOT)
         table.add_slot("body-cell-_strip", _STRIP_CELL_SLOT)
         table.add_slot(f"body-cell-{_ATTITUDE_PLOT_COLUMN}", _ATTITUDE_PLOT_CELL_SLOT)
-        table.add_slot(f"body-cell-{_RAW_MPI_PLOT_COLUMN}", _RAW_MPI_PLOT_CELL_SLOT)
+        table.add_slot(
+            f"body-cell-{_RAW_MPI_PLOT_COLUMN}",
+            _mpi_plot_cell_slot(_RAW_MPI_PLOT_COLUMN, "Raw MPI"),
+        )
+        table.add_slot(
+            f"body-cell-{_CLEANED_MPI_PLOT_COLUMN}",
+            _mpi_plot_cell_slot(_CLEANED_MPI_PLOT_COLUMN, "Cleaned MPI"),
+        )
         # The event's arg is the row's `_row_index`.
         table.on(
             "show_analyses",
@@ -428,18 +445,28 @@ class _CollectionsData:
 
 
 @functools.lru_cache(maxsize=1)
-def _raw_mpi_plots(
-    data_dir: Path, frames_mtime: float, collections_mtime: float
-) -> list[str]:
-    """Each collection's raw frames thumbnail as a data URI (or "") -- see
-    `mpi_strip.raw_thumbnails`. Slow-ish (it decodes every frame), so kept
-    until either file changes (the mtimes are only the cache key).
+def _mpi_plots(
+    data_dir: Path, frames_mtimes: tuple[float, ...], collections_mtime: float
+) -> list[dict[str, str]]:
+    """Each collection's raw and cleaned frames thumbnails as data URIs (or
+    "") -- see `mpi_strip.thumbnails`. Slow-ish (it decodes every frame), so
+    kept until a file changes (the mtimes are only the cache key).
     """
-    del frames_mtime, collections_mtime
+    del frames_mtimes, collections_mtime
     return [
-        f"data:image/png;base64,{base64.b64encode(png).decode()}" if png else ""
-        for png in mpi_strip.raw_thumbnails(
-            data_dir, mpi_collections.load_collections(data_dir), _THUMBNAIL_WIDTH
+        {
+            column: f"data:image/png;base64,{base64.b64encode(png).decode()}"
+            if png
+            else ""
+            for column, png in zip(
+                (_RAW_MPI_PLOT_COLUMN, _CLEANED_MPI_PLOT_COLUMN), pngs, strict=True
+            )
+        }
+        for pngs in mpi_strip.thumbnails(
+            data_dir,
+            mpi_collections.load_collections(data_dir),
+            _THUMBNAIL_WIDTH,
+            ("raw", DEFAULT_INTENSITY_MODE),
         )
     ]
 
@@ -461,19 +488,22 @@ def _load_collections_data(data_dir: Path) -> _CollectionsData:
                 "collection_started_at", "collection_ended_at"
             ).iter_rows()
         ]
-    raw_mpi_plots = _raw_mpi_plots(
+    mpi_plots = _mpi_plots(
         data_dir,
-        _mtime(data_dir / step_6_pipeline.OUTPUT_FILENAME),
+        (
+            _mtime(data_dir / step_6_pipeline.OUTPUT_FILENAME),
+            _mtime(data_dir / step_9_pipeline.OUTPUT_FILENAME),
+        ),
         _mtime(data_dir / step_8_pipeline.COLLECTIONS_OUTPUT_FILENAME),
     )
-    if len(raw_mpi_plots) != collections.height:  # Rewritten in between.
-        raw_mpi_plots = [""] * collections.height
+    if len(mpi_plots) != collections.height:  # Rewritten in between.
+        mpi_plots = [{}] * collections.height
     return _CollectionsData(
         collections=collections,
         analyses=mpi_collections.load_analyses(data_dir),
         plots=[
-            {_ATTITUDE_PLOT_COLUMN: attitude, _RAW_MPI_PLOT_COLUMN: raw}
-            for attitude, raw in zip(attitude_plots, raw_mpi_plots, strict=True)
+            {_ATTITUDE_PLOT_COLUMN: attitude, **mpi}
+            for attitude, mpi in zip(attitude_plots, mpi_plots, strict=True)
         ],
     )
 
