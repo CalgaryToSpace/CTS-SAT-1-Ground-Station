@@ -96,9 +96,7 @@ def _mpi_plot_cell_slot(column: str, name: str) -> str:
         f'<img :src="props.row.{column}" alt="{name} frames" '
         # `max-width: none`: the page's base CSS caps images at their cell's width.
         f'style="display: block; width: {_THUMBNAIL_WIDTH}px; max-width: none; '
-        'height: 36px">'
-        f"<q-tooltip>{name} frames (pixels top to bottom, time left to right)"
-        " -- view them in MPI Vis</q-tooltip></a></q-td>"
+        'height: 36px"></a></q-td>'
     )
 
 
