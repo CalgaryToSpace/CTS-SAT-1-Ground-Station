@@ -9,13 +9,14 @@ the data layer.
 
 from __future__ import annotations
 
-__all__ = ["build_mpi_data_page"]
+__all__ = ["MPI_THUMBNAIL_PATH", "build_mpi_data_page", "register_mpi_thumbnail_route"]
 
 import asyncio
-import base64
 import functools
+import hashlib
 import itertools
 import json
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
@@ -23,6 +24,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import fracturedjson
 import polars as pl
+from fastapi import FastAPI, HTTPException, Response
 from nicegui import run, ui
 
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
@@ -50,6 +52,8 @@ from .mpi_strip_view import DEFAULT_INTENSITY_MODE, collection_key, vis_page_url
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from .mpi_strip import IntensityMode
 
 
 # The timeline's x-axis range choices, in days back from now (None: all).
@@ -116,6 +120,16 @@ _ATTITUDE_PLOT_CELL_SLOT = (
     '<span v-html="props.row._beacon_attitude_plot"></span></q-td>'
 )
 _CLEANED_MPI_PLOT_COLUMN = "_cleaned_mpi_plot"
+# Each thumbnail column's name in its URL, and the intensity mode it shows.
+_MPI_PLOTS: dict[str, tuple[str, IntensityMode]] = {
+    _RAW_MPI_PLOT_COLUMN: ("raw", "raw"),
+    _CLEANED_MPI_PLOT_COLUMN: ("cleaned", DEFAULT_INTENSITY_MODE),
+}
+# The thumbnails are served by URL (see `register_mpi_thumbnail_route`)
+# rather than inlined as data URIs, so the table doesn't wait on rendering
+# them, and a browser fetches (and caches) just the shown page's.
+MPI_THUMBNAIL_PATH = "/mpi-thumbnail"
+_ROWS_PER_PAGE = 20
 
 
 def _mpi_plot_cell_slot(column: str, name: str) -> str:
@@ -125,7 +139,9 @@ def _mpi_plot_cell_slot(column: str, name: str) -> str:
         f'<img :src="props.row.{column}" alt="{name} frames" '
         # `max-width: none`: the page's base CSS caps images at their cell's width.
         f'style="display: block; width: {_THUMBNAIL_WIDTH}px; max-width: none; '
-        'height: 36px"></a></q-td>'
+        'height: 36px" '
+        # A collection without frames 404s (see `register_mpi_thumbnail_route`).
+        "@error=\"e => (e.target.style.visibility = 'hidden')\"></a></q-td>"
     )
 
 
@@ -436,9 +452,12 @@ def _collections_card(
             | plots[i]
             for i, row in enumerate(collection_rows)
         ]
-        table = ui.table(columns=columns, rows=rows, row_key="_row_index").classes(
-            "w-full"
-        )
+        table = ui.table(
+            columns=columns,
+            rows=rows,
+            row_key="_row_index",
+            pagination={"rowsPerPage": _ROWS_PER_PAGE},
+        ).classes("w-full")
         table.props("dense flat")
         table.add_slot("header", _COLLECTION_HEADER_SLOT)
         table.add_slot(f"body-cell-{_DETAILS_COLUMN}", _DETAILS_CELL_SLOT)
@@ -466,44 +485,89 @@ def _collections_card(
 class _CollectionsData:
     collections: pl.DataFrame
     analyses: pl.DataFrame
-    # Each collection's plot columns' cells (an SVG, or a PNG's data URI; ""
-    # for none), in `collections` order.
+    # Each collection's plot columns' cells (an SVG, "" for none; or a
+    # PNG's URL), in `collections` order.
     plots: list[dict[str, str]]
 
 
 @functools.lru_cache(maxsize=1)
-def _mpi_plots(
-    data_dir: Path, frames_mtimes: tuple[float, ...], collections_mtime: float
-) -> list[dict[str, str]]:
-    """Each collection's raw and cleaned frames thumbnails as data URIs (or
-    "") -- see `mpi_strip.thumbnails`. Slow-ish (it decodes every frame), so
-    kept until a file changes (the mtimes are only the cache key).
+def _mpi_plots(data_dir: Path, version: str) -> dict[tuple[int, str], bytes]:
+    """Each collection's (by row of `mpi_collections.parquet`) thumbnail
+    PNGs by (row, URL name) -- see `mpi_strip.thumbnails`; one without
+    frames left out. Slow-ish (it decodes every frame), so kept until a file
+    changes (`version` is only the cache key).
     """
-    del frames_mtimes, collections_mtime
-    return [
-        {
-            column: f"data:image/png;base64,{base64.b64encode(png).decode()}"
-            if png
-            else ""
-            for column, png in zip(
-                (_RAW_MPI_PLOT_COLUMN, _CLEANED_MPI_PLOT_COLUMN), pngs, strict=True
-            )
-        }
-        for pngs in mpi_strip.thumbnails(
-            data_dir,
-            mpi_collections.load_collections(data_dir),
-            _THUMBNAIL_WIDTH,
-            ("raw", DEFAULT_INTENSITY_MODE),
-        )
-    ]
+    del version
+    pngs = mpi_strip.thumbnails(
+        data_dir,
+        mpi_collections.load_collections(data_dir),
+        _THUMBNAIL_WIDTH,
+        tuple(mode for _, mode in _MPI_PLOTS.values()),
+    )
+    return {
+        (row, name): png
+        for row, row_pngs in enumerate(pngs)
+        for (name, _), png in zip(_MPI_PLOTS.values(), row_pngs, strict=True)
+        if png
+    }
+
+
+# A page's thumbnails are all requested at once: render them just once.
+_mpi_plots_lock = threading.Lock()
 
 
 def _mtime(path: Path) -> float:
     return path.stat().st_mtime if path.exists() else 0.0
 
 
+def _plots_version(data_dir: Path) -> str:
+    """Changes whenever a file the thumbnails come from does."""
+    mtimes = tuple(
+        _mtime(data_dir / filename)
+        for filename in (
+            step_6_pipeline.OUTPUT_FILENAME,
+            step_9_pipeline.OUTPUT_FILENAME,
+            step_8_pipeline.COLLECTIONS_OUTPUT_FILENAME,
+        )
+    )
+    return hashlib.sha256(repr(mtimes).encode()).hexdigest()[:12]
+
+
+def register_mpi_thumbnail_route(app: FastAPI, data_dir: Path) -> None:
+    """Register `GET {MPI_THUMBNAIL_PATH}/{version}/{row}/{name}.png`: a
+    collection's thumbnail, as of the files' `_plots_version`.
+    """
+
+    def thumbnail(version: str, row: int, name: str) -> Response:
+        if version != _plots_version(data_dir):
+            # Its row may be another collection now.
+            raise HTTPException(
+                status_code=404,
+                detail="The MPI data has changed since -- refresh the page.",
+            )
+        with _mpi_plots_lock:
+            png = _mpi_plots(data_dir, version).get((row, name))
+        if png is None:
+            raise HTTPException(status_code=404, detail="No such thumbnail.")
+        return Response(
+            png,
+            media_type="image/png",
+            # The version's in the URL, so its bytes never change.
+            headers={"Cache-Control": "private, max-age=86400, immutable"},
+        )
+
+    # `add_api_route` rather than `@app.get(...)` -- see
+    # `export_raw.register_raw_export_route`.
+    app.add_api_route(
+        MPI_THUMBNAIL_PATH + "/{version}/{row}/{name}.png", thumbnail, methods=["GET"]
+    )
+
+
 def _load_collections_data(data_dir: Path) -> _CollectionsData:
     """Blocking -- run it via `run.io_bound`."""
+    # Before loading, so a rewrite in between only gives stale URLs (404s),
+    # never another collection's thumbnails.
+    version = _plots_version(data_dir)
     collections = mpi_collections.load_collections(data_dir)
     decoded_path = data_dir / step_3_pipeline.OUTPUT_FILENAME
     attitude_plots = [""] * collections.height
@@ -515,22 +579,18 @@ def _load_collections_data(data_dir: Path) -> _CollectionsData:
                 "collection_started_at", "collection_ended_at"
             ).iter_rows()
         ]
-    mpi_plots = _mpi_plots(
-        data_dir,
-        (
-            _mtime(data_dir / step_6_pipeline.OUTPUT_FILENAME),
-            _mtime(data_dir / step_9_pipeline.OUTPUT_FILENAME),
-        ),
-        _mtime(data_dir / step_8_pipeline.COLLECTIONS_OUTPUT_FILENAME),
-    )
-    if len(mpi_plots) != collections.height:  # Rewritten in between.
-        mpi_plots = [{}] * collections.height
     return _CollectionsData(
         collections=collections,
         analyses=mpi_collections.load_analyses(data_dir),
         plots=[
-            {_ATTITUDE_PLOT_COLUMN: attitude, **mpi}
-            for attitude, mpi in zip(attitude_plots, mpi_plots, strict=True)
+            {_ATTITUDE_PLOT_COLUMN: attitude}
+            # Not just where `frames_present`: MPI Vis (and so the
+            # thumbnails) can find frames it doesn't count.
+            | {
+                column: f"{MPI_THUMBNAIL_PATH}/{version}/{row}/{name}.png"
+                for column, (name, _) in _MPI_PLOTS.items()
+            }
+            for row, attitude in enumerate(attitude_plots)
         ],
     )
 

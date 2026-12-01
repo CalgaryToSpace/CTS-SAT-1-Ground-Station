@@ -514,7 +514,18 @@ def thumbnails(
         path = data_dir / step_6_pipeline.OUTPUT_FILENAME
     if not path.exists() or collections.is_empty():
         return [(None,) * len(modes)] * collections.height
-    frames = pl.read_parquet(path)
+    # Just the cleaned columns `modes` show: decoding each one's JSON for
+    # every frame is most of the time.
+    shown = {
+        CLEANED_MODE_COLUMNS.get(mode, step_9_pipeline.LEVELS_RESTORED_COLUMN)
+        for mode in modes
+        if mode != "raw"
+    }
+    frames = (
+        pl.scan_parquet(path)
+        .drop(set(CLEANED_MODE_COLUMNS.values()) - shown, strict=False)
+        .collect()
+    )
     frame_collections = frames.group_by("collection_started_at").agg(
         collection_ended_at=pl.col("collected_at").max()
     )
@@ -621,17 +632,24 @@ def render_prepared(  # noqa: PLR0913
     else:
         low, high = float(np.nanmin(by_frame)), float(np.nanmax(by_frame))
 
-    detector_height = pixel_count * _PIXEL_ROW_HEIGHT
+    row_height = 1 if detector_only else _PIXEL_ROW_HEIGHT
+    detector_height = pixel_count * row_height
     bands_top = detector_height + _DETECTOR_GAP
-    height = bands_top + len(BANDS) * (BAND_HEIGHT + _BAND_GAP) - _BAND_GAP
+    height = (
+        detector_height
+        if detector_only
+        else bands_top + len(BANDS) * (BAND_HEIGHT + _BAND_GAP) - _BAND_GAP
+    )
     image = np.zeros((height, len(columns), 4), dtype=np.uint8)  # Transparent.
     image[:, np.array([c.kind == "missing" for c in columns])] = _MISSING_RGBA
 
     detector = _rgba(by_frame[rows].T, _INTENSITY_LUT, low, high)
-    image[:detector_height, is_frame] = np.repeat(detector, _PIXEL_ROW_HEIGHT, axis=0)
+    image[:detector_height, is_frame] = np.repeat(detector, row_height, axis=0)
 
     band_ranges: list[BandRange] = []
-    for i, (band, values) in enumerate(zip(BANDS, prepared.band_values, strict=True)):
+    for i, (band, values) in enumerate(
+        zip(() if detector_only else BANDS, prepared.band_values, strict=False)
+    ):
         top = bands_top + i * (BAND_HEIGHT + _BAND_GAP)
         has_values = not np.isnan(values).all()
         band_low = float(np.nanmin(values)) if has_values else None
@@ -640,9 +658,6 @@ def render_prepared(  # noqa: PLR0913
         image[top : top + BAND_HEIGHT, is_frame] = colours
         band_ranges.append(BandRange(band, top, band_low, band_high))
 
-    if detector_only:
-        image, height = image[:detector_height:_PIXEL_ROW_HEIGHT], pixel_count
-        band_ranges = []
     bin_columns = 1
     if max_width is not None and len(columns) > max_width:
         zoom = 1

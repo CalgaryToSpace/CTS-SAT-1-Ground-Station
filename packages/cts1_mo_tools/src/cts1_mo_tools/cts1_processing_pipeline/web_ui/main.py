@@ -44,7 +44,7 @@ from .downlinked_files_page import (
 from .export_page import build_export_page
 from .export_raw import register_raw_export_route
 from .file_reassembler_page import build_file_reassembler_page
-from .mpi_data_page import build_mpi_data_page
+from .mpi_data_page import build_mpi_data_page, register_mpi_thumbnail_route
 from .mpi_strip_view import MPI_VIS_PATH, build_mpi_vis_page, vis_page_url
 from .nav_pipeline_indicator import build_nav_pipeline_indicator
 from .overpasses_page import build_overpasses_page
@@ -221,6 +221,7 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
     register_raw_export_route(app, args.data_dir)
     register_preview_image_route(app)
     register_downlinked_file_routes(app, args.data_dir)
+    register_mpi_thumbnail_route(app, args.data_dir)
 
 
 def main() -> None:
