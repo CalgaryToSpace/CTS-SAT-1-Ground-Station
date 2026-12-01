@@ -17,10 +17,12 @@ import functools
 import itertools
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
 from typing import TYPE_CHECKING, Any, cast
 
 import fracturedjson
+import polars as pl
 from nicegui import run, ui
 
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
@@ -35,30 +37,55 @@ from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections imp
 from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections import (
     pipeline as step_8_pipeline,
 )
+from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
+    pipeline as step_9_pipeline,
+)
 
 from . import collection_timeline, mpi_collections, mpi_strip
 from . import mpi_collection_fields as fields
 from .attitude_sparkline import attitude_sparkline_svg
 from .charts import collection_timeline_option
 from .layout import page_shell
-from .mpi_strip_view import collection_key, vis_page_url
+from .mpi_strip_view import DEFAULT_INTENSITY_MODE, collection_key, vis_page_url
 
 if TYPE_CHECKING:
-    import polars as pl
+    from collections.abc import Callable
 
 
-def _collection_timeline_card(timeline: pl.DataFrame | None) -> None:
-    """`timeline` is None while it's still loading."""
+# The timeline's x-axis range choices, in days back from now (None: all).
+# Every bin of the whole mission is ~100k chart points, megabytes to send
+# and slow for the browser to draw, so the default's a recent window.
+_TIMELINE_RANGES: dict[int | None, str] = {7: "7 days", 30: "30 days", None: "All"}
+_DEFAULT_TIMELINE_DAYS = 7
+
+
+def _collection_timeline_card(
+    timeline: pl.DataFrame | None,
+    days: int | None,
+    on_days_change: Callable[[int | None], None],
+) -> None:
+    """`timeline` is None while it's still loading; only its last `days`
+    are shown."""
     with ui.card().classes("w-full"):
-        ui.label("Collection Timeline").classes("text-lg font-bold")
+        with ui.row().classes("w-full items-center justify-between"):
+            ui.label("Collection Timeline").classes("text-lg font-bold")
+            ui.toggle(
+                _TIMELINE_RANGES,
+                value=days,
+                on_change=lambda e: on_days_change(e.value),
+            ).props("dense no-caps")
 
         if timeline is None:
             with ui.row().classes("items-center gap-2 p-2"):
                 ui.spinner(size="md")
                 ui.label("Loading...").classes("text-grey")
             return
+        now = datetime.now(UTC)
+        start = None if days is None else now - timedelta(days=days)
         option = collection_timeline_option(
-            timeline,
+            timeline
+            if start is None
+            else timeline.filter(pl.col("collected_at") >= start),
             sources=collection_timeline.TIMELINE_SOURCES,
             title="",
             bin_label=f"{collection_timeline.BIN_SECONDS} sec",
@@ -69,13 +96,18 @@ def _collection_timeline_card(timeline: pl.DataFrame | None) -> None:
                 "step_6 for MPI frames) first."
             ).classes("text-caption text-grey mt-2")
             return
+        if start is not None:  # The whole range, even where nothing was.
+            option["xAxis"] |= {
+                "min": int(start.timestamp() * 1000),
+                "max": int(now.timestamp() * 1000),
+            }
         ui.echart(option).classes("w-full h-80")
 
 
 # The page-only plot columns -- pictures, not values the exports or the
 # metadata panel could show. The attitude plot is an inline SVG (see
-# `attitude_sparkline`); the raw MPI one a thumbnail PNG of the frames,
-# linking to them in MPI Vis.
+# `attitude_sparkline`); the raw and cleaned MPI ones thumbnail PNGs of the
+# frames (cleaned as MPI Vis shows them by default), linking to them there.
 _ATTITUDE_PLOT_COLUMN = "_beacon_attitude_plot"
 _THUMBNAIL_WIDTH = 140  # px, as wide as the attitude plot.
 _RAW_MPI_PLOT_COLUMN = "_raw_mpi_plot"
@@ -83,16 +115,19 @@ _ATTITUDE_PLOT_CELL_SLOT = (
     '<q-td :props="props" style="padding-top: 0; padding-bottom: 0">'
     '<span v-html="props.row._beacon_attitude_plot"></span></q-td>'
 )
-_RAW_MPI_PLOT_CELL_SLOT = (
-    '<q-td :props="props" style="padding-top: 0; padding-bottom: 0">'
-    '<a v-if="props.row._raw_mpi_plot" :href="props.row._strip_href">'
-    '<img :src="props.row._raw_mpi_plot" alt="Raw MPI frames" '
-    # `max-width: none`: the page's base CSS caps images at their cell's width.
-    f'style="display: block; width: {_THUMBNAIL_WIDTH}px; max-width: none; '
-    'height: 36px">'
-    "<q-tooltip>Raw MPI frames (pixels top to bottom, time left to right)"
-    " -- view them in MPI Vis</q-tooltip></a></q-td>"
-)
+_CLEANED_MPI_PLOT_COLUMN = "_cleaned_mpi_plot"
+
+
+def _mpi_plot_cell_slot(column: str, name: str) -> str:
+    return (
+        '<q-td :props="props" style="padding-top: 0; padding-bottom: 0">'
+        f'<a v-if="props.row.{column}" :href="props.row._strip_href">'
+        f'<img :src="props.row.{column}" alt="{name} frames" '
+        # `max-width: none`: the page's base CSS caps images at their cell's width.
+        f'style="display: block; width: {_THUMBNAIL_WIDTH}px; max-width: none; '
+        'height: 36px"></a></q-td>'
+    )
+
 
 # The collections table's groups: the buttons and plots, then the shared
 # ones -- each group gets its own header row above its columns', so it's
@@ -104,6 +139,7 @@ _COLLECTION_COLUMN_GROUPS = (
         (
             fields.Column("_strip", "Vis"),
             fields.Column(_RAW_MPI_PLOT_COLUMN, "Raw MPI"),
+            fields.Column(_CLEANED_MPI_PLOT_COLUMN, "Cleaned MPI"),
             fields.Column(_ATTITUDE_PLOT_COLUMN, "Attitude Plot"),
         ),
     ),
@@ -133,6 +169,7 @@ _PINNED_WIDTHS = {
     _DETAILS_COLUMN: 44,
     "_strip": 52,
     _RAW_MPI_PLOT_COLUMN: _THUMBNAIL_WIDTH + 16,  # Plus the cell's padding.
+    _CLEANED_MPI_PLOT_COLUMN: _THUMBNAIL_WIDTH + 16,
     _ATTITUDE_PLOT_COLUMN: _THUMBNAIL_WIDTH + 16,
 }
 # Each one's offset from the left: the widths of those before it.
@@ -407,7 +444,14 @@ def _collections_card(
         table.add_slot(f"body-cell-{_DETAILS_COLUMN}", _DETAILS_CELL_SLOT)
         table.add_slot("body-cell-_strip", _STRIP_CELL_SLOT)
         table.add_slot(f"body-cell-{_ATTITUDE_PLOT_COLUMN}", _ATTITUDE_PLOT_CELL_SLOT)
-        table.add_slot(f"body-cell-{_RAW_MPI_PLOT_COLUMN}", _RAW_MPI_PLOT_CELL_SLOT)
+        table.add_slot(
+            f"body-cell-{_RAW_MPI_PLOT_COLUMN}",
+            _mpi_plot_cell_slot(_RAW_MPI_PLOT_COLUMN, "Raw MPI"),
+        )
+        table.add_slot(
+            f"body-cell-{_CLEANED_MPI_PLOT_COLUMN}",
+            _mpi_plot_cell_slot(_CLEANED_MPI_PLOT_COLUMN, "Cleaned MPI"),
+        )
         # The event's arg is the row's `_row_index`.
         table.on(
             "show_analyses",
@@ -428,18 +472,28 @@ class _CollectionsData:
 
 
 @functools.lru_cache(maxsize=1)
-def _raw_mpi_plots(
-    data_dir: Path, frames_mtime: float, collections_mtime: float
-) -> list[str]:
-    """Each collection's raw frames thumbnail as a data URI (or "") -- see
-    `mpi_strip.raw_thumbnails`. Slow-ish (it decodes every frame), so kept
-    until either file changes (the mtimes are only the cache key).
+def _mpi_plots(
+    data_dir: Path, frames_mtimes: tuple[float, ...], collections_mtime: float
+) -> list[dict[str, str]]:
+    """Each collection's raw and cleaned frames thumbnails as data URIs (or
+    "") -- see `mpi_strip.thumbnails`. Slow-ish (it decodes every frame), so
+    kept until a file changes (the mtimes are only the cache key).
     """
-    del frames_mtime, collections_mtime
+    del frames_mtimes, collections_mtime
     return [
-        f"data:image/png;base64,{base64.b64encode(png).decode()}" if png else ""
-        for png in mpi_strip.raw_thumbnails(
-            data_dir, mpi_collections.load_collections(data_dir), _THUMBNAIL_WIDTH
+        {
+            column: f"data:image/png;base64,{base64.b64encode(png).decode()}"
+            if png
+            else ""
+            for column, png in zip(
+                (_RAW_MPI_PLOT_COLUMN, _CLEANED_MPI_PLOT_COLUMN), pngs, strict=True
+            )
+        }
+        for pngs in mpi_strip.thumbnails(
+            data_dir,
+            mpi_collections.load_collections(data_dir),
+            _THUMBNAIL_WIDTH,
+            ("raw", DEFAULT_INTENSITY_MODE),
         )
     ]
 
@@ -461,19 +515,22 @@ def _load_collections_data(data_dir: Path) -> _CollectionsData:
                 "collection_started_at", "collection_ended_at"
             ).iter_rows()
         ]
-    raw_mpi_plots = _raw_mpi_plots(
+    mpi_plots = _mpi_plots(
         data_dir,
-        _mtime(data_dir / step_6_pipeline.OUTPUT_FILENAME),
+        (
+            _mtime(data_dir / step_6_pipeline.OUTPUT_FILENAME),
+            _mtime(data_dir / step_9_pipeline.OUTPUT_FILENAME),
+        ),
         _mtime(data_dir / step_8_pipeline.COLLECTIONS_OUTPUT_FILENAME),
     )
-    if len(raw_mpi_plots) != collections.height:  # Rewritten in between.
-        raw_mpi_plots = [""] * collections.height
+    if len(mpi_plots) != collections.height:  # Rewritten in between.
+        mpi_plots = [{}] * collections.height
     return _CollectionsData(
         collections=collections,
         analyses=mpi_collections.load_analyses(data_dir),
         plots=[
-            {_ATTITUDE_PLOT_COLUMN: attitude, _RAW_MPI_PLOT_COLUMN: raw}
-            for attitude, raw in zip(attitude_plots, raw_mpi_plots, strict=True)
+            {_ATTITUDE_PLOT_COLUMN: attitude, **mpi}
+            for attitude, mpi in zip(attitude_plots, mpi_plots, strict=True)
         ],
     )
 
@@ -483,9 +540,20 @@ def build_mpi_data_page(data_dir: Path) -> None:
 
     # The timeline and the collections table load and render independently,
     # so the (small, quick) table doesn't wait on the (big) timeline.
+    timeline_state: dict[str, Any] = {
+        "timeline": None,
+        "days": _DEFAULT_TIMELINE_DAYS,
+    }
+
+    def _set_timeline_days(days: int | None) -> None:
+        timeline_state["days"] = days
+        timeline_content.refresh()
+
     @ui.refreshable
-    def timeline_content(timeline: pl.DataFrame | None) -> None:
-        _collection_timeline_card(timeline)
+    def timeline_content() -> None:
+        _collection_timeline_card(
+            timeline_state["timeline"], timeline_state["days"], _set_timeline_days
+        )
 
     @ui.refreshable
     def collections_content(collections_data: _CollectionsData | None) -> None:
@@ -504,7 +572,8 @@ def build_mpi_data_page(data_dir: Path) -> None:
             collection_timeline.load_collection_timeline, data_dir
         )
         if timeline is not None:
-            timeline_content.refresh(timeline)
+            timeline_state["timeline"] = timeline
+            timeline_content.refresh()
 
     async def _reload_collections() -> None:
         collections_data = await run.io_bound(_load_collections_data, data_dir)
@@ -519,7 +588,7 @@ def build_mpi_data_page(data_dir: Path) -> None:
         with ui.row().classes("w-full items-center justify-between"):
             ui.label("MPI Data").classes("text-2xl font-bold")
             ui.button("Refresh", icon="refresh", on_click=_reload)
-        timeline_content(None)
+        timeline_content()
         collections_content(None)
 
     ui.timer(0, _reload, once=True)

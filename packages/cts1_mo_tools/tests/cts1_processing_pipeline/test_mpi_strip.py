@@ -198,7 +198,7 @@ def test_detector_only_strip_is_one_row_per_pixel_without_bands() -> None:
     assert strip.bands == []
 
 
-def test_raw_thumbnails_one_per_collection_with_frames(tmp_path: Path) -> None:
+def test_thumbnails_one_per_collection_with_frames(tmp_path: Path) -> None:
     frames = pl.concat([_frames(list(range(300))), _frames([0, 1], started_at=_T1)])
     frames.write_parquet(tmp_path / "mpi_frames.parquet")
     collections = pl.DataFrame(
@@ -207,8 +207,12 @@ def test_raw_thumbnails_one_per_collection_with_frames(tmp_path: Path) -> None:
             "collection_time_source": ["frames"] * 3,
         }
     )
-    first, second, none = mpi_strip.raw_thumbnails(tmp_path, collections, width=100)
+    (first, first_cleaned), (second, _), (none, none_cleaned) = mpi_strip.thumbnails(
+        tmp_path, collections, width=100, modes=("raw", "clean_step_3")
+    )
     assert first is not None
+    assert first_cleaned is not None  # Blank without step 9, but drawn.
     assert second is not None
     assert none is None
+    assert none_cleaned is None
     assert Image.open(io.BytesIO(first)).size == (100, 3)  # Shrunk from 300.

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 __all__ = [
     "COLLECTION_QUERY_PARAM",
+    "DEFAULT_INTENSITY_MODE",
     "MPI_VIS_PATH",
     "build_mpi_vis_page",
     "collection_key",
@@ -52,6 +53,9 @@ from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
     night_reference as step_9_night_reference,
+)
+from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files import (
+    pipeline as step_10_pipeline,
 )
 
 from . import data as beacon_data
@@ -666,6 +670,21 @@ def _metadata_group(label: str, items: list[tuple[str, Any]]) -> None:
                     ui.label(str(value)).classes("font-mono break-all")
 
 
+def _file_link(row: dict[str, Any]) -> None:
+    """A link to the file the collection was recorded to, in the Satellite
+    Files page's viewer -- if the MPI analysis named it."""
+    # Imported here: `downlinked_files_page` imports this module.
+    from .downlinked_files_page import file_page_url  # noqa: PLC0415
+
+    path = row.get("analysis_file") and step_10_pipeline.normalize_path(
+        row["analysis_file"]
+    )
+    if path:
+        ui.button(f"View file {path}", icon="description").props(
+            f'flat dense no-caps type=a href="{file_page_url(path)}"'
+        ).tooltip("Its coverage, downlinks and missing byte ranges")
+
+
 def _recording_metadata(row: dict[str, Any]) -> None:
     """Every field `mpi_collections.parquet` has on the recording, bar the
     empty ones, grouped and labelled as on the MPI Data page (see
@@ -1069,6 +1088,10 @@ def _mode_for(settings: dict[str, Any]) -> mpi_strip.IntensityMode:
     return _LEVELS_RESTORED_BY_BASELINE[settings["baseline"]]
 
 
+# What the strip shows until a viewer picks otherwise.
+DEFAULT_INTENSITY_MODE = _mode_for(_DEFAULT_SETTINGS)
+
+
 class _ValueControls:
     """The controls picking what the strip's colours show, and their scale:
     only those that apply to the values picked are shown. Each change is
@@ -1406,6 +1429,7 @@ class _MpiStripView:
         self._summary.set_text("")
         self._metadata.clear()
         with self._metadata:
+            _file_link(row)
             _recording_metadata(row)
         self._viewer.clear_strip()
         with self._body, ui.row().classes("items-center gap-2 p-2"):

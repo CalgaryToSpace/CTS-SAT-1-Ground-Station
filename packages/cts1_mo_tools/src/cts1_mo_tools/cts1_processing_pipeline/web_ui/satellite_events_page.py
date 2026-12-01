@@ -99,9 +99,12 @@ def _events_table(events: pl.DataFrame) -> None:
         }
         for r in events.to_dicts()
     ]
-    table = ui.table(columns=columns, rows=rows, row_key="detected_at").classes(
-        "w-full"
-    )
+    table = ui.table(
+        columns=columns,
+        rows=rows,
+        row_key="detected_at",
+        pagination={"rowsPerPage": EVENTS_SHOWN_BY_DEFAULT},
+    ).classes("w-full")
     table.add_slot(
         "body-cell-event_type",
         r"""
@@ -116,8 +119,19 @@ def _events_table(events: pl.DataFrame) -> None:
             </q-td>
         """,
     )
-    ui.label(f"{events.height:,} event(s).").classes("text-caption text-grey mt-2")
+    with ui.row().classes("items-center gap-2 mt-2"):
+        ui.label(f"{events.height:,} event(s).").classes("text-caption text-grey")
+        if events.height > EVENTS_SHOWN_BY_DEFAULT:
+            show_all = ui.button(
+                "Show all",
+                on_click=lambda: (
+                    setattr(table, "pagination", {"rowsPerPage": 0}),  # 0: every row
+                    show_all.delete(),
+                ),
+            ).props("flat dense no-caps")
 
+
+EVENTS_SHOWN_BY_DEFAULT = 10
 
 _SUPERSCRIPT = str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
 

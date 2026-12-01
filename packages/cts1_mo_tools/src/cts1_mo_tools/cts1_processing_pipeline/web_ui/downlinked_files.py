@@ -24,6 +24,7 @@ __all__ = [
     "download_filename",
     "file_download_url",
     "file_preview_url",
+    "join_downlink_ranges",
     "load_downlinked_file",
     "load_downlinked_files",
     "load_file_downlink_time_periods",
@@ -51,6 +52,8 @@ from cts1_mo_tools.cts1_decode_satnogs_packets import (
 )
 from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import (
     DEFAULT_CONFLICT_POLICY,
+    ByteSegment,
+    ByteStatus,
     ReassemblyResult,
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files import (
@@ -189,6 +192,53 @@ def load_downlinked_file(data_dir: Path, file_key: str) -> DownlinkedFile | None
             policy=DEFAULT_CONFLICT_POLICY,
         ),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class DownlinkRange:
+    """A run of the file that's either still needed (missing or conflicting
+    bytes) or already received. `start` inclusive, `end` exclusive;
+    `already_received` is how many good bytes a needed range re-requests."""
+
+    start: int
+    end: int
+    needed: bool
+    already_received: int = 0
+
+
+def join_downlink_ranges(
+    segments: tuple[ByteSegment, ...], join_below_bytes: int
+) -> list[DownlinkRange]:
+    """`segments` as alternating needed/received ranges, with every received
+    range shorter than `join_below_bytes` between two needed ones folded into
+    them -- so one larger re-downlink request covers them all."""
+    runs: list[DownlinkRange] = []
+    for seg in segments:
+        needed = seg.status is not ByteStatus.GOOD
+        if runs and runs[-1].needed == needed:
+            runs[-1] = DownlinkRange(runs[-1].start, seg.end, needed)
+        else:
+            runs.append(DownlinkRange(seg.start, seg.end, needed))
+    joined: list[DownlinkRange] = []
+    for i, run in enumerate(runs):
+        # Runs alternate, so an interior received run sits between two needed.
+        fold = (
+            not run.needed
+            and 0 < i < len(runs) - 1
+            and run.end - run.start < join_below_bytes
+        )
+        if fold or (joined and run.needed and joined[-1].needed):
+            prev = joined[-1]
+            joined[-1] = DownlinkRange(
+                prev.start,
+                run.end,
+                needed=True,
+                already_received=prev.already_received
+                + (run.end - run.start if fold else 0),
+            )
+        else:
+            joined.append(run)
+    return joined
 
 
 # `camera_capture_v2`'s lighting mode argument.
