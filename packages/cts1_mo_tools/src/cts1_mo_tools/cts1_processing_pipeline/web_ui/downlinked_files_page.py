@@ -539,9 +539,9 @@ _RANGE_COLUMNS = (
 
 def _ranges_card(file: downlinked_files.DownlinkedFile) -> None:
     @ui.refreshable
-    def table(join_below_kib: float | None) -> None:
+    def table() -> None:
         ranges = downlinked_files.join_downlink_ranges(
-            file.result.segments, int((join_below_kib or 0) * 1024)
+            file.result.segments, int((join_input.value or 0) * 1024)
         )
         rows = [
             {
@@ -558,6 +558,7 @@ def _ranges_card(file: downlinked_files.DownlinkedFile) -> None:
                 ),
             }
             for i, r in enumerate(ranges)
+            if r.needed or not only_missing.value
         ]
         t = ui.table(
             columns=[
@@ -590,13 +591,21 @@ def _ranges_card(file: downlinked_files.DownlinkedFile) -> None:
             "than the join size, between two missing ones, are folded into "
             "them, so fewer, larger re-downlink requests cover the file."
         ).classes("text-caption text-grey")
-        ui.number(
-            "Join received ranges smaller than (KiB)",
-            value=DEFAULT_JOIN_BELOW_KIB,
-            min=0,
-            on_change=lambda e: table.refresh(e.value),
-        ).props("dense outlined").classes("w-72")
-        table(DEFAULT_JOIN_BELOW_KIB)
+        with ui.row().classes("items-center gap-4"):
+            join_input = (
+                ui.number(
+                    "Join received ranges smaller than (KiB)",
+                    value=DEFAULT_JOIN_BELOW_KIB,
+                    min=0,
+                    on_change=lambda _: table.refresh(),
+                )
+                .props("dense outlined")
+                .classes("w-72")
+            )
+            only_missing = ui.switch(
+                "Only missing", value=True, on_change=lambda _: table.refresh()
+            )
+        table()
 
 
 def _file_viewer(
