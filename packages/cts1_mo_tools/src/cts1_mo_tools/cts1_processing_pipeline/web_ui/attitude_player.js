@@ -36,7 +36,7 @@
   const ORBIT_TO_SCENE = [[1, 0, 0], [0, -1, 0], [0, 0, -1]];
 
   const sceneFromBody = (roll, pitch, yaw) =>
-    matmul(ORBIT_TO_SCENE, matmul(rotZ(yaw * DEG), matmul(rotY(pitch * DEG), rotX(roll * DEG))));
+    matmul(ORBIT_TO_SCENE, matmul(rotY(pitch * DEG), matmul(rotX(roll * DEG), rotZ(yaw * DEG))));
 
   const alignYTo = (d) => {
     const n = Math.hypot(...d);

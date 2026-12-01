@@ -15,11 +15,11 @@ Frames:
     - Body frame: at zero attitude, it coincides with the orbit frame. The
       3U long axis is body +X, so the +X 1U face (the one with the slit)
       points into ram. The slit runs along body Y, so it's horizontal
-      (perpendicular to nadir) whenever roll = 0.
-    - Euler angles are applied as a 3-2-1 (yaw, then pitch, then roll)
-      intrinsic sequence: R_orbit_from_body = Rz(yaw) @ Ry(pitch) @ Rx(roll).
-      That's the sequence under which "roll = 0" keeps body Y horizontal
-      regardless of pitch/yaw.
+      (perpendicular to nadir) at zero attitude.
+    - Euler angles are applied as a 2-1-3 (pitch, then roll, then yaw)
+      intrinsic sequence: R_orbit_from_body = Ry(pitch) @ Rx(roll) @ Rz(yaw).
+      2-1-3 fits the measured vs. IGRF-modeled magnetic field far better
+      than 3-2-1 (~3° vs ~14° median error where the two orders disagree).
 
 Scene units are decimetres (1 unit = 10 cm = 1U), which keeps the default
 camera near-plane comfortably out of the way.
@@ -103,12 +103,12 @@ def _rot_z(angle_rad: float) -> Matrix:
 
 
 def scene_from_body(roll_deg: float, pitch_deg: float, yaw_deg: float) -> Matrix:
-    """Rotation taking body-frame vectors into scene coordinates (3-2-1
+    """Rotation taking body-frame vectors into scene coordinates (2-1-3
     Euler sequence -- see the module docstring).
     """
     orbit_from_body = _matmul(
-        _rot_z(math.radians(yaw_deg)),
-        _matmul(_rot_y(math.radians(pitch_deg)), _rot_x(math.radians(roll_deg))),
+        _rot_y(math.radians(pitch_deg)),
+        _matmul(_rot_x(math.radians(roll_deg)), _rot_z(math.radians(yaw_deg))),
     )
     return _matmul(_ORBIT_TO_SCENE, orbit_from_body)
 
@@ -244,7 +244,7 @@ class AttitudeView:
                         "text-grey cursor-help"
                     ).tooltip(
                         "Orbit frame: +X ram, +Z nadir, -Y orbit normal. "
-                        "Euler 3-2-1 (yaw, pitch, roll). Body rates drawn in "
+                        "Euler 2-1-3 (pitch, roll, yaw). Body rates drawn in "
                         "body axes; yellow arrow (optional) = angular velocity "
                         "vector (log-scaled). Drag to orbit the camera."
                     )
