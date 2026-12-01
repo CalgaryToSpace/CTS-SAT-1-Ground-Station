@@ -231,7 +231,7 @@ def test_mpi_data_page_serves_thumbnails_by_versioned_url(tmp_path: Path) -> Non
     app = FastAPI()
     mpi_data_page.register_mpi_thumbnail_route(app, tmp_path)
     client = TestClient(app)
-    version = mpi_data_page._plots_version(tmp_path)  # noqa: SLF001
+    version = mpi_data_page._plots_version(tmp_path)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
 
     response = client.get(f"/mpi-thumbnail/{version}/1/raw.png")
     assert response.status_code == 200
