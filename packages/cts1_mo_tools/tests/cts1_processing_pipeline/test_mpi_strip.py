@@ -9,7 +9,9 @@ import pytest
 from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections.pipeline import (  # noqa: E501
     frame_collections_in,
 )
-from cts1_mo_tools.cts1_processing_pipeline.web_ui import mpi_strip
+from cts1_mo_tools.cts1_processing_pipeline.web_ui import mpi_data_page, mpi_strip
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from PIL import Image
 
 _T0 = datetime(2026, 10, 20, 19, 21, tzinfo=UTC)
@@ -216,3 +218,24 @@ def test_thumbnails_one_per_collection_with_frames(tmp_path: Path) -> None:
     assert none is None
     assert none_cleaned is None
     assert Image.open(io.BytesIO(first)).size == (100, 3)  # Shrunk from 300.
+
+
+def test_mpi_data_page_serves_thumbnails_by_versioned_url(tmp_path: Path) -> None:
+    _frames([0, 1, 2]).write_parquet(tmp_path / "mpi_frames.parquet")
+    pl.DataFrame(
+        {
+            "collection_started_at": [_T0, _T1],  # Newest first: _T1 (no frames).
+            "collection_time_source": ["frames"] * 2,
+        }
+    ).write_parquet(tmp_path / "mpi_collections.parquet")
+    app = FastAPI()
+    mpi_data_page.register_mpi_thumbnail_route(app, tmp_path)
+    client = TestClient(app)
+    version = mpi_data_page._plots_version(tmp_path)  # noqa: SLF001
+
+    response = client.get(f"/mpi-thumbnail/{version}/1/raw.png")
+    assert response.status_code == 200
+    assert Image.open(io.BytesIO(response.content)).size == (3, 3)
+    assert client.get(f"/mpi-thumbnail/{version}/1/cleaned.png").status_code == 200
+    assert client.get(f"/mpi-thumbnail/{version}/0/raw.png").status_code == 404
+    assert client.get("/mpi-thumbnail/stale/1/raw.png").status_code == 404
