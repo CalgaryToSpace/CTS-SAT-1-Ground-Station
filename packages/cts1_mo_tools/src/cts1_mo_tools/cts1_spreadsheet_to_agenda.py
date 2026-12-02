@@ -15,6 +15,13 @@ from loguru import logger
 
 DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 
+# Added automatically to every agenda: one copy first, the rest scattered randomly so
+# a few seconds of lost link at the start don't drop every copy. Once it runs, the
+# satellite rejects any command whose tssent it has already seen, so the repeated
+# copies of each other command execute only once. Every copy shares the same tssent.
+FIRST_TCMD = "CTS1+config_set_int_var(TCMD_require_unique_tssent,1)!"
+FIRST_TCMD_COPIES = 5
+
 _TIME_FORMATS = ("%H:%M:%S", "%H:%M")
 
 
@@ -400,6 +407,13 @@ def _build_interval_entries(
     return entries
 
 
+def _build_first_command(pass_start: datetime) -> str:
+    """FIRST_TCMD with tssent = pass_start (no spreadsheet row uses it, since rows
+    start at pass_start + 1 s), executing immediately.
+    """
+    return format_command(FIRST_TCMD, pass_start, datetime(1970, 1, 1, tzinfo=UTC), "")
+
+
 def build_agenda(
     pass_date: str,
     pass_start: datetime,
@@ -417,6 +431,7 @@ def build_agenda(
         mode = row["Mode"].strip().lower()
         cmd = substitute(row["Telecommand"], pass_date)
         resp = substitute(row["resp_fname"], pass_date)
+
         ctx = _RowContext(
             row=row,
             pass_date=pass_date,
@@ -449,10 +464,13 @@ def build_agenda(
 
     lines = [cmd for _, cmd in agenda]
 
+    first_command = _build_first_command(pass_start)
+    random_commands.extend([first_command] * (FIRST_TCMD_COPIES - 1))
+
     for cmd in random_commands:
         lines.insert(random.randint(0, len(lines)), cmd)  # noqa: S311
 
-    return lines
+    return [first_command, *lines]
 
 
 def build_summary_comment(rows: list[dict[str, Any]]) -> str:
