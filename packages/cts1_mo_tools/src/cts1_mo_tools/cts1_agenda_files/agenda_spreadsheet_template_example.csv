@@ -2,7 +2,6 @@
 End UTC,2026-10-25 17:22,,,,,,,
 Notes,Example Operator - downlink MPI data and take pictures,,,,,,,
 Mode,tsexec Start (UTC),tsexec End (UTC),Interval,Telecommand,resp_fname,Repeat,Random,TCMD Notes
-Single,0,,,"CTS1+config_set_int_var(TCMD_require_unique_tssent,1)!",,1,5,Prevent double execution of commands
 Single,17:23:00,,,"CTS1+exec_blob_from_fs(blobs/extended_beacon_v4.blob,0,9000)!",,1,5,Re-enable extended beacon
 Single,17:23:10,,,"CTS1+exec_blob_from_fs(blobs/gnss_bestxyzb_ring_v2.blob,0,9000;5)",,1,5,Enable GNSS ring blob
 Single,17:23:20,,,"CTS1+config_set_int_var(STM32_system_reset_interval_sec,2592000);",,1,5,Set to 30 days max uptime
