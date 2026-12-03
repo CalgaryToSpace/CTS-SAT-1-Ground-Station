@@ -44,6 +44,7 @@ ignore = [
     "ISC001", # Recommended disable by ruff formatter.
     # "PD901", # Allow "df" variable name.
     "ANN401", # Allow typing.Any
+    "CPY001", # Ignore copyright notice requirement
 
     "TD", # TODO
     "FIX", # FIXME
