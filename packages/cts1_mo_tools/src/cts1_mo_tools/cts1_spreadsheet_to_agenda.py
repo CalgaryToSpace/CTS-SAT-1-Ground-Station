@@ -52,16 +52,6 @@ def parse_time(
     if not value or value.lower() == "nan":
         return None
 
-    if value.lower() == "past":
-        year = int(pass_date.split("-", maxsplit=1)[0])
-        return datetime(1970, 1, 1, tzinfo=UTC)
-
-    try:
-        if float(value) == 0:
-            return datetime(1970, 1, 1, tzinfo=UTC)
-    except ValueError:
-        pass
-
     parsed_time = _parse_time_of_day(value)
     year, month, day = map(int, pass_date.split("-"))
     candidate = datetime(
