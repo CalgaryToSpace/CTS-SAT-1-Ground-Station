@@ -40,24 +40,22 @@ def _parse_time_of_day(value: str) -> time:
 
 
 def parse_time(
-    pass_date: str,
     pass_start: datetime,
     value: str | None,
 ) -> datetime | None:
     if value is None:
         return None
 
-    value = str(value).strip()
+    value = value.strip()
 
-    if not value or value.lower() == "nan":
+    if value.lower() in ("", "nan"):
         return None
 
     parsed_time = _parse_time_of_day(value)
-    year, month, day = map(int, pass_date.split("-"))
     candidate = datetime(
-        year,
-        month,
-        day,
+        pass_start.year,
+        pass_start.month,
+        pass_start.day,
         parsed_time.hour,
         parsed_time.minute,
         parsed_time.second,
@@ -344,7 +342,7 @@ def _build_single_entries(
     state.tssent += timedelta(seconds=1)
 
     """Schedule custom tsexec values"""
-    tsexec = parse_time(ctx.pass_date, ctx.pass_start, ctx.row["tsexec Start (UTC)"])
+    tsexec = parse_time(ctx.pass_start, ctx.row["tsexec Start (UTC)"])
     if tsexec is None:
         msg = f"Missing tsexec for {ctx.cmd}"
         raise ValueError(msg)
@@ -365,10 +363,8 @@ def _build_interval_entries(
 ) -> list[tuple[int, str]]:
     state.tssent += timedelta(seconds=1)
 
-    tsexec_start = parse_time(
-        ctx.pass_date, ctx.pass_start, ctx.row["tsexec Start (UTC)"]
-    )
-    tsexec_end = parse_time(ctx.pass_date, ctx.pass_start, ctx.row["tsexec End (UTC)"])
+    tsexec_start = parse_time(ctx.pass_start, ctx.row["tsexec Start (UTC)"])
+    tsexec_end = parse_time(ctx.pass_start, ctx.row["tsexec End (UTC)"])
     interval = parse_interval(ctx.row["Interval"])
 
     if tsexec_start is None or tsexec_end is None or interval is None:
