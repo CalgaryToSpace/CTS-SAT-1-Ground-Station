@@ -22,6 +22,10 @@ FIRST_TCMD_COPIES = 5
 
 _TIME_FORMATS = ("%H:%M:%S", "%H:%M")
 
+# tsexec cell keyword (case-insensitive) meaning "execute on receipt": the @tsexec
+# tag is omitted from the command.
+TSEXEC_IMMEDIATE_KEYWORD = "immediate"
+
 
 # ---------------------------------------------------------------------
 # Helpers
@@ -35,6 +39,13 @@ def _parse_time_of_day(value: str) -> time:
 
     msg = f"Invalid time format: {value}"
     raise ValueError(msg)
+
+
+def is_immediate(value: str | None) -> bool:
+    return value is not None and value.strip().lower() in (
+        "0",
+        TSEXEC_IMMEDIATE_KEYWORD,
+    )
 
 
 def parse_time(
@@ -176,12 +187,16 @@ def annotate_readable(line: str) -> str:
 def format_command(
     command: str,
     tssent: datetime,
-    tsexec: datetime,
+    tsexec: datetime | None,
     resp_fname: str,
 ) -> str:
+    """Format a command line. A tsexec of None omits the @tsexec tag."""
     command = command.strip().rstrip("!").strip()
 
-    line = f"{command}@tssent={epoch_ms(tssent)}@tsexec={epoch_ms(tsexec)}"
+    line = f"{command}@tssent={epoch_ms(tssent)}"
+
+    if tsexec is not None:
+        line += f"@tsexec={epoch_ms(tsexec)}"
 
     if resp_fname:
         line += f"@resp_fname={resp_fname}"
@@ -339,12 +354,15 @@ def _build_single_entries(
     state.tssent += timedelta(seconds=1)
 
     """Schedule custom tsexec values"""
-    tsexec = parse_time(ctx.pass_start, ctx.row["tsexec Start (UTC)"])
-    if tsexec is None:
-        msg = f"Missing tsexec for {ctx.cmd}"
-        raise ValueError(msg)
-    if tsexec <= datetime.now(UTC):
-        logger.warning(f"tsexec for {ctx.cmd} is in the past: {tsexec.isoformat()}")
+    tsexec_value = ctx.row["tsexec Start (UTC)"]
+    tsexec: datetime | None = None
+    if not is_immediate(tsexec_value):
+        tsexec = parse_time(ctx.pass_start, tsexec_value)
+        if tsexec is None:
+            msg = f"Missing tsexec for {ctx.cmd}"
+            raise ValueError(msg)
+        if tsexec <= datetime.now(UTC):
+            logger.warning(f"tsexec for {ctx.cmd} is in the past: {tsexec.isoformat()}")
 
     command = format_command(ctx.cmd, state.tssent, tsexec, ctx.resp)
 
@@ -359,6 +377,15 @@ def _build_interval_entries(
     state: _TimestampState,
 ) -> list[tuple[int, str]]:
     state.tssent += timedelta(seconds=1)
+
+    if is_immediate(ctx.row["tsexec Start (UTC)"]) or is_immediate(
+        ctx.row["tsexec End (UTC)"]
+    ):
+        msg = (
+            f'"{TSEXEC_IMMEDIATE_KEYWORD}" is only allowed for single-mode commands, '
+            f"not interval mode: {ctx.cmd}"
+        )
+        raise ValueError(msg)
 
     tsexec_start = parse_time(ctx.pass_start, ctx.row["tsexec Start (UTC)"])
     tsexec_end = parse_time(ctx.pass_start, ctx.row["tsexec End (UTC)"])
