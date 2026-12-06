@@ -19,11 +19,11 @@ SAMPLE_CSV = (
 
 
 def _agendas(sheet: Path) -> list[list[str]]:
-    pass_date, pass_start, rows = load_sheet(sheet)
+    pass_start, rows = load_sheet(sheet)
     agendas: list[list[str]] = []
     for seed in range(100):
         random.seed(seed)
-        agendas.append(build_agenda(pass_date, pass_start, rows))
+        agendas.append(build_agenda(pass_start, rows))
     return agendas
 
 
@@ -42,7 +42,7 @@ def _tssents(lines: list[str]) -> set[str]:
 
 
 def test_first_tcmd_is_at_top() -> None:
-    _, pass_start, _ = load_sheet(SAMPLE_CSV)
+    pass_start, _ = load_sheet(SAMPLE_CSV)
 
     expected = format_command(
         FIRST_TCMD, pass_start, datetime(1970, 1, 1, tzinfo=UTC), ""
