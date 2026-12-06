@@ -41,6 +41,12 @@ def parse_time(
     pass_start: datetime,
     value: str | None,
 ) -> datetime | None:
+    """Parse a tsexec cell into a UTC datetime.
+
+    Accepts either a full datetime ("YYYY-MM-DD HH:MM[:SS]" or
+    "YYYY-MM-DDTHH:MM[:SS]"), used as-is, or a bare time of day, which is placed
+    on pass_start's date and rolled over to the next day if it's before pass_start.
+    """
     if value is None:
         return None
 
@@ -48,6 +54,19 @@ def parse_time(
 
     if value.lower() in ("", "nan"):
         return None
+
+    date_and_time = re.split(r"[ T]", value, maxsplit=1)
+    if len(date_and_time) == 2:  # noqa: PLR2004
+        date_part, time_part = date_and_time
+        try:
+            parsed_date = date.fromisoformat(date_part)
+        except ValueError as exc:
+            msg = f"Invalid date in datetime: {value}"
+            raise ValueError(msg) from exc
+
+        return datetime.combine(
+            parsed_date, _parse_time_of_day(time_part.strip()), tzinfo=UTC
+        )
 
     parsed_time = _parse_time_of_day(value)
     candidate = datetime(
