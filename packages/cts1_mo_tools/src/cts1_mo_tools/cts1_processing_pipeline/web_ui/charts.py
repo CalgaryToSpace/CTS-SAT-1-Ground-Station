@@ -278,7 +278,9 @@ BEACON_CHART_GROUPS: list[tuple[str, list[ChartSpec]]] = [
                 "MPI Last Temperature",
                 ["mpi_last_temperature_C"],
                 unit="°C",
+                # -97/-99 and 125 are sentinel reports, not readings.
                 valid_min=-90.0,
+                valid_max=100.0,
             ),
         ],
     ),

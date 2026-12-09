@@ -3,8 +3,8 @@
 A NiceGUI dashboard over `everything_decoded.parquet` (step 3's output):
 recent beacon(s) at a glance, plus line/scatter charts for every field in
 the basic and extended beacon packets, grouped by subsystem -- see
-`beacon_stats_page`, `packet_browser_page`, `satellite_events_page`,
-`mpi_data_page`, `mpi_strip_view`, `downlinked_files_page`,
+`beacon_stats_page`, `time_series_page`, `packet_browser_page`,
+`satellite_events_page`, `mpi_data_page`, `mpi_strip_view`, `downlinked_files_page`,
 `file_reassembler_page`, `overpasses_page`,
 `pipeline_status_page`, and `export_page` for the individual pages, and
 `nav_pipeline_indicator` for the navbar's live pipeline progress.
@@ -21,7 +21,6 @@ Usage (uv):
 __all__ = ["main"]
 
 import os
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -52,6 +51,7 @@ from .packet_browser_page import build_packet_browser_page
 from .pipeline_status_page import build_pipeline_status_page
 from .preview_image_route import register_preview_image_route
 from .satellite_events_page import build_satellite_events_page
+from .time_series_page import build_time_series_page
 
 # Signs the cookie `app.storage.user` uses to remember each browser's dark
 # mode preference across visits -- not protecting anything sensitive (this
@@ -63,19 +63,36 @@ STORAGE_SECRET = os.environ.get(
 
 APP_TITLE = "FrontierSat Dashboard 🐮"
 
-NAV_LINKS = (
-    ("Beacon Data", "/"),
-    ("Browse Packets", "/browse-packets"),
-    ("Satellite Events", "/satellite-events"),
-    ("MPI Data", "/mpi-data"),
-    ("MPI Vis", MPI_VIS_PATH),
-    ("Files", SATELLITE_FILES_PATH),
-    ("Image Gallery", IMAGE_GALLERY_PATH),
-    ("File Reassembler", "/file-reassembler"),
-    ("Overpasses", "/overpasses"),
-    ("Pipeline Status", "/pipeline-status"),
-    ("Export Data", "/export"),
+# Navbar dropdowns: group label -> its pages, (label, path).
+NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    (
+        "Telemetry",
+        (
+            ("Beacon Data", "/"),
+            ("Time Series", "/time-series"),
+            ("Satellite Events", "/satellite-events"),
+            ("Browse Packets", "/browse-packets"),
+        ),
+    ),
+    ("MPI", (("MPI Data", "/mpi-data"), ("MPI Vis", MPI_VIS_PATH))),
+    (
+        "Files",
+        (
+            ("Files", SATELLITE_FILES_PATH),
+            ("Image Gallery", IMAGE_GALLERY_PATH),
+            ("File Reassembler", "/file-reassembler"),
+        ),
+    ),
+    ("Ops", (("Overpasses", "/overpasses"),)),
+    (
+        "Data",
+        (
+            ("Pipeline Status", "/pipeline-status"),
+            ("Export Data", "/export"),
+        ),
+    ),
 )
+NAV_LINKS = tuple(link for _, links in NAV_GROUPS for link in links)
 
 # Tailwind's `xl` breakpoint: below it, the navbar collapses its links into a
 # menu button -- keep in step with the `xl:` classes in `_nav`.
@@ -103,9 +120,12 @@ class Args:
     """Port to serve the dashboard on."""
 
 
-def _navigate_to(path: str) -> Callable[[], None]:
-    """A click handler that navigates to `path`."""
-    return lambda: ui.navigate.to(path)
+def _nav_item(label: str, path: str, *, indent: bool = False) -> None:
+    """A menu entry that's a real link (`href`), so middle-click and
+    "open in new tab" still work."""
+    item = ui.menu_item(label).props(f'href="{path}" dense')
+    if indent:
+        item.classes("pl-8")
 
 
 def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
@@ -131,24 +151,31 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
                 ui.button(icon="menu")
                 .props("flat round dense color=white")
                 .classes("xl:hidden"),
-                ui.menu(),
+                ui.menu().classes("min-w-56"),
             ):
-                for label, path in NAV_LINKS:
-                    ui.menu_item(label, on_click=_navigate_to(path))
+                # Divider + small caps heading per group, links indented under it.
+                for i, (group, links) in enumerate(NAV_GROUPS):
+                    if i:
+                        ui.separator()
+                    ui.item_label(group).props("header").classes(
+                        "text-xs font-bold uppercase tracking-wider pb-1"
+                    )
+                    for label, path in links:
+                        _nav_item(label, path, indent=True)
             ui.label(APP_TITLE).classes(
                 "min-w-0 truncate text-base font-bold 2xl:text-lg"
             )
-            # Slightly tighter links between `xl` and `2xl`, so the full row
-            # still fits on one line alongside the pipeline indicator on a
-            # typical 1366/1440px laptop.
-            with ui.row().classes(
-                "max-xl:hidden items-center gap-0 ml-2 2xl:ml-4 "
-                "divide-x divide-white/25"
-            ):
-                for label, path in NAV_LINKS:
-                    ui.link(label, path).classes(
-                        "text-white no-underline text-sm px-2 2xl:text-base 2xl:px-3"
-                    )
+            # One dropdown per group, so the row stays short as pages are added.
+            with ui.row().classes("max-xl:hidden items-center gap-1 ml-2 2xl:ml-4"):
+                for group, links in NAV_GROUPS:
+                    with (
+                        ui.button(group).props(
+                            "flat no-caps color=white icon-right=expand_more"
+                        ),
+                        ui.menu(),
+                    ):
+                        for label, path in links:
+                            _nav_item(label, path)
             ui.space()
             build_nav_pipeline_indicator(args.data_dir)
             ui.button(icon="dark_mode", on_click=_toggle_dark).props(
@@ -163,6 +190,11 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
     def beacon_stats_page() -> None:
         _nav()
         build_beacon_stats_page(args.data_dir, args.hours)
+
+    @ui.page("/time-series", title=_page_title("/time-series"))
+    async def time_series_page() -> None:
+        _nav()
+        await build_time_series_page(args.data_dir)
 
     @ui.page("/browse-packets", title=_page_title("/browse-packets"))
     def packet_browser_page() -> None:
