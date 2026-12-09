@@ -96,9 +96,7 @@ def parse_time(
     return candidate
 
 
-def epoch_ms(dt: datetime | None) -> int:
-    if dt is None:
-        return 0
+def epoch_ms(dt: datetime) -> int:
     return int(dt.timestamp() * 1000)
 
 
@@ -421,7 +419,7 @@ def _build_first_command(pass_start: datetime) -> str:
     """FIRST_TCMD with tssent = pass_start (no spreadsheet row uses it, since rows
     start at pass_start + 1 s), executing immediately.
     """
-    return format_command(FIRST_TCMD, pass_start, datetime(1970, 1, 1, tzinfo=UTC), "")
+    return format_command(FIRST_TCMD, pass_start, None, "")
 
 
 def build_agenda(

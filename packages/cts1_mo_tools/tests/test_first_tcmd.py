@@ -1,5 +1,4 @@
 import random
-from datetime import UTC, datetime
 from pathlib import Path
 
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import (
@@ -44,9 +43,8 @@ def _tssents(lines: list[str]) -> set[str]:
 def test_first_tcmd_is_at_top() -> None:
     pass_start, _ = load_sheet(SAMPLE_CSV)
 
-    expected = format_command(
-        FIRST_TCMD, pass_start, datetime(1970, 1, 1, tzinfo=UTC), ""
-    )
+    expected = format_command(FIRST_TCMD, pass_start, None, "")
+    assert "@tsexec=" not in expected
 
     for seed, lines in enumerate(_agendas(SAMPLE_CSV)):
         assert lines[0] == expected, f"seed {seed}"
