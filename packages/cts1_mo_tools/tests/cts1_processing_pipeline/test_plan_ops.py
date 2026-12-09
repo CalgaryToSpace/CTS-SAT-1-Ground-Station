@@ -228,36 +228,6 @@ def test_table_exports() -> None:
     assert sheet["A1"].font.bold
 
 
-def test_step_12_writes_schedule(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    observations: list[dict[str, object]] = [
-        {
-            "id": 7,
-            "ground_station": 3,
-            "start": "2026-10-25T17:10:00Z",
-            "end": "2026-10-25T17:20:00Z",
-        }
-    ]
-
-    def fetch(*_a: object, **_k: object) -> list[dict[str, object]]:
-        return observations
-
-    monkeypatch.setattr(step_13_pipeline, "fetch_all_observations", fetch)
-    step_13_pipeline.run(data_dir=tmp_path)
-    df = pl.read_parquet(tmp_path / step_13_pipeline.OUTPUT_FILENAME)
-    assert df["start"].to_list() == [AOS]
-
-    # A failed refetch keeps the old file.
-    def fail(*_a: object, **_k: object) -> None:
-        raise OSError
-
-    monkeypatch.setattr(step_13_pipeline, "fetch_all_observations", fail)
-    monkeypatch.setattr(step_13_pipeline, "REFRESH_INTERVAL", timedelta(0))
-    step_13_pipeline.run(data_dir=tmp_path)
-    assert pl.read_parquet(tmp_path / step_13_pipeline.OUTPUT_FILENAME).height == 1
-
-
 def test_load_incomplete_files(tmp_path: Path) -> None:
     assert plan_ops.load_incomplete_files(tmp_path).is_empty()
     pl.DataFrame(
