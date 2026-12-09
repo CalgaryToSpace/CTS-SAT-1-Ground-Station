@@ -49,7 +49,7 @@ from loguru import logger
 
 from cts1_mo_tools import satnogs_data
 
-from . import daemon_signals, resource_limits
+from . import daemon_signals
 from .common import parse_start_filter
 from .daemon_signals import DaemonState, StatusReporter
 from .idle_backfill import LAUNCH_MARGIN, IdleBackfill
@@ -239,7 +239,7 @@ def run(  # noqa: PLR0913
     start: str = "24 hours",
     interval: float = 15.0,
     limit: int | None = None,
-    workers: int = resource_limits.DEFAULT_DECODER_WORKERS,
+    workers: int = step_1_pipeline.DEFAULT_DECODER_WORKERS,
     temp_dir: Path | None = None,
     force_rerun: bool = False,
     tools: tuple[str, ...] | None = None,

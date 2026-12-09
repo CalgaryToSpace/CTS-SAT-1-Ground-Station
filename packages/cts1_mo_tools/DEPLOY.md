@@ -94,6 +94,3 @@ service in `docker-compose.yml` (or pass `--idle-backfill`). It then lists
 and decodes everything before `--start`, back to launch, one 12h window at
 a time between its scheduled runs -- slower than a one-off backfill, but
 with no downtime. Progress shows in the logs and the web UI's daemon status.
-
-A backfill is worth raising the daemon's resource caps for -- see
-[docs/resource-tuning.md](docs/resource-tuning.md#backfills).
