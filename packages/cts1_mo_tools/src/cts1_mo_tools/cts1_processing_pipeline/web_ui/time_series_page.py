@@ -5,7 +5,9 @@ fields, and every column of every pipeline table with a timestamp -- by
 source. Clicking one adds it to the selected chart; add as many charts as
 you like. A chart's numeric fields are overlaid on one plot (click a field's
 chip to move it to a right-hand y-axis); category fields (enums, strings,
-bools) each get their own strip under it.
+bools) each get their own strip under it. The Presets menu swaps in a
+themed set of charts (thermal, uplink, power...), and the Fields pane can
+show just the useful fields or all of them.
 
 Beacons are placed by their onboard clock (see `data.BEACON_TIME_COLUMN`),
 deduplicated the same way the Beacon Data page does; every other table by
@@ -21,11 +23,14 @@ __all__ = [
     "build_time_series_page",
     "field_options",
     "field_tree_nodes",
+    "is_useful",
     "load_fields",
     "load_series",
     "plottable_columns",
+    "resolve_preset",
 ]
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -74,6 +79,164 @@ WINDOW_PRESETS: dict[str, timedelta | None] = {
     "All": None,
 }
 CUSTOM = "Custom"
+
+# A chart in a preset: (fields, the subset of them on the right-hand axis).
+_PresetChart = tuple[list[str], list[str]]
+
+
+def _b(*columns: str) -> list[str]:
+    return [f"{BEACON}{_SEP}{c}" for c in columns]
+
+
+# Presets menu: name -> its charts, top to bottom. Fields missing from the
+# data are skipped (see `resolve_preset`).
+CHART_PRESETS: dict[str, list[_PresetChart]] = {
+    "Thermal": [
+        (
+            [
+                *_b(
+                    "obc_temperature_C",
+                    "eps_battery_temperature_0_C",
+                    "eps_battery_temperature_1_C",
+                    "mpi_last_temperature_C",
+                ),
+                "mpi_frames: board_temperature_c",
+            ],
+            [],
+        ),
+        # Sunlight context: solar input, and the ADCS's own sun/eclipse call.
+        (_b("eps_total_avg_pcu_power_input_W"), []),
+        (_b("adcs_sun_above_local_horizon"), []),
+    ],
+    "Telecommand Uplink": [
+        (
+            _b("pending_queued_tcmd_count", "total_tcmd_queued_count"),
+            _b("total_tcmd_queued_count"),
+        ),
+        (_b("distinct_tcmds_pending"), []),
+        (_b("duration_since_last_uplink_ms"), []),
+        (["reassembled_tcmd_responses: tcmd_response_code"], []),
+        (["reassembled_tcmd_responses: tcmd_duration_ms"], []),
+    ],
+    "Power": [
+        (_b("eps_battery_voltage_V", "eps_battery_percent"), _b("eps_battery_percent")),
+        (
+            _b(
+                "eps_total_avg_pcu_power_input_W",
+                "eps_total_avg_power_distributed_W",
+                "eps_total_avg_net_battery_power_W",
+            ),
+            [],
+        ),
+        (_b("adcs_total_power_consumed_W", "gnss_power_consumed_W"), []),
+        (_b("eps_mode"), []),
+    ],
+    "Attitude (ADCS)": [
+        (
+            _b(
+                "adcs_estimated_roll_angle_deg",
+                "adcs_estimated_pitch_angle_deg",
+                "adcs_estimated_yaw_angle_deg",
+            ),
+            [],
+        ),
+        (
+            _b(
+                "adcs_estimated_rate_x_deg_per_sec",
+                "adcs_estimated_rate_y_deg_per_sec",
+                "adcs_estimated_rate_z_deg_per_sec",
+            ),
+            [],
+        ),
+        (
+            _b(
+                "adcs_wheel_speed_x_rpm",
+                "adcs_wheel_speed_y_rpm",
+                "adcs_wheel_speed_z_rpm",
+            ),
+            [],
+        ),
+        (_b("adcs_pointing_error_deg"), []),
+        (_b("adcs_control_mode"), []),
+    ],
+    "Orbit": [
+        (["tle_history: altitude_km", "tle_history: bstar"], ["tle_history: bstar"]),
+        (
+            [
+                "everything_decoded: gnss_latitude_deg",
+                "everything_decoded: gnss_longitude_deg",
+            ],
+            [],
+        ),
+        (["everything_decoded: gnss_num_svs_tracked"], []),
+    ],
+    "Reboots & Health": [
+        (_b("uptime_sec", "eps_uptime_sec"), []),
+        (_b("reboot_reason"), []),
+        (_b("eps_reset_cause"), []),
+        (["satellite_events_from_beacons: event_type"], []),
+        (_b("eps_total_fault_count"), []),
+    ],
+}
+
+# Beacon columns hidden from the "Useful" field list: raw bytes, IDs and
+# lineage, not telemetry.
+_BEACON_NOISE = frozenset(
+    {
+        "bulk_downlink_file_path_sha256_prefix",
+        "csp_crc_source",
+        "csp_header_hex",
+        "data_hex",
+        "data_length_bytes",
+        "decoders",
+        "end_version_number",
+        "observation_ids",
+        "packet_count",
+        "packet_id",
+        "received_at_source",
+        "satellite_name",
+        "sources",
+        "unix_epoch_time_ms",
+    }
+)
+# Non-beacon fields shown under "Useful" (on top of every preset field).
+_USEFUL_EXTRAS = frozenset(
+    {
+        "everything_decoded: gnss_height_above_ellipsoid_km",
+        "mpi_frames: inner_dome_voltage_v",
+        "reassembled_tcmd_responses: is_complete",
+        "tle_history: eccentricity",
+        "tle_history: inclination",
+        "tle_history: mean_motion",
+        "tx_outages: gap_duration_ms",
+        "tx_outages: missed_observation_count",
+    }
+)
+_PRESET_FIELDS = frozenset(
+    f for charts in CHART_PRESETS.values() for fields, _ in charts for f in fields
+)
+FIELD_FILTERS = ("Useful", "All")
+
+
+def is_useful(field: str) -> bool:
+    """Whether `field` shows under the "Useful" field filter."""
+    source, column = field.split(_SEP, 1)
+    if source == BEACON:
+        return column not in _BEACON_NOISE
+    return field in _USEFUL_EXTRAS or field in _PRESET_FIELDS
+
+
+def resolve_preset(name: str, options: Sequence[str]) -> list[_PresetChart]:
+    """`CHART_PRESETS[name]`, keeping only fields in `options` (the data
+    present), and dropping charts left with none.
+    """
+    available = set(options)
+    charts = []
+    for fields, right in CHART_PRESETS[name]:
+        kept = [f for f in fields if f in available]
+        if kept:
+            charts.append((kept, [f for f in right if f in kept]))
+    return charts
 
 
 def _is_plottable(dtype: pl.DataType) -> bool:
@@ -228,6 +391,11 @@ class _Chart:
         else:
             self.card.classes(remove="ring-2 ring-primary")
 
+    async def set_fields(self, fields: list[str], right_axis: list[str]) -> None:
+        self.fields = list(fields)
+        self.right_axis = set(right_axis)
+        await self._reload(self)  # type: ignore[misc]
+
     async def add(self, field: str) -> None:
         if field not in self.fields:
             self.fields.append(field)
@@ -303,6 +471,7 @@ class _Chart:
 
 async def build_time_series_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
     charts: list[_Chart] = []
+    options: list[str] = []  # Every "source: column" field; filled once listed.
     active: list[_Chart] = []  # The chart field clicks go to; 0 or 1 items.
     window: dict[str, str | None] = {"preset": "7d", "start": None, "end": None}
 
@@ -367,6 +536,31 @@ async def build_time_series_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
             _add_chart()
         await active[0].add(field)
 
+    async def _apply_preset(name: str) -> None:
+        while charts:
+            _remove_chart(charts[0])
+        preset = resolve_preset(name, options)
+        if not preset:
+            ui.notify(f"No {name} fields in this data.", type="warning")
+            _add_chart()
+            return
+        new: list[_Chart] = []
+        for _ in preset:
+            _add_chart()
+            new.append(charts[-1])
+        _select(new[0])
+        await asyncio.gather(
+            *(
+                chart.set_fields(fields, right)
+                for chart, (fields, right) in zip(new, preset, strict=True)
+            )
+        )
+
+    def _show_fields(field_filter: str) -> None:
+        shown = [f for f in options if field_filter == "All" or is_useful(f)]
+        tree._props["nodes"] = field_tree_nodes(shown)  # noqa: SLF001
+        tree.update()
+
     async def _on_preset(e: events.ValueChangeEventArguments) -> None:
         window["preset"] = e.value
         custom_row.set_visibility(e.value == CUSTOM)
@@ -381,6 +575,15 @@ async def build_time_series_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
     with page_shell():
         with ui.row().classes("w-full items-center gap-4"):
             ui.label("Time Series").classes("text-2xl font-bold")
+            with (
+                ui.button("Presets", icon="dashboard").props(
+                    "outline no-caps icon-right=expand_more"
+                ) as presets_button,
+                ui.menu(),
+            ):
+                for name in CHART_PRESETS:
+                    ui.menu_item(name, on_click=lambda _, n=name: _apply_preset(n))
+            presets_button.disable()  # Until the field list has loaded.
             ui.space()
             ui.toggle(
                 [*WINDOW_PRESETS, CUSTOM], value=window["preset"], on_change=_on_preset
@@ -399,7 +602,13 @@ async def build_time_series_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
                 "w-80 max-md:w-full shrink-0 md:sticky md:top-20 "
                 "md:max-h-[calc(100vh-6rem)] overflow-y-auto"
             ):
-                ui.label("Fields").classes("text-lg font-bold")
+                with ui.row().classes("w-full items-center justify-between"):
+                    ui.label("Fields").classes("text-lg font-bold")
+                    field_filter = ui.toggle(
+                        list(FIELD_FILTERS),
+                        value=FIELD_FILTERS[0],
+                        on_change=lambda e: _show_fields(e.value),
+                    ).props("dense no-caps size=sm")
                 search = (
                     ui.input(placeholder="Search fields...")
                     .props("dense clearable")
@@ -415,11 +624,11 @@ async def build_time_series_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
                 ui.button("Add chart", icon="add", on_click=_add_chart).props("outline")
         _add_chart()
 
-        options = await run.io_bound(field_options, data_dir) or []
+        options[:] = await run.io_bound(field_options, data_dir) or []
         loading.delete()
         if not options:
             ui.label(f"No pipeline tables found in {data_dir}.").classes("text-warning")
-        tree._props["nodes"] = field_tree_nodes(options)  # noqa: SLF001
-        tree.update()
+        _show_fields(field_filter.value)
+        presets_button.enable()
         # Searching should look inside every source, so expand them as you type.
         search.on_value_change(lambda e: tree.expand() if e.value else None)

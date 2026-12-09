@@ -74,3 +74,29 @@ def test_field_tree_nodes() -> None:
     assert [n["label"] for n in nodes] == ["a (2)", "b (1)"]
     assert nodes[1]["children"] == [{"id": "b: z: w", "label": "z: w"}]
     assert not nodes[0]["selectable"]
+
+
+def test_presets_name_known_sources() -> None:
+    for charts in time_series_page.CHART_PRESETS.values():
+        for fields, right in charts:
+            assert set(right) <= set(fields)
+            for field in fields:
+                assert field.split(": ", 1)[0] in time_series_page.SOURCES
+
+
+def test_resolve_preset_drops_missing_fields() -> None:
+    preset = time_series_page.resolve_preset(
+        "Power",
+        ["beacon: eps_battery_percent", "beacon: eps_mode"],
+    )
+    assert preset == [
+        (["beacon: eps_battery_percent"], ["beacon: eps_battery_percent"]),
+        (["beacon: eps_mode"], []),
+    ]
+
+
+def test_is_useful() -> None:
+    assert time_series_page.is_useful("beacon: obc_temperature_C")
+    assert not time_series_page.is_useful("beacon: data_hex")
+    assert time_series_page.is_useful("tle_history: altitude_km")
+    assert not time_series_page.is_useful("raw_packets: audio_url")
