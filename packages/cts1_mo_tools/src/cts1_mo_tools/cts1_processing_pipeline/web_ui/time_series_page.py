@@ -33,7 +33,7 @@ __all__ = [
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 from nicegui import run, ui
@@ -384,7 +384,7 @@ def load_fields(
     return _drop_invalid(pl.concat(frames, how="diagonal").sort(_TIME))
 
 
-def field_tree_nodes(options: Sequence[str]) -> list[dict]:
+def field_tree_nodes(options: Sequence[str]) -> list[dict[str, Any]]:
     """`options` ("source: column" fields) as `ui.tree` nodes, one
     unselectable parent per source (clicking it just expands it).
     """

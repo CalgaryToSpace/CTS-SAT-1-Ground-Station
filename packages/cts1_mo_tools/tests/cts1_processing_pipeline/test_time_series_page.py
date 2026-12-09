@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import polars as pl
+import pytest
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import time_series_page
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.data import BEACON_TIME_COLUMN
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.export_tables import TableSpec
@@ -39,7 +40,9 @@ def test_plottable_columns(tmp_path: Path) -> None:
     assert time_series_page.plottable_columns(SPEC, tmp_path / "missing") == []
 
 
-def test_load_series_window_sort_and_thin(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+def test_load_series_window_sort_and_thin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _write(tmp_path, 10)
     df = time_series_page.load_series(
         SPEC,
@@ -57,7 +60,9 @@ def test_load_series_window_sort_and_thin(tmp_path: Path, monkeypatch) -> None: 
     assert df.height <= 3
 
 
-def test_load_fields_merges_sources(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+def test_load_fields_merges_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _write(tmp_path, 4)
     monkeypatch.setitem(time_series_page.SOURCES, "a", SPEC)
     monkeypatch.setitem(time_series_page.SOURCES, "b", SPEC)
@@ -102,7 +107,9 @@ def test_is_useful() -> None:
     assert not time_series_page.is_useful("raw_packets: audio_url")
 
 
-def test_load_fields_blanks_sentinel_temperatures(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+def test_load_fields_blanks_sentinel_temperatures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     pl.DataFrame(
         {
             "at": [datetime(2026, 1, 1, h, tzinfo=UTC) for h in range(3)],
