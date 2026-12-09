@@ -14,9 +14,9 @@ Magnetic latitude is quasi-dipole (QD) latitude at the satellite's altitude, and
 MLT follows apexpy's convention (see `magcoords.py`). Crossings are also filtered
 by lighting (umbra-only by default).
 
-Within each crossing, it schedules camera photos (`camera_setup`, then
-`camera_capture` a fixed lead time later), and fills the rest of the crossing with
-repeated MPI start/stop telecommands.
+Within each crossing, it schedules camera photos (`camera_setup`, then the
+`camera_capture_v2` blob a fixed lead time later), and fills the rest of the
+crossing with repeated MPI start/stop telecommands.
 
 Usage (uv):
     uv run cts1_plan_mpi_ops --duration-hours 24
@@ -49,9 +49,8 @@ propagation steps, and linearly interpolated in between."""
 TLE_MAX_AGE_DAYS = 7.0
 """Warn when any part of the window is further than this from the TLE epoch."""
 
-CAMERA_FILENAME_MAX_CHARS = 31
-"""`camera_capture` copies the filename into a 32-byte buffer (incl. the null)
-in the OBC firmware, and rejects anything longer."""
+CAMERA_CAPTURE_PREFIX = "CTS1+exec_blob_from_fs(blobs/camera_capture_v2.blob,0,"
+"""Start of the camera capture telecommand; the blob's args are `<filename>;<mode>`."""
 
 FS_MKDIR_LEAD = timedelta(seconds=10)
 """How long before the first planned command to create the output directories."""
@@ -151,8 +150,8 @@ class Args:
     """camera_capture lighting mode: d (daylight), m (medium), n (night), or s
     (solar sail). "auto" picks n in umbra, m in penumbra, and d when sunlit."""
 
-    camera_filename_format: str = "camera/%Y-%m-%d_%H%M%SZ.img"
-    """strftime format of the image filename passed to camera_capture."""
+    camera_filename_format: str = "camera/%Y-%m/%Y-%m-%d_%H%M%SZ.jpg"
+    """strftime format of the image filename passed to camera_capture_v2."""
 
     # ---- Output ----
 
@@ -432,7 +431,7 @@ def plan_camera_events(  # noqa: PLR0913
             events.append(
                 Event(
                     capture,
-                    f"CTS1+camera_capture({filename},{mode})",
+                    f"{CAMERA_CAPTURE_PREFIX}{filename};{mode})",
                     crossing.label,
                 )
             )
@@ -489,9 +488,9 @@ def plan_mpi_events(  # noqa: PLR0913
 
 def _filename_args(events: Sequence[Event]) -> list[str]:
     """Filenames passed to the file-creating telecommands in `events`."""
-    prefixes = ("CTS1+mpi_enable_active_mode(", "CTS1+camera_capture(")
+    prefixes = ("CTS1+mpi_enable_active_mode(", CAMERA_CAPTURE_PREFIX)
     return [
-        e.command.removeprefix(prefix).rstrip(")").split(",")[0]
+        e.command.removeprefix(prefix).rstrip(")").split(",")[0].split(";")[0]
         for e in events
         for prefix in prefixes
         if e.command.startswith(prefix)
@@ -723,18 +722,6 @@ def run(args: Args) -> pl.DataFrame:
         logger.warning("Satellite never crosses any selected region in the window.")
         return pl.DataFrame(schema=OUTPUT_SCHEMA)
 
-    too_long = [
-        n for n in _filename_args(camera.events) if len(n) > CAMERA_FILENAME_MAX_CHARS
-    ]
-    if too_long:
-        logger.warning(
-            f"{len(too_long)} camera filenames (like {too_long[0]!r}, "
-            f"{len(too_long[0])} chars) are longer than the "
-            f"{CAMERA_FILENAME_MAX_CHARS} chars that the OBC firmware's camera_capture "
-            "accepts (32-byte buffer). Those commands will fail unless the firmware "
-            "buffer is enlarged, or a shorter --camera-filename-format is used."
-        )
-
     if args.make_directories:
         events = plan_make_directory_events(events) + events
 
@@ -776,7 +763,7 @@ def main() -> None:
 
     cmd = pl.col("command")
     n_mpi = df.filter(cmd.str.starts_with("CTS1+mpi_enable_active_mode(")).height
-    n_cam = df.filter(cmd.str.starts_with("CTS1+camera_capture(")).height
+    n_cam = df.filter(cmd.str.starts_with(CAMERA_CAPTURE_PREFIX)).height
     logger.info(
         f"Planned {n_mpi} MPI recordings and {n_cam} camera photos "
         f"({df.height} telecommands)."

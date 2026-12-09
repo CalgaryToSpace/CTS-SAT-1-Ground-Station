@@ -56,7 +56,7 @@ def _plan_camera(crossings: list[p.Crossing], n: int = 1) -> p.CameraPlan:
         setup_lead=timedelta(seconds=30),
         capture_duration=timedelta(seconds=25),
         lighting_mode_at=lambda _t: "n",
-        filename_format="camera/%Y-%m-%d_%H%M%SZ.img",
+        filename_format="camera/%Y-%m/%Y-%m-%d_%H%M%SZ.jpg",
     )
 
 
@@ -64,7 +64,7 @@ def test_camera_setup_then_capture_mid_crossing() -> None:
     plan = _plan_camera([p.Crossing("aurora-N", _t(100), _t(200))])
     assert [(_sec(e.timestamp), e.command) for e in plan.events] == [
         (120, "CTS1+camera_setup()"),
-        (150, "CTS1+camera_capture(camera/2026-11-02_050230Z.img,n)"),
+        (150, f"{p.CAMERA_CAPTURE_PREFIX}camera/2026-11/2026-11-02_050230Z.jpg;n)"),
     ]
     assert [(_sec(a), _sec(b)) for a, b in plan.blackouts] == [(120, 175)]
 
@@ -101,7 +101,7 @@ def test_mpi_avoids_camera_and_overlaps() -> None:
 def test_make_directory_events() -> None:
     events = [
         p.Event(_t(100), "CTS1+mpi_enable_active_mode(mpi_data/2026-11/x.mpi)", "a"),
-        p.Event(_t(200), "CTS1+camera_capture(camera/2026-12/y.img,n)", "a"),
+        p.Event(_t(200), f"{p.CAMERA_CAPTURE_PREFIX}camera/2026-12/y.jpg;n)", "a"),
     ]
     mkdirs = p.plan_make_directory_events(events)
     assert [(_sec(e.timestamp), e.command) for e in mkdirs] == [
