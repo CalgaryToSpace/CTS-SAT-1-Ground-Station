@@ -308,7 +308,7 @@ def send_file_to_tcmd_file(  # noqa: C901, PLR0912, PLR0913, PLR0915
 
     lines.insert(
         0,
-        f'# Uplink "{satellite_file}" ({total_size:,} bytes) - SHA256 {hash_on_disk}',
+        f'# Uplink "{satellite_file}" ({total_size:,} bytes) - SHA256: {hash_on_disk}',
     )
     lines.extend(footer_comments)
     telecommand_output_file.write_text("\n".join(lines) + "\n")
