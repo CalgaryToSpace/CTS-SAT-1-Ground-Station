@@ -3,8 +3,8 @@
 A NiceGUI dashboard over `everything_decoded.parquet` (step 3's output):
 recent beacon(s) at a glance, plus line/scatter charts for every field in
 the basic and extended beacon packets, grouped by subsystem -- see
-`beacon_stats_page`, `packet_browser_page`, `satellite_events_page`,
-`mpi_data_page`, `mpi_strip_view`, `downlinked_files_page`,
+`beacon_stats_page`, `time_series_page`, `packet_browser_page`,
+`satellite_events_page`, `mpi_data_page`, `mpi_strip_view`, `downlinked_files_page`,
 `file_reassembler_page`, `overpasses_page`,
 `pipeline_status_page`, and `export_page` for the individual pages, and
 `nav_pipeline_indicator` for the navbar's live pipeline progress.
@@ -52,6 +52,7 @@ from .packet_browser_page import build_packet_browser_page
 from .pipeline_status_page import build_pipeline_status_page
 from .preview_image_route import register_preview_image_route
 from .satellite_events_page import build_satellite_events_page
+from .time_series_page import build_time_series_page
 
 # Signs the cookie `app.storage.user` uses to remember each browser's dark
 # mode preference across visits -- not protecting anything sensitive (this
@@ -65,6 +66,7 @@ APP_TITLE = "FrontierSat Dashboard 🐮"
 
 NAV_LINKS = (
     ("Beacon Data", "/"),
+    ("Time Series", "/time-series"),
     ("Browse Packets", "/browse-packets"),
     ("Satellite Events", "/satellite-events"),
     ("MPI Data", "/mpi-data"),
@@ -163,6 +165,11 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
     def beacon_stats_page() -> None:
         _nav()
         build_beacon_stats_page(args.data_dir, args.hours)
+
+    @ui.page("/time-series", title=_page_title("/time-series"))
+    async def time_series_page() -> None:
+        _nav()
+        await build_time_series_page(args.data_dir)
 
     @ui.page("/browse-packets", title=_page_title("/browse-packets"))
     def packet_browser_page() -> None:
