@@ -123,7 +123,7 @@ class Args:
 def _nav_item(label: str, path: str, *, indent: bool = False) -> None:
     """A menu entry that's a real link (`href`), so middle-click and
     "open in new tab" still work."""
-    item = ui.menu_item(label).props(f'href="{path}" dense')
+    item = ui.menu_item(label).props(f'href="{path}"').classes("text-base")
     if indent:
         item.classes("pl-8")
 
@@ -169,9 +169,9 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
             with ui.row().classes("max-xl:hidden items-center gap-1 ml-2 2xl:ml-4"):
                 for group, links in NAV_GROUPS:
                     with (
-                        ui.button(group).props(
-                            "flat no-caps color=white icon-right=expand_more"
-                        ),
+                        ui.button(group)
+                        .props("flat no-caps color=white icon-right=expand_more")
+                        .classes("text-sm px-2 2xl:text-base 2xl:px-3"),
                         ui.menu(),
                     ):
                         for label, path in links:
