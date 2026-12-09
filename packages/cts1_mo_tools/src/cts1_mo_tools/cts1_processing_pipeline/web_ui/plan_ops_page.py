@@ -22,6 +22,7 @@ from cts1_mo_tools.cts1_spreadsheet_to_agenda import default_agenda_filename
 
 from . import overpasses, plan_ops
 from .layout import page_shell
+from .overpasses_page import DEFAULT_MIN_ELEVATION_DEG
 from .plan_sheet import PlanSheet
 
 if TYPE_CHECKING:
@@ -95,9 +96,14 @@ _SHEET_COLUMNS: list[dict[str, Any]] = [
         "source": ["Single", "Interval"],
     },
     {"name": "tsexec_start", "title": "tsexec Start (UTC)", "width": 180},
-    {"name": "tsexec_end", "title": "tsexec End (UTC)", "width": 180},
+    {
+        "name": "tsexec_end",
+        "title": "tsexec End (UTC)",
+        "width": 180,
+        "modes": ["Interval"],
+    },
     {"name": "interval", "title": "Interval", "width": 100},
-    {"name": "telecommand", "title": "Telecommand", "width": 520},
+    {"name": "telecommand", "title": "Telecommand", "width": 900, "minWidth": 520},
     {"name": "resp_fname", "title": "resp_fname", "width": 200},
     {"name": "repeat", "title": "Repeat", "width": 80},
     {"name": "random", "title": "Random", "width": 80},
@@ -105,7 +111,9 @@ _SHEET_COLUMNS: list[dict[str, Any]] = [
     {"name": "updated", "title": "Last edit", "width": 260, "readOnly": True},
 ]
 """The sheet's columns (Jspreadsheet column options), by command field. Each
-`width` is the most the sheet sizes it to fit its contents (see `plan_sheet.js`)."""
+`width` is the most the sheet sizes it to fit its contents, `minWidth` (default
+50) the least; `modes` makes a column read-only on rows of any other Mode (see
+`plan_sheet.js`)."""
 
 
 def _pass_label(p: overpasses.Overpass) -> str:
@@ -150,6 +158,10 @@ def _build_planner(  # noqa: C901, PLR0915
         view = ui.select({_ALL: "All commands"}, label="Show", value=_ALL).classes(
             "w-96"
         )
+        show_low = ui.checkbox(
+            f"Passes below {DEFAULT_MIN_ELEVATION_DEG:.0f}°",
+            on_change=lambda: _reload(force=True),
+        )
         download = ui.button("Download agenda", icon="download")
         copy = ui.button("Copy table", icon="content_copy").props("outline")
         excel = ui.button("Download Excel", icon="grid_on").props("outline")
@@ -168,10 +180,19 @@ def _build_planner(  # noqa: C901, PLR0915
         delete = ui.button("Delete", icon="delete", color="negative")
 
     def _options() -> dict[str, str]:
-        options = {key: _pass_label(p) for key, p in passes.items()}
-        for c in store.list_commands():  # Passes too old (or re-predicted).
-            if c["uplink_aos"] and c["uplink_aos"] not in options:
-                options[c["uplink_aos"]] = f"{c['uplink_aos']}Z"
+        # Low passes are hidden unless asked for, or in use (by a command, or
+        # selected), so no command loses its pass.
+        keep = {c["uplink_aos"] for c in store.list_commands() if c["uplink_aos"]}
+        keep |= {view.value, move_to.value}
+        options = {
+            key: _pass_label(p)
+            for key, p in passes.items()
+            if show_low.value
+            or p.max_elevation_deg >= DEFAULT_MIN_ELEVATION_DEG
+            or key in keep
+        }
+        for aos in keep - options.keys() - {_ALL, _LATER, None}:
+            options[aos] = f"{aos}Z"  # Passes too old (or re-predicted).
         return dict(sorted(options.items()))
 
     def _uplink_los(aos: str | None) -> datetime | None:
@@ -320,7 +341,11 @@ def _build_planner(  # noqa: C901, PLR0915
         passes.update({_pass_key(p): p for p in found or []})
         _reload(force=True)
         # Default to planning the next pass (setting it reloads the sheet).
-        upcoming = [key for key, p in sorted(passes.items()) if p.aos > now]
+        upcoming = [
+            key
+            for key, p in sorted(passes.items())
+            if p.aos > now and p.max_elevation_deg >= DEFAULT_MIN_ELEVATION_DEG
+        ]
         if upcoming and view.value == _ALL:
             view.value = upcoming[0]
 
@@ -387,7 +412,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             range_to = ui.input("To (UTC)", value=f"{end:%Y-%m-%d %H:%M}").classes(
                 "flex-1"
             )
-        with ui.tabs() as tabs:
+        with ui.tabs().props("no-caps") as tabs:
             windows_tab = ui.tab("SatNOGS windows")
             downlink_tab = ui.tab("Downlink a missing chunk")
             photo_tab = ui.tab("Photos over dark region")
@@ -410,7 +435,10 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     step=1000,
                     precision=0,
                 )
-                chunk = ui.select({}, label="Missing chunk").classes("w-full")
+                # Type part of a path to filter the list.
+                chunk = ui.select({}, label="Missing chunk", with_input=True).classes(
+                    "w-full"
+                )
             with ui.tab_panel(photo_tab):
                 ui.label("Each capture in the time range with its own setup.").classes(
                     "text-sm"

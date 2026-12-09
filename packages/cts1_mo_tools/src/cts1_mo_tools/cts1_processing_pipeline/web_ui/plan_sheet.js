@@ -55,6 +55,11 @@ export default {
       oneditionend: () => setTimeout(() => this.applyPending()),
       // Its default menu inserts/deletes rows behind the server's back.
       contextMenu: () => false,
+      // Per cell, mid-paste/fill too: a row pasted in as Interval gets its
+      // tsexec End, since Mode is to its left.
+      onchange: (ws, td, x, y) => {
+        if (this.columns[Number(x)].name === "mode") this.lockRow(Number(y));
+      },
       onafterchanges: (ws, changes) => {
         const data = ws.options.data;
         const out = changes
@@ -69,6 +74,7 @@ export default {
       },
     })[0];
     this.widths = [];
+    this.lockRows();
     this.autosize();
   },
 
@@ -96,9 +102,24 @@ export default {
         if (col.type === "hidden") return;
         const widest = Math.max(textWidth(col.title), ...data.map((r) => textWidth(r[x])));
         const padding = col.type === "dropdown" ? 40 : 16; // Room for its arrow.
-        const fit = Math.round(Math.min(Math.max(widest + padding, 50), col.width));
+        const fit = Math.round(Math.min(Math.max(widest + padding, col.minWidth ?? 50), col.width));
         if (fit > (this.widths[x] ?? 0)) this.ws.setWidth(x, (this.widths[x] = fit));
       });
+    },
+
+    // Make a column with `modes` read-only (greyed) on rows of any other
+    // Mode. A blank Mode (the spare row) stays editable, so a paste lands whole.
+    lockRow(y) {
+      const modeX = this.columns.findIndex((c) => c.name === "mode");
+      const mode = String(this.ws.options.data[y]?.[modeX] ?? "").trim().toLowerCase();
+      this.columns.forEach((col, x) => {
+        const td = col.modes && this.ws.records[y]?.[x]?.element;
+        if (td) this.ws.setReadOnly(td, !!mode && !col.modes.some((m) => m.toLowerCase() === mode));
+      });
+    },
+
+    lockRows() {
+      this.ws.options.data.forEach((_, y) => this.lockRow(y));
     },
 
     applyPending() {
@@ -127,6 +148,7 @@ export default {
         );
       } finally {
         ws.parent.ignoreEvents = false;
+        this.lockRows();
         this.autosize();
       }
     },
