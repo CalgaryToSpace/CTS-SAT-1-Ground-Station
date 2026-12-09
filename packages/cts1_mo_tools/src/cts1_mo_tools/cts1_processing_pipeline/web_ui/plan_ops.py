@@ -45,7 +45,7 @@ import math
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 import numpy as np
 import openpyxl
@@ -54,6 +54,7 @@ from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
 from cts1_mo_tools import cts1_plan_mpi_ops as mpi_ops
+from cts1_mo_tools import magcoords as mc
 from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import ByteStatus
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
@@ -369,10 +370,9 @@ DOWNLINK_BYTES_PER_SEC: Final = 750
 """Bulk downlink rate: a downlink's repeat interval is its length over this."""
 
 CAMERA_SETUP_COMMAND: Final = "CTS1+camera_setup()"
-CAMERA_CAPTURE_COMMAND: Final = (
-    "CTS1+exec_blob_from_fs(blobs/camera_capture_v2.blob,0,{location};d)"
+CAMERA_FILENAME_FORMAT: Final = (
+    "camera/%Y-%m/%Y-%m-%d_%H%M%SZ.jpg"  # As cts1_plan_mpi_ops.
 )
-CAMERA_FILENAME_FORMAT: Final = "camera/%Y-%m/%Y-%m-%d_%H%M%SZ.img"
 
 
 def load_incomplete_files(data_dir: Path) -> pl.DataFrame:
@@ -724,6 +724,13 @@ def downlink_all_rows(  # noqa: PLR0913
     return rows
 
 
+def _parse_range(text: str | None) -> tuple[float, float] | None:
+    """`"<a> to <b>"`, ascending; None for a blank one (anywhere)."""
+    if not text or not text.strip():
+        return None
+    return tuple(sorted(mpi_ops._split_range(text)))  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportReturnType]
+
+
 def dark_region_photo_rows(  # noqa: PLR0913
     tle: sk.TLE,
     start: datetime,
@@ -732,30 +739,39 @@ def dark_region_photo_rows(  # noqa: PLR0913
     latitude_range: str | None,
     longitude_range: str | None,
     every_sec: float,
-    eclipse_start: mpi_ops.EclipseStart = "penumbra",
+    eclipse_start: Literal["penumbra", "umbra"] = "penumbra",
     setup_lead_sec: float = 30,
 ) -> list[dict[str, Any]]:
-    """A capture every `every_sec` while the satellite's over the region in
-    Earth's shadow (as `cts1_plan_mpi_ops` finds it), between `start` and
-    `end` -- each with its own `camera_setup`, `setup_lead_sec` before it.
+    """A capture every `every_sec` while the satellite's over the region (by
+    geographic latitude/longitude) in Earth's shadow -- from `eclipse_start`
+    -- between `start` and `end`, each with its own `camera_setup`,
+    `setup_lead_sec` before it, and the camera mode for its lighting.
     """
-    region = mpi_ops.Region(
-        "photo",
-        mpi_ops._parse_range(latitude_range),  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
-        mpi_ops._parse_range(longitude_range),  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
-    )
     step = timedelta(seconds=mpi_ops.TIME_STEP_SEC)
     times = [start + i * step for i in range(int((end - start) / step) + 1)]
-    eph = mpi_ops.propagate(tle, times)
-    mask = np.asarray(
-        mpi_ops._in_region_mask(region, eph)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
-        & mpi_ops._in_shadow_mask(eclipse_start, eph)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    eph = mpi_ops.propagate(
+        tle,
+        times,
+        mc.IgrfModel.at_year(start.year),
+        mag_step_samples=mpi_ops.MAG_STEP_SAMPLES,
     )
+    dark: list[mpi_ops.Lighting] = (
+        ["umbra"] if eclipse_start == "umbra" else ["umbra", "penumbra"]
+    )
+    lighting = mpi_ops.classify_lighting(eph.sun_fraction)
+    mask = np.isin(lighting, dark)
+    for values, bounds in (
+        (eph.latitude_deg, _parse_range(latitude_range)),
+        (eph.longitude_deg, _parse_range(longitude_range)),
+    ):
+        if bounds is not None:
+            mask &= (values >= bounds[0]) & (values <= bounds[1])
     rows: list[dict[str, Any]] = []
     for enter, exit_ in mpi_ops._mask_to_intervals(mask, times):  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
         t = enter
         while t <= exit_:
             location = t.strftime(CAMERA_FILENAME_FORMAT)
+            mode = mpi_ops.CAMERA_AUTO_MODE[lighting[times.index(t)]]
             rows.extend(
                 (
                     {
@@ -769,7 +785,8 @@ def dark_region_photo_rows(  # noqa: PLR0913
                     {
                         "mode": "Single",
                         "tsexec_start": format_time(t),
-                        "telecommand": CAMERA_CAPTURE_COMMAND.format(location=location),
+                        "telecommand": f"{mpi_ops.CAMERA_CAPTURE_PREFIX}"
+                        f"{location};{mode})",
                         "notes": "Picture over dark region",
                     },
                 )

@@ -332,7 +332,7 @@ def test_dark_region_photo_rows() -> None:
         assert setup["telecommand"] == "CTS1+camera_setup()"
         assert re.fullmatch(
             r"CTS1\+exec_blob_from_fs\(blobs/camera_capture_v2\.blob,0,"
-            r"camera/\d{4}-\d{2}/\d{4}-\d{2}-\d{2}_\d{6}Z\.img;d\)",
+            r"camera/\d{4}-\d{2}/\d{4}-\d{2}-\d{2}_\d{6}Z\.jpg;[nm]\)",
             capture["telecommand"],
         )
         assert parse_stored_time(capture["tsexec_start"]) - parse_stored_time(
