@@ -114,10 +114,16 @@ web UI as two containers sharing that directory.
 * Logic: a station is "reliable" if at least 60% of its 50+ decoded observations got a good packet (`rs_correctable` and `csp_crc_valid`; Laplace-smoothed). An observation only counts as decoded if an audio decoder ran on it without an error -- not `satnogs_client_live_data` alone, which succeeds even when the audio couldn't be downloaded. A gap of 3h+ between consecutive good packets (from any station), or since the latest one (up to the end of the latest decoded observation), is a TX outage if reliable stations' observations wholly inside it all missed, from at least 2 different stations. Hit rates are then re-estimated without the outages' observations, and the outages found again. `probability_by_chance` is the product of the missed observations' station miss rates (assumes independent misses, so it's a rough guide). See `step_12_detect_tx_outages/pipeline.py`.
 * Output: `tx_outages.parquet` -- one row per outage, newest first: `last_good_packet_at`, `last_uncorrectable_packet_at` (latest packet failing Reed-Solomon after the last good one and before the first missed pass; null if none), `first_good_packet_after_at` (null while `is_ongoing`), `gap_duration_ms`, `missed_observation_count`/`missed_station_count`/`missed_stations` (`name (#station id)`)/`missed_observation_ids`, `probability_by_chance`, and the first beacon within 1h of recovery (`recovery_beacon_at`, `recovery_obc_uptime_sec`, `recovery_eps_uptime_sec`, `recovery_obc_reboot_reason`, `recovery_eps_reboot_reason`; null while ongoing). The web UI's Satellite Events page shows it.
 
+### Step 13: Fetch SatNOGS schedule
+
+* Fetch every SatNOGS observation of the satellite scheduled over the next 3 days (status `future`). Doesn't depend on any other step.
+* Refetched at most every 30 minutes. A failed fetch keeps the previous file and only logs a warning.
+* Output: `satnogs_schedule.parquet` -- one row per scheduled observation: `observation_id`, `ground_station_id`, `start`, `end` (UTC), and `fetched_at`. For planning downlinks for when stations are listening.
+
 ### Parquet steps
 
 * `cts1_processing_pipeline parquet_steps` runs every parquet-in-parquet-out step (2-6 and 8-12) once, in order -- e.g. to regenerate their outputs after changing one of them.
-* Unlike the daemon, it doesn't list, download or fetch anything (steps 0, 1 and 7), and runs once rather than continuously. Step 8 uses whatever `tle_history.parquet` is already in `--data-dir`.
+* Unlike the daemon, it doesn't list, download or fetch anything (steps 0, 1, 7 and 13), and runs once rather than continuously. Step 8 uses whatever `tle_history.parquet` is already in `--data-dir`.
 
 ### Partitioned outputs and incremental runs
 
@@ -128,7 +134,7 @@ web UI as two containers sharing that directory.
 
 ### Daemon
 
-* Runs steps 0-12 continuously instead of one-off: an initial backfill of `--start` (default: 24h), then a rerun of steps 0 through 12 every `--interval` minutes (default: 15).
+* Runs steps 0-13 continuously instead of one-off: an initial backfill of `--start` (default: 24h), then a rerun of steps 0 through 13 every `--interval` minutes (default: 15).
 * `--start` is resolved to an absolute time once, at startup, and every run covers the same span: step 0 only re-lists the tail of the listing windows that haven't settled yet (about the last hour of observations), and step 1 only decodes observations not already recorded in `decoder_runs`. So a SatNOGS observation that was still uploading during one run is picked up by the next.
 * With `--idle-backfill` (or `CTS1_IDLE_BACKFILL=1`), the time between runs is spent backfilling steps 0 and 1 for the history before `--start`, back to the satellite's first observations: one 12h listing window at a time, newest first, picking only windows step 0 hasn't listed or with observations step 1 hasn't decoded. A trigger request or the next scheduled run is honoured between windows. Steps 2-6 pick up the backfilled packets on the next run.
 * Runs until interrupted (Ctrl+C).

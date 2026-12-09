@@ -76,6 +76,9 @@ from cts1_mo_tools.cts1_processing_pipeline.step_11_reassemble_downlinked_files 
 from cts1_mo_tools.cts1_processing_pipeline.step_12_detect_tx_outages import (
     pipeline as step_12_pipeline,
 )
+from cts1_mo_tools.cts1_processing_pipeline.step_13_fetch_satnogs_schedule import (
+    pipeline as step_13_pipeline,
+)
 
 from . import pipeline_status
 
@@ -365,6 +368,18 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
         ),
         filename=step_12_pipeline.OUTPUT_FILENAME,
         time_column="last_good_packet_at",
+        has_packet_type=False,
+    ),
+    TableSpec(
+        key="satnogs_schedule",
+        step="Step 13 -- Fetch SatNOGS Schedule",
+        description=(
+            "Every SatNOGS observation of the satellite scheduled over the "
+            "next 3 days, one row per observation: its ground station and "
+            "start/end."
+        ),
+        filename=step_13_pipeline.OUTPUT_FILENAME,
+        time_column="start",
         has_packet_type=False,
     ),
 )
