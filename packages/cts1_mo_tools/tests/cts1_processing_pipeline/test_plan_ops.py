@@ -170,6 +170,9 @@ def test_downlink_targets() -> None:
         ("big.mpi;70000;30000", 30_000),
         ("unsized.img;0;0", 500),
     ]
+    # Small images can be skipped; small other files can't.
+    tiny = files.with_columns(pl.lit(700).alias("file_size"))
+    assert [t for t, _ in downlink_targets(tiny, 30_000, 800)] == ["big.mpi;0;0"]
 
 
 def test_repeats_needed() -> None:

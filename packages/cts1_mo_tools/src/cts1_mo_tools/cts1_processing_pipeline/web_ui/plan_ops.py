@@ -476,14 +476,23 @@ def missing_chunk_targets(files: pl.DataFrame, chunk_bytes: int) -> list[str]:
     return targets
 
 
-def downlink_targets(files: pl.DataFrame, chunk_bytes: int) -> list[tuple[str, int]]:
+DEFAULT_MIN_IMAGE_BYTES: Final = 800
+"""Smaller .img/.jpg files are failed captures, not worth downlinking."""
+
+
+def downlink_targets(
+    files: pl.DataFrame, chunk_bytes: int, min_image_bytes: int = 0
+) -> list[tuple[str, int]]:
     """`(target, bytes it sends)` downlinking each of `files` (as
     `load_incomplete_files` gives them): the whole file ("<path>;0;0") if it's
-    at most `chunk_bytes`, else `missing_chunk_targets`' chunks of it.
+    at most `chunk_bytes`, else `missing_chunk_targets`' chunks of it --
+    leaving out .img/.jpg files under `min_image_bytes`.
     """
     targets: list[tuple[str, int]] = []
     for row in files.iter_rows(named=True):
         size = row["file_size"] or row["byte_length"]  # The satellite's, if told.
+        if size < min_image_bytes and row["file_path"].endswith((".img", ".jpg")):
+            continue
         if size <= chunk_bytes:
             targets.append((f"{row['file_path']};0;0", size))
         else:

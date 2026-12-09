@@ -474,6 +474,12 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     max_repeats = ui.number(
                         "Max repeats", value=10, min=1, precision=0
                     ).classes("flex-1")
+                    min_image_bytes = ui.number(
+                        "Skip .img/.jpg under (B)",
+                        value=plan_ops.DEFAULT_MIN_IMAGE_BYTES,
+                        min=0,
+                        precision=0,
+                    ).classes("flex-1")
                 with ui.expansion("Station scores").classes("w-full"):
                     ui.label(
                         "Of the packets other stations heard during a "
@@ -557,7 +563,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     [
                         (target, length)
                         for target, length in plan_ops.downlink_targets(
-                            files, int(all_chunk_bytes.value or 0)
+                            files,
+                            int(all_chunk_bytes.value or 0),
+                            int(min_image_bytes.value or 0),
                         )
                         if (all_paths.value or "") in target.split(";", 1)[0]
                     ],
@@ -631,6 +639,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             chunk,
             all_paths,
             all_chunk_bytes,
+            min_image_bytes,
             min_stations,
             gap_sec,
             min_repeats,
