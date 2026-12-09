@@ -100,3 +100,26 @@ def test_is_useful() -> None:
     assert not time_series_page.is_useful("beacon: data_hex")
     assert time_series_page.is_useful("tle_history: altitude_km")
     assert not time_series_page.is_useful("raw_packets: audio_url")
+
+
+def test_load_fields_blanks_sentinel_temperatures(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    pl.DataFrame(
+        {
+            "at": [datetime(2026, 1, 1, h, tzinfo=UTC) for h in range(3)],
+            "board_temperature_c": [12.5, -99.0, 20.0],
+        }
+    ).write_parquet(tmp_path / "t.parquet")
+    monkeypatch.setitem(time_series_page.SOURCES, "mpi_frames", SPEC)
+    df = time_series_page.load_fields(
+        ["mpi_frames: board_temperature_c"], tmp_path, start=None, end=None
+    )
+    assert df["mpi_frames: board_temperature_c"].to_list() == [12.5, None, 20.0]
+    # Beacon limits mirror the Beacon Data page's chart specs.
+    assert time_series_page.VALID_RANGES["beacon: eps_battery_temperature_0_C"] == (
+        None,
+        300.0,
+    )
+    assert time_series_page.VALID_RANGES["beacon: mpi_last_temperature_C"] == (
+        -90.0,
+        100.0,
+    )

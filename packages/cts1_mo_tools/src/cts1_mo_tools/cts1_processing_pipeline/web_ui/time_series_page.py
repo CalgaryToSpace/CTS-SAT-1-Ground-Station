@@ -20,6 +20,7 @@ its `TableSpec.time_column`.
 from __future__ import annotations
 
 __all__ = [
+    "VALID_RANGES",
     "build_time_series_page",
     "field_options",
     "field_tree_nodes",
@@ -39,7 +40,7 @@ from nicegui import run, ui
 
 from . import data as beacon_data
 from .beacon_stats_page import _chart_with_fullscreen_button
-from .charts import ChartSpec, chart_option
+from .charts import BEACON_CHART_GROUPS, ChartSpec, chart_option
 from .export_page import RANGE_INPUT_MASK, RANGE_INPUT_PLACEHOLDER, _parse_range_input
 from .export_tables import TABLE_SPECS, TableSpec, non_null_columns
 from .layout import page_shell
@@ -217,6 +218,44 @@ _PRESET_FIELDS = frozenset(
 )
 FIELD_FILTERS = ("Useful", "All")
 
+# Field -> (valid_min, valid_max): values outside are sentinel reports, not
+# readings (e.g. 327.67 °C from basic beacons' battery sensor 0), so they're
+# blanked before plotting. Beacon limits come from the Beacon Data page's
+# chart specs, so both pages agree.
+_MPI_MIN_TEMPERATURE_C = -90.0
+VALID_RANGES: dict[str, tuple[float | None, float | None]] = {
+    **{
+        f"{BEACON}{_SEP}{column}": (spec.valid_min, spec.valid_max)
+        for _, specs in BEACON_CHART_GROUPS
+        for spec in specs
+        if spec.valid_min is not None or spec.valid_max is not None
+        for column in spec.columns
+    },
+    **dict.fromkeys(
+        (
+            "mpi_frames: board_temperature_c",
+            "mpi_frames_cleaned: board_temperature_c",
+            "mpi_collections: board_temperature_min_c",
+            "mpi_collections: board_temperature_max_c",
+        ),
+        (_MPI_MIN_TEMPERATURE_C, None),
+    ),
+}
+
+
+def _drop_invalid(df: pl.DataFrame) -> pl.DataFrame:
+    """Null out `VALID_RANGES` violations in `df`'s field columns."""
+    return df.with_columns(
+        pl.when(
+            pl.lit(value=True) if low is None else pl.col(field) >= low,
+            pl.lit(value=True) if high is None else pl.col(field) <= high,
+        )
+        .then(pl.col(field))
+        .alias(field)
+        for field, (low, high) in VALID_RANGES.items()
+        if field in df.columns
+    )
+
 
 def is_useful(field: str) -> bool:
     """Whether `field` shows under the "Useful" field filter."""
@@ -324,8 +363,9 @@ def load_fields(
     end: datetime | None,
 ) -> pl.DataFrame:
     """`BEACON_TIME_COLUMN` + one column per "source: column" field (named
-    by the field), oldest first. Fields from different sources land on
-    different rows, null elsewhere -- `chart_option` skips nulls per series.
+    by the field), oldest first, with sentinel values blanked (see
+    `VALID_RANGES`). Fields from different sources land on different rows,
+    null elsewhere -- `chart_option` skips nulls per series.
     Blocking -- run it via `run.io_bound`.
     """
     by_source: dict[str, list[str]] = {}
@@ -341,7 +381,7 @@ def load_fields(
     ]
     if not frames:
         return pl.DataFrame()
-    return pl.concat(frames, how="diagonal").sort(_TIME)
+    return _drop_invalid(pl.concat(frames, how="diagonal").sort(_TIME))
 
 
 def field_tree_nodes(options: Sequence[str]) -> list[dict]:
