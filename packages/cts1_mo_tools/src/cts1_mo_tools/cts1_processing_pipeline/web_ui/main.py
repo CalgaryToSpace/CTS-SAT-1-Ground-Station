@@ -144,7 +144,9 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
         # screen): collapse it into a menu button, slim the header down, and
         # let it slide away while scrolling down (Quasar's `reveal`), coming
         # back on scroll up. `:reveal` is evaluated in the browser on render.
-        header = ui.header().classes("items-center gap-2 px-2 py-1 xl:gap-4 xl:p-4")
+        header = ui.header().classes(
+            "items-center gap-2 px-2 py-1 xl:gap-4 xl:px-4 xl:py-2"
+        )
         header.props[":reveal"] = f"window.innerWidth < {NAV_COLLAPSE_BELOW_PX}"
         with header:
             with (
@@ -166,13 +168,20 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
                 "min-w-0 truncate text-base font-bold 2xl:text-lg"
             )
             # One dropdown per group, so the row stays short as pages are added.
-            with ui.row().classes("max-xl:hidden items-center gap-1 ml-2 2xl:ml-4"):
+            with ui.row().classes(
+                "max-xl:hidden items-center gap-0 ml-2 2xl:ml-4 "
+                "divide-x divide-white/25"
+            ):
                 for group, links in NAV_GROUPS:
                     with (
-                        ui.button(group)
-                        .props("flat no-caps color=white icon-right=expand_more")
-                        .classes("text-sm px-2 2xl:text-base 2xl:px-3"),
-                        ui.menu(),
+                        ui.dropdown_button(group, auto_close=True)
+                        .props(
+                            "flat no-caps color=white "
+                            # Menu hangs from the button's left edge, square top.
+                            'menu-anchor="bottom left" menu-self="top left" '
+                            'content-class="rounded-none rounded-b-sm"'
+                        )
+                        .classes("font-normal text-sm px-3 2xl:text-base 2xl:px-4")
                     ):
                         for label, path in links:
                             _nav_item(label, path)
