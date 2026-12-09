@@ -286,7 +286,7 @@ def build_pass_agenda(commands: list[dict[str, Any]], pass_aos: datetime) -> str
     ]
     if not rows:
         return ""
-    agenda = build_agenda(pass_aos.strftime("%Y-%m-%d"), pass_aos, rows)
+    agenda = build_agenda(pass_aos, rows)
     return build_summary_comment(rows) + "\n\n" + "\n".join(agenda) + "\n"
 
 

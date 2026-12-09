@@ -28,6 +28,7 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import (
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops_page import (
     _time_range,  # pyright: ignore[reportPrivateUsage]
 )
+from cts1_mo_tools.cts1_spreadsheet_to_agenda import FIRST_TCMD
 
 from .test_overpasses import TLE, TLE_EPOCH
 
@@ -82,7 +83,8 @@ def test_build_pass_agenda() -> None:
     lines = [
         line
         for line in build_pass_agenda(commands, AOS).splitlines()
-        if line.startswith("CTS1+")
+        # Leave out the require-unique-tssent copies every agenda gets.
+        if line.startswith("CTS1+") and not line.startswith(FIRST_TCMD.rstrip("!"))
     ]
     exec_ms = int(datetime(2026, 10, 26, 0, 50, tzinfo=UTC).timestamp() * 1000)
     assert lines[0].startswith("CTS1+a()@tssent=")
