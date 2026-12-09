@@ -13,8 +13,6 @@ import polars as pl
 import tyro
 from loguru import logger
 
-DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
-
 # Added automatically to every agenda: one copy first, the rest scattered randomly so
 # a few seconds of lost link at the start don't drop every copy. Once it runs, the
 # satellite rejects any command whose tssent it has already seen, so the repeated
@@ -23,6 +21,10 @@ FIRST_TCMD = "CTS1+config_set_int_var(TCMD_require_unique_tssent,1)!"
 FIRST_TCMD_COPIES = 5
 
 _TIME_FORMATS = ("%H:%M:%S", "%H:%M")
+
+# tsexec cell keyword (case-insensitive) meaning "execute on receipt": the @tsexec
+# tag is omitted from the command.
+TSEXEC_IMMEDIATE_KEYWORD = "immediate"
 
 
 # ---------------------------------------------------------------------
@@ -39,25 +41,49 @@ def _parse_time_of_day(value: str) -> time:
     raise ValueError(msg)
 
 
+def is_immediate(value: str | None) -> bool:
+    return value is not None and value.strip().lower() in (
+        "0",
+        TSEXEC_IMMEDIATE_KEYWORD,
+    )
+
+
 def parse_time(
-    pass_date: str,
     pass_start: datetime,
     value: str | None,
 ) -> datetime | None:
+    """Parse a tsexec cell into a UTC datetime.
+
+    Accepts either a full datetime ("YYYY-MM-DD HH:MM[:SS]" or
+    "YYYY-MM-DDTHH:MM[:SS]"), used as-is, or a bare time of day, which is placed
+    on pass_start's date and rolled over to the next day if it's before pass_start.
+    """
     if value is None:
         return None
 
-    value = str(value).strip()
+    value = value.strip()
 
-    if not value or value.lower() == "nan":
+    if value.lower() in ("", "nan"):
         return None
 
+    date_and_time = re.split(r"[ T]", value, maxsplit=1)
+    if len(date_and_time) == 2:  # noqa: PLR2004
+        date_part, time_part = date_and_time
+        try:
+            parsed_date = date.fromisoformat(date_part)
+        except ValueError as exc:
+            msg = f"Invalid date in datetime: {value}"
+            raise ValueError(msg) from exc
+
+        return datetime.combine(
+            parsed_date, _parse_time_of_day(time_part.strip()), tzinfo=UTC
+        )
+
     parsed_time = _parse_time_of_day(value)
-    year, month, day = map(int, pass_date.split("-"))
     candidate = datetime(
-        year,
-        month,
-        day,
+        pass_start.year,
+        pass_start.month,
+        pass_start.day,
         parsed_time.hour,
         parsed_time.minute,
         parsed_time.second,
@@ -70,9 +96,7 @@ def parse_time(
     return candidate
 
 
-def epoch_ms(dt: datetime | None) -> int:
-    if dt is None:
-        return 0
+def epoch_ms(dt: datetime) -> int:
     return int(dt.timestamp() * 1000)
 
 
@@ -122,8 +146,12 @@ def to_int(value: str | None, default: int = 0) -> int:
     return int(float(text))
 
 
-def substitute(text: str | None, pass_date: str) -> str:
-    return "" if text is None else str(text).replace("{DATE}", pass_date)
+def substitute(text: str | None, pass_start: datetime) -> str:
+    if text is None:
+        return ""
+
+    # Replace DATE placeholder.
+    return text.replace("{DATE}", pass_start.date().isoformat())
 
 
 TSSENT_RE = re.compile(r"@tssent=(\d+)")
@@ -157,12 +185,16 @@ def annotate_readable(line: str) -> str:
 def format_command(
     command: str,
     tssent: datetime,
-    tsexec: datetime,
+    tsexec: datetime | None,
     resp_fname: str,
 ) -> str:
+    """Format a command line. A tsexec of None omits the @tsexec tag."""
     command = command.strip().rstrip("!").strip()
 
-    line = f"{command}@tssent={epoch_ms(tssent)}@tsexec={epoch_ms(tsexec)}"
+    line = f"{command}@tssent={epoch_ms(tssent)}"
+
+    if tsexec is not None:
+        line += f"@tsexec={epoch_ms(tsexec)}"
 
     if resp_fname:
         line += f"@resp_fname={resp_fname}"
@@ -175,38 +207,27 @@ def format_command(
 # ---------------------------------------------------------------------
 
 
-def extract_date(value: str | None) -> str | None:
-    """Pull a YYYY-MM-DD date out of a cell that may hold extra text
-    (e.g. "2026-07-05T07:03:00" or "2026-07-05 00:00:00").
-    """
-    if not value:
-        return None
-
-    match = DATE_RE.search(str(value))
-    return match.group(1) if match else None
-
-
-def _parse_pass_start(pass_date: str, start_utc_value: str | None) -> datetime:
+def _parse_pass_start(start_utc_value: str | None) -> datetime:
     """Resolve the pass's exact start datetime, used as the anchor for
     the midnight-rollover logic in parse_time.
     """
-    if start_utc_value:
-        try:
-            parsed = datetime.fromisoformat(start_utc_value.strip())
-        except ValueError as exc:
-            msg = f"Could not parse Start UTC value: {start_utc_value!r}"
-            raise ValueError(msg) from exc
+    if not start_utc_value or not start_utc_value.strip():
+        msg = "Start UTC value not found."
+        raise ValueError(msg)
 
-        if not parsed.tzinfo:
-            parsed = parsed.replace(tzinfo=UTC)
+    try:
+        parsed = datetime.fromisoformat(start_utc_value.strip())
+    except ValueError as exc:
+        msg = f"Could not parse Start UTC value: {start_utc_value!r}"
+        raise ValueError(msg) from exc
 
-        if parsed <= datetime.now(UTC):
-            logger.warning(f"Start UTC value is in the past: {parsed.isoformat()}")
+    if not parsed.tzinfo:
+        parsed = parsed.replace(tzinfo=UTC)
 
-        return parsed
+    if parsed <= datetime.now(UTC):
+        logger.warning(f"Start UTC value is in the past: {parsed.isoformat()}")
 
-    year, month, day = map(int, pass_date.split("-"))
-    return datetime(year, month, day, tzinfo=UTC)
+    return parsed
 
 
 def _normalize_header(text: str) -> str:
@@ -249,13 +270,11 @@ def _read_raw_rows(path: Path) -> list[list[str]]:
 class _HeaderInfo:
     row: int
     col: int
-    date_value: str | None
     start_utc_value: str | None
 
 
 def _find_header(rows: list[list[str]]) -> _HeaderInfo:
-    """Scan rows for the "Date"/"Start UTC" labels and the "Mode" header"""
-    date_value: str | None = None
+    """Scan rows for the "Start UTC" label and the "Mode" header"""
     start_utc_value: str | None = None
 
     for i, row in enumerate(rows):
@@ -265,16 +284,14 @@ def _find_header(rows: list[list[str]]) -> _HeaderInfo:
         for j, cell in enumerate(row):
             label = _normalize_header(str(cell).strip())
 
-            if label.lower() == "date" and date_value is None and j + 1 < len(row):
-                date_value = row[j + 1]
-            elif (
+            if (
                 label.lower() == "start utc"
                 and start_utc_value is None
                 and j + 1 < len(row)
             ):
                 start_utc_value = row[j + 1]
             elif label == "Mode":
-                return _HeaderInfo(i, j, date_value, start_utc_value)
+                return _HeaderInfo(i, j, start_utc_value)
 
     msg = "Could not locate command table."
     raise ValueError(msg)
@@ -299,21 +316,13 @@ def _extract_commands(
     return commands
 
 
-def load_sheet(path: Path) -> tuple[str, datetime, list[dict[str, str]]]:
+def load_sheet(path: Path) -> tuple[datetime, list[dict[str, str]]]:
     rows = _read_raw_rows(path)
     header = _find_header(rows)
 
-    pass_date = (
-        extract_date(header.date_value) or extract_date(header.start_utc_value) or ""
-    )
+    pass_start = _parse_pass_start(header.start_utc_value)
 
-    if not pass_date:
-        msg = "pass date not found."
-        raise ValueError(msg)
-
-    pass_start = _parse_pass_start(pass_date, header.start_utc_value)
-
-    return pass_date, pass_start, _extract_commands(rows, header)
+    return pass_start, _extract_commands(rows, header)
 
 
 # ---------------------------------------------------------------------
@@ -324,7 +333,6 @@ def load_sheet(path: Path) -> tuple[str, datetime, list[dict[str, str]]]:
 @dataclass
 class _RowContext:
     row: dict[str, str]
-    pass_date: str
     pass_start: datetime
     cmd: str
     resp: str
@@ -344,12 +352,15 @@ def _build_single_entries(
     state.tssent += timedelta(seconds=1)
 
     """Schedule custom tsexec values"""
-    tsexec = parse_time(ctx.pass_date, ctx.pass_start, ctx.row["tsexec Start (UTC)"])
-    if tsexec is None:
-        msg = f"Missing tsexec for {ctx.cmd}"
-        raise ValueError(msg)
-    if tsexec <= datetime.now(UTC):
-        logger.warning(f"tsexec for {ctx.cmd} is in the past: {tsexec.isoformat()}")
+    tsexec_value = ctx.row["tsexec Start (UTC)"]
+    tsexec: datetime | None = None
+    if not is_immediate(tsexec_value):
+        tsexec = parse_time(ctx.pass_start, tsexec_value)
+        if tsexec is None:
+            msg = f"Missing tsexec for {ctx.cmd}"
+            raise ValueError(msg)
+        if tsexec <= datetime.now(UTC):
+            logger.warning(f"tsexec for {ctx.cmd} is in the past: {tsexec.isoformat()}")
 
     command = format_command(ctx.cmd, state.tssent, tsexec, ctx.resp)
 
@@ -365,10 +376,17 @@ def _build_interval_entries(
 ) -> list[tuple[int, str]]:
     state.tssent += timedelta(seconds=1)
 
-    tsexec_start = parse_time(
-        ctx.pass_date, ctx.pass_start, ctx.row["tsexec Start (UTC)"]
-    )
-    tsexec_end = parse_time(ctx.pass_date, ctx.pass_start, ctx.row["tsexec End (UTC)"])
+    if is_immediate(ctx.row["tsexec Start (UTC)"]) or is_immediate(
+        ctx.row["tsexec End (UTC)"]
+    ):
+        msg = (
+            f'"{TSEXEC_IMMEDIATE_KEYWORD}" is only allowed for single-mode commands, '
+            f"not interval mode: {ctx.cmd}"
+        )
+        raise ValueError(msg)
+
+    tsexec_start = parse_time(ctx.pass_start, ctx.row["tsexec Start (UTC)"])
+    tsexec_end = parse_time(ctx.pass_start, ctx.row["tsexec End (UTC)"])
     interval = parse_interval(ctx.row["Interval"])
 
     if tsexec_start is None or tsexec_end is None or interval is None:
@@ -401,11 +419,10 @@ def _build_first_command(pass_start: datetime) -> str:
     """FIRST_TCMD with tssent = pass_start (no spreadsheet row uses it, since rows
     start at pass_start + 1 s), executing immediately.
     """
-    return format_command(FIRST_TCMD, pass_start, datetime(1970, 1, 1, tzinfo=UTC), "")
+    return format_command(FIRST_TCMD, pass_start, None, "")
 
 
 def build_agenda(
-    pass_date: str,
     pass_start: datetime,
     rows: list[dict[str, str]],
 ) -> list[str]:
@@ -419,12 +436,11 @@ def build_agenda(
 
     for row in rows:
         mode = row["Mode"].strip().lower()
-        cmd = substitute(row["Telecommand"], pass_date)
-        resp = substitute(row["resp_fname"], pass_date)
+        cmd = substitute(row["Telecommand"], pass_start)
+        resp = substitute(row["resp_fname"], pass_start)
 
         ctx = _RowContext(
             row=row,
-            pass_date=pass_date,
             pass_start=pass_start,
             cmd=cmd,
             resp=resp,
@@ -535,7 +551,7 @@ def spreadsheet_file_to_agenda_file(
     if seed is not None:
         random.seed(seed)
 
-    pass_date, pass_start, rows = load_sheet(input_file)
+    pass_start, rows = load_sheet(input_file)
 
     # Default output file path if not provided, using Start UTC time.
     if output_file is None:
@@ -546,7 +562,7 @@ def spreadsheet_file_to_agenda_file(
         # If the output file is a directory, use the default filename.
         output_file = Path(output_file) / default_agenda_filename(pass_start)
 
-    agenda = build_agenda(pass_date, pass_start, rows)
+    agenda = build_agenda(pass_start, rows)
 
     summary_comment = build_summary_comment(rows) + "\n\n" if summary_table else ""
 

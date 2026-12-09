@@ -2,14 +2,15 @@
 End UTC,2026-10-25 17:22,,,,,,,
 Notes,Example Operator - downlink MPI data and take pictures,,,,,,,
 Mode,tsexec Start (UTC),tsexec End (UTC),Interval,Telecommand,resp_fname,Repeat,Random,TCMD Notes
+Single,immediate,,,CTS1+hello_world()!,,1,5,"Runs on receipt (""immediate"" omits @tsexec)"
 Single,17:23:00,,,"CTS1+exec_blob_from_fs(blobs/extended_beacon_v4.blob,0,9000)!",,1,5,Re-enable extended beacon
 Single,17:23:10,,,"CTS1+exec_blob_from_fs(blobs/gnss_bestxyzb_ring_v2.blob,0,9000;5)",,1,5,Enable GNSS ring blob
 Single,17:23:20,,,"CTS1+config_set_int_var(STM32_system_reset_interval_sec,2592000);",,1,5,Set to 30 days max uptime
 Single,17:23:30,,,CTS1+camera_setup()!,,1,5,Set up camera over South America
-Single,17:23:40,,,"CTS1+camera_capture(camera/2026-10-25173606z.img,d)!",,1,5,Take picture
-Interval,18:41:00,19:00:00,2 min,"CTS1+exec_blob_from_fs(blobs/bulk_downlink_start_v2.blob,0,camera/2026-10-25173606z.img;0;0)!",,,,Downlink photo
-Interval,19:01:00,0:50:00,6 min,"CTS1+exec_blob_from_fs(blobs/bulk_downlink_start_v2.blob,0,mpi_data/2026-10-22_165500Z.mpi;0;280800)",,,,Downlink MPI data
-Single,0:54:03,,,CTS1+camera_setup()!,,1,5,Set up camera
-Single,0:54:33,,,"CTS1+camera_capture(camera/2026-10-25005433z.img,d)!",,1,5,Take picture over Northern China
-Interval,0:59:00,1:10:00,2 min,"CTS1+exec_blob_from_fs(blobs/bulk_downlink_start_v2.blob,0,camera/2026-10-25005433z.img;0;0)!",,,,Downlink photo
-Interval,1:15:00,4:00:00,6 min,"CTS1+exec_blob_from_fs(blobs/bulk_downlink_start_v2.blob,0,mpi_data/2026-10-22_165500Z.mpi;0;280800)",,,,Downlink MPI data
+Single,17:23:40,,,"CTS1+exec_blob_from_fs(blobs/camera_capture_v2.blob,0,camera/2026-10/2026-10-25_173606Z.jpg;d)!",,1,5,Take picture
+Interval,18:41:00,19:00:00,2 min,"CTS1+exec_blob_from_fs(blobs/bulk_downlink_start_v2.blob,0,camera/2026-10/2026-10-25_173606Z.jpg;0;0)!",,,,Downlink photo
+Interval,19:01:00,0:50:00,6 min,"CTS1+exec_blob_from_fs(blobs/bulk_downlink_start_v2.blob,0,mpi_data/2026-10/2026-10-22_165500Z.mpi;0;280800)",,,,Downlink MPI data
+Single,2026-10-26 00:54:03,,,CTS1+camera_setup()!,,1,5,Set up camera
+Single,2026-10-26 00:54:33,,,"CTS1+exec_blob_from_fs(blobs/camera_capture_v2.blob,0,camera/2026-10/2026-10-26_005433Z.jpg;d)!",,1,5,Take picture over Northern China
+Interval,0:59:00,1:10:00,2 min,"CTS1+exec_blob_from_fs(blobs/bulk_downlink_start_v2.blob,0,camera/2026-10/2026-10-26_005433Z.jpg;0;0)!",,,,Downlink photo
+Interval,1:15:00,4:00:00,6 min,"CTS1+exec_blob_from_fs(blobs/bulk_downlink_start_v2.blob,0,mpi_data/2026-10/2026-10-22_165500Z.mpi;0;280800)",,,,Downlink MPI data
