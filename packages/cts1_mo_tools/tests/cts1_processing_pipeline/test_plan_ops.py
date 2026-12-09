@@ -16,9 +16,12 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import (
     build_pass_agenda,
     check_login,
     dark_region_photo_rows,
+    downlink_all_rows,
     downlink_ranges,
+    downlink_targets,
     missing_chunk_targets,
     parse_stored_time,
+    repeats_needed,
     satnogs_downlink_rows,
     satnogs_window_rows,
     table_rows,
@@ -135,6 +138,128 @@ def test_missing_chunk_targets() -> None:
     )
     assert missing_chunk_targets(files, 30_000) == ["a.img;0;30000"]
     assert missing_chunk_targets(files, 20) == ["a.img;0;20", "a.img;20;20"]
+    never = pl.DataFrame(
+        {
+            "file_path": ["c"],
+            "byte_length": [50],
+            "missing_bytes": [50],
+            "segments": [None],
+        },
+        schema_overrides={"segments": pl.String},
+    )
+    assert missing_chunk_targets(never, 20) == ["c;0;20", "c;20;20", "c;30;20"]
+
+
+def test_downlink_targets() -> None:
+    files = pl.DataFrame(
+        {
+            "file_path": ["small.jpg", "big.mpi", "unsized.img"],
+            "file_size": [9000, 100_000, None],
+            "byte_length": [9000, 100_000, 500],
+            "missing_bytes": [10, 30, 500],
+            "segments": [
+                '[[0,10,"M",0,0],[10,9000,"G",1,1]]',
+                '[[0,99970,"G",1,1],[99970,100000,"M",0,0]]',
+                None,
+            ],
+        }
+    )
+    # Small files go down whole; a big one, just its missing chunks.
+    assert downlink_targets(files, 30_000) == [
+        ("small.jpg;0;0", 9000),
+        ("big.mpi;70000;30000", 30_000),
+        ("unsized.img;0;0", 500),
+    ]
+
+
+def test_repeats_needed() -> None:
+    # Many good stations: the minimum. Few or poor ones: more, up to the max.
+    assert repeats_needed([0.5] * 20, 150, 3, 10) == 3
+    assert repeats_needed([0.5] * 3, 150, 3, 10) == 4
+    assert repeats_needed([0.1], 150, 3, 10) == 10
+    assert repeats_needed([], 150, 3, 10) == 10  # Nobody listening.
+    assert repeats_needed([1.0], 150, 3, 10) == 3
+
+
+def test_downlink_all_rows() -> None:
+    def at(minutes: float) -> datetime:
+        return AOS + timedelta(minutes=minutes)
+
+    # Two stations listen 0-10 min, a third joins 2-10 min.
+    schedule = [(1, at(0), at(10)), (2, at(0), at(10)), (3, at(2), at(10))]
+    scores = {1: 0.9, 2: 0.9, 3: 0.9}
+    targets = [("a;0;0", 7500), ("big;0;30000", 30_000), ("b;0;0", 750)]
+    rows = downlink_all_rows(
+        schedule,
+        scores,
+        targets,
+        at(-5),
+        at(9),
+        min_stations=3,
+        gap_sec=20,
+    )
+    assert [
+        (
+            r["tsexec_start"],
+            r["tsexec_end"],
+            r["interval"],
+            r["telecommand"].rsplit(",", 1)[1],
+        )
+        for r in rows
+    ] == [
+        # Waits for the 3rd station; 3 repeats of 10 s, then a 20 s gap.
+        ("2026-10-25 17:12:00", "2026-10-25 17:12:20", "10 sec", "a;0;0)"),
+        ("2026-10-25 17:12:50", "2026-10-25 17:14:10", "40 sec", "big;0;30000)"),
+        ("2026-10-25 17:15:10", "2026-10-25 17:15:12", "1 sec", "b;0;0)"),
+    ]
+    # "big" (3 x 40 s) no longer fits before 9 min, so "b" goes first.
+    late = downlink_all_rows(
+        schedule, scores, targets, at(7), at(9), min_stations=3, gap_sec=20
+    )
+    assert [r["telecommand"].rsplit(",", 1)[1] for r in late] == [
+        "a;0;0)",
+        "b;0;0)",
+    ]
+    # Poor stations get more repeats; too few stations, no rows.
+    (poor, *_) = downlink_all_rows(
+        schedule, {}, targets, at(0), at(10), min_stations=2, gap_sec=20
+    )
+    assert (poor["tsexec_start"], poor["tsexec_end"]) == (  # 10 x 10 s
+        "2026-10-25 17:10:00",
+        "2026-10-25 17:11:30",
+    )
+    assert "notes" not in poor
+    assert not downlink_all_rows(
+        schedule, scores, targets, at(0), at(10), min_stations=4, gap_sec=20
+    )
+
+
+def test_station_scores(tmp_path: Path) -> None:
+    pl.DataFrame(
+        {
+            "id": [1, 2, 3],
+            "ground_station": [10, 20, 30],
+            "station_name": ["a", "b", "c"],
+            "start": [AOS, AOS, AOS + timedelta(hours=1)],
+            "end": [AOS + timedelta(minutes=10)] * 2 + [AOS + timedelta(hours=2)],
+        }
+    ).write_parquet(tmp_path / "raw_observations.parquet")
+    # 200 packets heard by both 1 and 2, 200 more by 1 alone; 3 is alone.
+    ids = ["[1,2]"] * 200 + ["[1]"] * 200 + ["[3]"] * 500
+    pl.DataFrame(
+        {
+            "received_at": [AOS + timedelta(seconds=1)] * 400
+            + [AOS + timedelta(hours=1, seconds=1)] * 500,
+            "observation_ids": ids,
+            "csp_crc_valid": [True] * 900,
+        }
+    ).write_parquet(tmp_path / "everything_decoded.parquet")
+    scores = plan_ops.station_scores(tmp_path, since=AOS - timedelta(days=1))
+    assert scores.select("ground_station", "score").rows() == [
+        (10, 1.0),  # Heard all 200 that 2 did; its solo ones don't count.
+        (20, 0.5),  # Heard 200 of the 400 that 1 did.
+        (30, None),  # Alone: no way to tell.
+    ]
 
 
 def test_satnogs_rows() -> None:
@@ -232,15 +357,18 @@ def test_load_incomplete_files(tmp_path: Path) -> None:
     assert plan_ops.load_incomplete_files(tmp_path).is_empty()
     pl.DataFrame(
         {
-            "file_path": ["a", "b"],
-            "byte_length": [1, 1],
-            "missing_bytes": [1, 0],
-            "segments": ['[[0,1,"M",0,0]]', "[]"],
-            "last_downlinked_at": [AOS, AOS],
-            "data": [b"", b""],
+            "file_path": ["a", "b", "never", "empty", "deleted"],
+            "file_size": [1, 1, 9, 0, 9],
+            "byte_length": [1, 1, None, None, None],
+            "missing_bytes": [1, 0, None, None, None],
+            "segments": ['[[0,1,"M",0,0]]', "[]", None, None, None],
+            "listing_status": [None, None, "listed", "listed", "not_in_latest_listing"],
+            "last_downlinked_at": [AOS, AOS, None, None, None],
+            "data": [b"", b"", None, None, None],
         }
     ).write_parquet(tmp_path / "downlinked_files.parquet")
-    assert plan_ops.load_incomplete_files(tmp_path)["file_path"].to_list() == ["a"]
+    files = plan_ops.load_incomplete_files(tmp_path)
+    assert files.select("file_path", "byte_length").rows() == [("a", 1), ("never", 9)]
 
 
 def test_autopopulate_time_range() -> None:

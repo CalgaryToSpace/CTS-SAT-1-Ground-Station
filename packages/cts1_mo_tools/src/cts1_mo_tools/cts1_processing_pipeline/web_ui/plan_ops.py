@@ -21,12 +21,17 @@ __all__ = [
     "check_command",
     "check_login",
     "dark_region_photo_rows",
+    "downlink_all_rows",
+    "downlink_targets",
     "load_incomplete_files",
+    "load_satnogs_schedule",
     "load_satnogs_windows",
     "load_users",
     "missing_chunk_targets",
+    "repeats_needed",
     "satnogs_downlink_rows",
     "satnogs_window_rows",
+    "station_scores",
     "table_rows",
     "to_tsv",
     "to_xlsx",
@@ -50,6 +55,12 @@ from openpyxl.utils import get_column_letter
 
 from cts1_mo_tools import cts1_plan_mpi_ops as mpi_ops
 from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import ByteStatus
+from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
+    pipeline as step_3_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files import (
+    pipeline as step_10_pipeline,
+)
 from cts1_mo_tools.cts1_processing_pipeline.step_11_reassemble_downlinked_files import (
     pipeline as step_11_pipeline,
 )
@@ -365,13 +376,18 @@ CAMERA_FILENAME_FORMAT: Final = "camera/%Y-%m/%Y-%m-%d_%H%M%SZ.img"
 
 
 def load_incomplete_files(data_dir: Path) -> pl.DataFrame:
-    """Step 11's partly downlinked files, most recently downlinked first."""
+    """Step 11's files not yet fully downlinked -- partly, or (if the
+    satellite has told their size) not at all -- leaving out ones most
+    likely deleted since; most recently downlinked first.
+    """
     path = data_dir / step_11_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
     schema = {
         "file_path": pl.String,
+        "file_size": pl.Int64,
         "byte_length": pl.Int64,
         "missing_bytes": pl.Int64,
-        "segments": pl.String,
+        "segments": pl.String,  # null if never downlinked
+        "listing_status": pl.String,
         "last_downlinked_at": pl.Datetime("us", "UTC"),
     }
     if not path.exists():
@@ -379,8 +395,18 @@ def load_incomplete_files(data_dir: Path) -> pl.DataFrame:
     return (
         pl.scan_parquet(path)
         .select(list(schema))
-        .filter(pl.col("missing_bytes") > 0)
-        .sort("last_downlinked_at", descending=True)
+        # Never downlinked: all of it is missing.
+        .with_columns(
+            byte_length=pl.coalesce("byte_length", "file_size"),
+            missing_bytes=pl.coalesce("missing_bytes", "file_size"),
+        )
+        .filter(
+            pl.col("missing_bytes") > 0,
+            pl.col("listing_status").ne_missing(
+                step_10_pipeline.ListingStatus.NOT_IN_LATEST_LISTING
+            ),
+        )
+        .sort("last_downlinked_at", descending=True, nulls_last=True)
         .collect()
     )
 
@@ -414,11 +440,15 @@ def missing_chunk_targets(files: pl.DataFrame, chunk_bytes: int) -> list[str]:
     """
     targets: list[str] = []
     for row in files.filter(pl.col("missing_bytes") > 0).iter_rows(named=True):
-        missing = [
-            (s.start, s.end)
-            for s in step_11_pipeline.decode_segments(row["segments"])
-            if s.status is ByteStatus.MISSING
-        ]
+        missing = (
+            [(0, row["byte_length"])]  # Never downlinked.
+            if row["segments"] is None
+            else [
+                (s.start, s.end)
+                for s in step_11_pipeline.decode_segments(row["segments"])
+                if s.status is ByteStatus.MISSING
+            ]
+        )
         targets.extend(
             f"{row['file_path']};{start};{length}"
             for start, length in downlink_ranges(
@@ -426,6 +456,50 @@ def missing_chunk_targets(files: pl.DataFrame, chunk_bytes: int) -> list[str]:
             )
         )
     return targets
+
+
+def downlink_targets(files: pl.DataFrame, chunk_bytes: int) -> list[tuple[str, int]]:
+    """`(target, bytes it sends)` downlinking each of `files` (as
+    `load_incomplete_files` gives them): the whole file ("<path>;0;0") if it's
+    at most `chunk_bytes`, else `missing_chunk_targets`' chunks of it.
+    """
+    targets: list[tuple[str, int]] = []
+    for row in files.iter_rows(named=True):
+        size = row["file_size"] or row["byte_length"]  # The satellite's, if told.
+        if size <= chunk_bytes:
+            targets.append((f"{row['file_path']};0;0", size))
+        else:
+            targets.extend(
+                (target, int(target.rsplit(";", 1)[1]))
+                for target in missing_chunk_targets(pl.DataFrame([row]), chunk_bytes)
+            )
+    return targets
+
+
+def _read_satnogs_schedule(data_dir: Path) -> pl.DataFrame:
+    """Step 13's schedule.
+
+    Raises:
+        LookupError: If step 13 hasn't fetched it yet.
+    """
+    path = data_dir / step_13_pipeline.OUTPUT_FILENAME
+    if not path.exists():
+        msg = f"No SatNOGS schedule yet -- run step 13 (it writes {path.name})."
+        raise LookupError(msg)
+    return pl.read_parquet(path)
+
+
+def load_satnogs_schedule(data_dir: Path) -> list[tuple[int, datetime, datetime]]:
+    """`(station_id, start, end)` of each scheduled SatNOGS observation.
+
+    Raises:
+        LookupError: If step 13 hasn't fetched the schedule yet.
+    """
+    return list(
+        _read_satnogs_schedule(data_dir)
+        .select("ground_station_id", "start", "end")
+        .iter_rows()
+    )
 
 
 def load_satnogs_windows(
@@ -438,10 +512,6 @@ def load_satnogs_windows(
     Raises:
         LookupError: If step 13 hasn't fetched the schedule yet.
     """
-    path = data_dir / step_13_pipeline.OUTPUT_FILENAME
-    if not path.exists():
-        msg = f"No SatNOGS schedule yet -- run step 13 (it writes {path.name})."
-        raise LookupError(msg)
     observations = [
         {
             "start": r["start"].isoformat(),
@@ -449,7 +519,7 @@ def load_satnogs_windows(
             "ground_station": r["ground_station_id"],
             "id": r["observation_id"],
         }
-        for r in pl.read_parquet(path).iter_rows(named=True)
+        for r in _read_satnogs_schedule(data_dir).iter_rows(named=True)
     ]
     return [
         (max(w.start, start), min(w.end, end), f"{w.station_count} station(s)")
@@ -495,6 +565,163 @@ def satnogs_downlink_rows(
         }
         for row in satnogs_window_rows(windows)
     ]
+
+
+STATION_SCORE_HISTORY: Final = timedelta(days=30)
+"""How far back `station_scores` looks: stations change."""
+
+MIN_SCORED_PACKETS: Final = 100
+"""A station whose observations the network heard fewer packets in has no
+score yet -- it's planned as `UNSCORED_STATION_SCORE`."""
+
+UNSCORED_STATION_SCORE: Final = 0.05
+
+BULK_PACKET_BYTES: Final = 195
+"""Bulk-downlink data per packet."""
+
+MISSED_PACKETS_TARGET: Final = 0.05
+"""`repeats_needed` aims for fewer expected packets of a downlink missed by
+every station on every repeat."""
+
+
+def station_scores(data_dir: Path, since: datetime | None = None) -> pl.DataFrame:
+    """Each SatNOGS station's score: of the distinct packets other stations
+    heard during its observations (since `since`, default
+    `STATION_SCORE_HISTORY` ago), the share it heard too -- its chance of
+    hearing any one packet sent, as no station alone can tell. Best first;
+    null where others heard under `MIN_SCORED_PACKETS`.
+    """
+    since = since or datetime.now(UTC) - STATION_SCORE_HISTORY
+    observations = (
+        pl.scan_parquet(data_dir / "raw_observations.parquet")
+        .filter(pl.col("end") >= since)
+        .select("id", "ground_station", "station_name", "start", "end")
+        .collect()
+    )
+    packets = (
+        pl.scan_parquet(data_dir / step_3_pipeline.OUTPUT_FILENAME)
+        .filter(pl.col("csp_crc_valid"), pl.col("received_at") >= since)
+        .select("received_at", "observation_ids")
+        .collect()
+    )
+    heard_at = np.sort(packets["received_at"].dt.epoch("us").to_numpy())
+    got = (
+        packets.select(id=pl.col("observation_ids").str.json_decode(pl.List(pl.Int64)))
+        .with_columns(solo=pl.col("id").list.len() == 1)
+        .explode("id", empty_as_null=False)
+        .group_by("id")
+        .agg(got=pl.len(), solo=pl.col("solo").sum())
+    )
+    return (
+        observations.with_columns(
+            heard=pl.Series(
+                np.searchsorted(
+                    heard_at, observations["end"].dt.epoch("us"), side="right"
+                )
+                - np.searchsorted(
+                    heard_at, observations["start"].dt.epoch("us"), side="left"
+                )
+            )
+        )
+        .join(got, on="id", how="left")
+        .fill_null(0)
+        .group_by("ground_station")
+        .agg(
+            pl.col("station_name").last(),
+            observations=pl.len(),
+            # Leaving out the packets only it heard.
+            heard=(pl.col("heard") - pl.col("solo")).sum(),
+            got=(pl.col("got") - pl.col("solo")).sum(),
+        )
+        .with_columns(
+            score=pl.when(pl.col("heard") >= MIN_SCORED_PACKETS).then(
+                (pl.col("got") / pl.col("heard")).clip(0, 1)
+            )
+        )
+        .sort("score", "heard", descending=True, nulls_last=True)
+    )
+
+
+def repeats_needed(
+    scores: Iterable[float], packets: int, min_repeats: int, max_repeats: int
+) -> int:
+    """How many times to downlink `packets` packets for stations with
+    `scores` listening, so fewer than `MISSED_PACKETS_TARGET` are expected to
+    be missed by them all every time -- if each station hears each packet by
+    its own chance -- but within `[min_repeats, max_repeats]`.
+    """
+    missed = math.prod(1 - s for s in scores)  # One packet, one repeat.
+    if missed >= 1:
+        return max_repeats
+    if missed <= 0:
+        return min_repeats
+    needed = math.ceil(math.log(MISSED_PACKETS_TARGET / packets) / math.log(missed))
+    return min(max_repeats, max(min_repeats, needed))
+
+
+def _ceil_second(t: datetime) -> datetime:
+    whole = t.replace(microsecond=0)
+    return whole if whole == t else whole + timedelta(seconds=1)
+
+
+def downlink_all_rows(  # noqa: PLR0913
+    schedule: list[tuple[int, datetime, datetime]],
+    scores: dict[int, float],
+    targets: list[tuple[str, int]],
+    start: datetime,
+    end: datetime,
+    *,
+    min_stations: int,
+    gap_sec: int,
+    min_repeats: int = 3,
+    max_repeats: int = 10,
+) -> list[dict[str, Any]]:
+    """An Interval row per bulk downlink `(target, bytes it sends)`, as
+    `downlink_targets` gives them,
+    one after another between `start` and `end`, `gap_sec` apart, each only
+    while at least `min_stations` of `schedule`'s `(station_id, start, end)`
+    observations are listening throughout, and repeated as often as
+    `repeats_needed` says for the stations listening (by their `scores`).
+    A target that doesn't fit before the listening drops makes way for the
+    next one that does; targets that never fit are left out.
+    """
+    events = sorted({_ceil_second(t) for _, a, b in schedule for t in (a, b)})
+    queue = list(targets)
+    rows: list[dict[str, Any]] = []
+    t = _ceil_second(start)
+    while queue and t < end:
+        listening = [s for s, a, b in schedule if a <= t < b]
+        for target, length in queue if len(listening) >= min_stations else []:  # noqa: B007 -- used after the break
+            interval = math.ceil(length / DOWNLINK_BYTES_PER_SEC)
+            # shortcut: repeats are for the stations listening at the start,
+            # some of whom may stop sooner; fine while min_stations is high.
+            repeats = repeats_needed(
+                (scores.get(s, UNSCORED_STATION_SCORE) for s in listening),
+                math.ceil(length / BULK_PACKET_BYTES),
+                min_repeats,
+                max_repeats,
+            )
+            done = t + timedelta(seconds=repeats * interval)
+            staying = sum(1 for _, a, b in schedule if a <= t and done <= b)
+            if done <= end and staying >= min_stations:
+                break
+        else:  # Nothing fits now: wait for the stations listening to change.
+            t = next((e for e in events if e > t), end)
+            continue
+        rows.append(
+            {
+                "mode": "Interval",
+                "tsexec_start": format_time(t),
+                "tsexec_end": format_time(done - timedelta(seconds=interval)),
+                "interval": f"{interval} sec",
+                "telecommand": BULK_DOWNLINK_COMMAND.format(target=target),
+                "repeat": "",
+                "random": "",
+            }
+        )
+        queue.remove((target, length))
+        t = done + timedelta(seconds=gap_sec)
+    return rows
 
 
 def dark_region_photo_rows(  # noqa: PLR0913

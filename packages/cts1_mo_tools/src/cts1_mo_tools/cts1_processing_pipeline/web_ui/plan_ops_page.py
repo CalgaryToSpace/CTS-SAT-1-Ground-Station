@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
+import polars as pl
 from nicegui import app, run, ui
 
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import default_agenda_filename
@@ -398,6 +399,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
 ) -> None:
     start, end = _plan_window(uplink_aos, passes)
     files = plan_ops.load_incomplete_files(data_dir)
+    scores: dict[int, float] | None = None  # Loaded when first needed.
     generation = 0  # Of the row count shown, so a stale count can't land last.
 
     with ui.dialog() as dialog, ui.card().classes("w-[48rem] max-w-full"):
@@ -415,6 +417,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
         with ui.tabs().props("no-caps") as tabs:
             windows_tab = ui.tab("SatNOGS windows")
             downlink_tab = ui.tab("Downlink a missing chunk")
+            all_tab = ui.tab("Downlink all missing files")
             photo_tab = ui.tab("Photos over dark region")
         with ui.tab_panels(tabs, value=windows_tab).classes("w-full") as panels:
             with ui.tab_panel(windows_tab):
@@ -439,6 +442,62 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 chunk = ui.select({}, label="Missing chunk", with_input=True).classes(
                     "w-full"
                 )
+            with ui.tab_panel(all_tab):
+                ui.label(
+                    "Downlinks every matching file -- whole, unless it's "
+                    "over the chunk size: then just its missing chunks -- one "
+                    "after another, whenever enough SatNOGS stations are listening "
+                    "throughout, each repeated more the worse the stations "
+                    "listening are at hearing packets (see Station scores)."
+                ).classes("text-sm")
+                all_paths = ui.input(
+                    "Paths containing (blank = all)", value="camera/"
+                ).classes("w-full")
+                with ui.row().classes("w-full gap-4 no-wrap"):
+                    all_chunk_bytes = ui.number(
+                        "Chunk size (B)",
+                        value=plan_ops.DEFAULT_CHUNK_BYTES,
+                        min=1,
+                        step=1000,
+                        precision=0,
+                    ).classes("flex-1")
+                    min_stations = ui.number(
+                        "Min stations listening", value=20, min=1, precision=0
+                    ).classes("flex-1")
+                    gap_sec = ui.number(
+                        "Gap between files (s)", value=20, min=0, precision=0
+                    ).classes("flex-1")
+                with ui.row().classes("w-full gap-4 no-wrap"):
+                    min_repeats = ui.number(
+                        "Min repeats", value=3, min=1, precision=0
+                    ).classes("flex-1")
+                    max_repeats = ui.number(
+                        "Max repeats", value=10, min=1, precision=0
+                    ).classes("flex-1")
+                with ui.expansion("Station scores").classes("w-full"):
+                    ui.label(
+                        "Of the packets other stations heard during a "
+                        "station's observations in the last "
+                        f"{plan_ops.STATION_SCORE_HISTORY.days} days, the share "
+                        "it heard too. Unscored stations count as "
+                        f"{plan_ops.UNSCORED_STATION_SCORE}."
+                    ).classes("text-sm")
+                    score_table = ui.table(
+                        columns=[
+                            {"name": k, "label": label, "field": k, "sortable": True}
+                            for k, label in (
+                                ("station_name", "Station"),
+                                ("ground_station", "ID"),
+                                ("score", "Score"),
+                                ("observations", "Observations"),
+                                ("heard", "Packets others heard"),
+                                ("got", "It heard too"),
+                            )
+                        ],
+                        rows=[],
+                        row_key="ground_station",
+                    ).classes("w-full")
+                    score_table.props("dense virtual-scroll").style("height: 20rem")
             with ui.tab_panel(photo_tab):
                 ui.label("Each capture in the time range with its own setup.").classes(
                     "text-sm"
@@ -472,9 +531,43 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             if chunk.value not in options:
                 chunk.value = next(iter(options), None)
 
+        async def _scores() -> dict[int, float]:
+            nonlocal scores
+            if scores is None:
+                table = await run.io_bound(plan_ops.station_scores, data_dir)
+                if table is None:  # Shutting down.
+                    return {}
+                score_table.rows = table.with_columns(
+                    pl.col("score").round(3)
+                ).to_dicts()
+                scores = {
+                    r["ground_station"]: r["score"]
+                    for r in score_table.rows
+                    if r["score"] is not None
+                }
+            return scores
+
         async def _build() -> list[dict[str, Any]]:
             """The rows Populate adds, for the current tab and inputs."""
             start, end = _time_range(range_from.value or "", range_to.value or "")
+            if _on(all_tab):
+                return plan_ops.downlink_all_rows(
+                    plan_ops.load_satnogs_schedule(data_dir),
+                    await _scores(),
+                    [
+                        (target, length)
+                        for target, length in plan_ops.downlink_targets(
+                            files, int(all_chunk_bytes.value or 0)
+                        )
+                        if (all_paths.value or "") in target.split(";", 1)[0]
+                    ],
+                    start,
+                    end,
+                    min_stations=int(min_stations.value or 1),
+                    gap_sec=int(gap_sec.value or 0),
+                    min_repeats=int(min_repeats.value or 1),
+                    max_repeats=int(max_repeats.value or 1),
+                )
             if _on(windows_tab):
                 return plan_ops.satnogs_window_rows(
                     plan_ops.load_satnogs_windows(data_dir, start, end)
@@ -536,6 +629,12 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             range_to,
             chunk_bytes,
             chunk,
+            all_paths,
+            all_chunk_bytes,
+            min_stations,
+            gap_sec,
+            min_repeats,
+            max_repeats,
             lat,
             lon,
             photo_every,
