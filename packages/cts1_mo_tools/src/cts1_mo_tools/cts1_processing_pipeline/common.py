@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 __all__ = [
-    "DEFAULT_DUCKDB_MEMORY_LIMIT",
-    "DEFAULT_DUCKDB_THREADS",
+    "DUCKDB_MEMORY_LIMIT",
     "connect_duckdb",
     "dedupe_by_beacon_time",
-    "default_duckdb_memory_limit",
     "drop_timezones_for_excel",
     "parse_start_filter",
 ]
@@ -20,43 +18,29 @@ from typing import TYPE_CHECKING
 import duckdb
 import polars as pl
 
-from cts1_mo_tools.cts1_processing_pipeline import resource_limits
-
 if TYPE_CHECKING:
     from pathlib import Path
 
-# Limit DuckDB to 1/8th of the host's memory, clamped within 500MB to 4GB.
-_DUCKDB_MEMORY_SHARE = 8
-_DUCKDB_MEMORY_FLOOR_MB = 500
-_DUCKDB_MEMORY_CEILING_MB = 4000
+
+def _duckdb_memory_limit() -> str:
+    """An eighth of the machine's RAM, clamped to 500MB-4GB.
+
+    DuckDB's own default is ~80% of RAM *per connection*, so a few
+    concurrent connections (e.g. simultaneous web UI exports) could OOM the
+    process. Past this limit DuckDB spills to disk instead.
+    """
+    try:
+        total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, ValueError, OSError):  # e.g. Windows
+        return "500MB"
+    return f"{min(max(total // 8 // 1_000_000, 500), 4000)}MB"
 
 
-def default_duckdb_memory_limit() -> str:
-    """DuckDB's working-memory cap for this box -- see the comment above."""
-    usable = resource_limits.usable_memory_bytes()
-    if usable is None:
-        return f"{_DUCKDB_MEMORY_FLOOR_MB}MB"
-    megabytes = usable // _DUCKDB_MEMORY_SHARE // 1_000_000
-    clamped = min(max(megabytes, _DUCKDB_MEMORY_FLOOR_MB), _DUCKDB_MEMORY_CEILING_MB)
-    return f"{clamped}MB"
+DUCKDB_MEMORY_LIMIT = _duckdb_memory_limit()
 
 
-DEFAULT_DUCKDB_MEMORY_LIMIT = (
-    os.environ.get("CTS1_DUCKDB_MEMORY_LIMIT") or default_duckdb_memory_limit()
-)
-
-DEFAULT_DUCKDB_THREADS = resource_limits.env_int(
-    "CTS1_DUCKDB_THREADS", resource_limits.half_the_cores()
-)
-
-
-def connect_duckdb(
-    database: str | Path = ":memory:",
-    *,
-    memory_limit: str = DEFAULT_DUCKDB_MEMORY_LIMIT,
-    threads: int = DEFAULT_DUCKDB_THREADS,
-) -> duckdb.DuckDBPyConnection:
-    """Open a DuckDB connection with `memory_limit`/`threads` capped up front.
+def connect_duckdb(database: str | Path = ":memory:") -> duckdb.DuckDBPyConnection:
+    """Open a DuckDB connection, with memory capped at `DUCKDB_MEMORY_LIMIT`.
 
     The session time zone is pinned to UTC (rather than the host's), so
     TIMESTAMPTZ values exported to polars (`.pl()`) come back in UTC. With a
@@ -65,8 +49,7 @@ def connect_duckdb(
     offsets themselves.
     """
     con = duckdb.connect(database)
-    con.execute("SET memory_limit = ?", [memory_limit])
-    con.execute("SET threads = ?", [threads])
+    con.execute("SET memory_limit = ?", [DUCKDB_MEMORY_LIMIT])
     con.execute("SET TimeZone = 'UTC'")
     return con
 

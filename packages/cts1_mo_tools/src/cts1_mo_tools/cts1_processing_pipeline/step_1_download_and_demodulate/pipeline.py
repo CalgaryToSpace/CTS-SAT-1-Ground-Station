@@ -26,6 +26,7 @@ __all__ = [
 ]
 
 import concurrent.futures
+import os
 import tempfile
 import time
 from datetime import UTC, datetime, timedelta
@@ -36,7 +37,7 @@ import polars as pl
 from loguru import logger
 
 from cts1_mo_tools.cts1_decode_satnogs_packets import verify_csp_packet_crc32c
-from cts1_mo_tools.cts1_processing_pipeline import landing_db, resource_limits
+from cts1_mo_tools.cts1_processing_pipeline import landing_db
 from cts1_mo_tools.cts1_processing_pipeline.common import parse_start_filter
 
 from . import db
@@ -64,15 +65,13 @@ CHECKPOINT_INTERVAL = 100
 # far more than the handful of new observations each writeout actually
 # persists, so `CHECKPOINT_INTERVAL` alone isn't enough of a brake. The
 # final writeout at the end of the run ignores this.
-#
-# On the deployment box (btrfs with compression, and swap it would rather
-# not touch) a full rewrite is the single most disruptive thing the
-# pipeline does to the web UI reading those same files, so the floor is
-# generous: a crash loses at most this much decode work, which is cheap
-# next to paying for the rewrite every few minutes. See
-# `cts1_mo_tools/docs/resource-tuning.md`.
 MIN_SECONDS_BETWEEN_CHECKPOINTS = 10 * 60.0
-DEMOD_DOWNLOAD_WORKERS = resource_limits.DEFAULT_DEMOD_DOWNLOAD_WORKERS
+# Observations decoded at once, each running CPU-bound native decoders as
+# subprocesses: one per core.
+DEFAULT_DECODER_WORKERS = os.cpu_count() or 1
+# Packet downloads in flight per observation (nested inside the pool above).
+# Bounded by how hard we lean on SatNOGS's servers, not by local CPU.
+DEMOD_DOWNLOAD_WORKERS = 50
 DECODERS = (
     "askew_demod_from_file",
     "sso_rx_replay",
@@ -457,7 +456,7 @@ def run(  # noqa: C901, PLR0913, PLR0915
     start: str | None = None,
     end: str | None = None,
     limit: int | None = None,
-    workers: int = resource_limits.DEFAULT_DECODER_WORKERS,
+    workers: int = DEFAULT_DECODER_WORKERS,
     temp_dir: Path | None = None,
     force_rerun: bool = False,
     tools: tuple[str, ...] | None = None,

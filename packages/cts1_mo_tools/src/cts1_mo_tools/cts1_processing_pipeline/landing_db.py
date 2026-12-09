@@ -34,10 +34,7 @@ from pathlib import Path
 import duckdb
 from loguru import logger
 
-from cts1_mo_tools.cts1_processing_pipeline.common import (
-    DEFAULT_DUCKDB_MEMORY_LIMIT,
-    connect_duckdb,
-)
+from cts1_mo_tools.cts1_processing_pipeline.common import connect_duckdb
 
 # Every step (and the web UI) takes a single `data_dir` argument and finds
 # its own file(s) inside it by a fixed filename -- see each step's
@@ -50,11 +47,9 @@ DB_FILENAME = "cts1_processing_pipeline.duckdb"
 DEFAULT_DB_PATH = DEFAULT_DATA_DIR / DB_FILENAME
 
 
-def connect(
-    db_path: Path, *, memory_limit: str = DEFAULT_DUCKDB_MEMORY_LIMIT
-) -> duckdb.DuckDBPyConnection:
+def connect(db_path: Path) -> duckdb.DuckDBPyConnection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    return connect_duckdb(db_path, memory_limit=memory_limit)
+    return connect_duckdb(db_path)
 
 
 def quote_ident(name: str) -> str:
