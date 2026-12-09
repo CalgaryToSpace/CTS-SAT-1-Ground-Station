@@ -207,10 +207,10 @@ def test_downlink_all_rows() -> None:
         )
         for r in rows
     ] == [
-        # Waits for the 3rd station; 3 repeats of 10 s, then a 20 s gap.
-        ("2026-10-25 17:12:00", "2026-10-25 17:12:20", "10 sec", "a;0;0)"),
-        ("2026-10-25 17:12:50", "2026-10-25 17:14:10", "40 sec", "big;0;30000)"),
-        ("2026-10-25 17:15:10", "2026-10-25 17:15:12", "1 sec", "b;0;0)"),
+        # Waits for the 3rd station; 3 repeats of 10 + 5 s, then a 20 s gap.
+        ("2026-10-25 17:12:00", "2026-10-25 17:12:30", "15 sec", "a;0;0)"),
+        ("2026-10-25 17:13:05", "2026-10-25 17:14:35", "45 sec", "big;0;30000)"),
+        ("2026-10-25 17:15:40", "2026-10-25 17:15:52", "6 sec", "b;0;0)"),
     ]
     # "big" (3 x 40 s) no longer fits before 9 min, so "b" goes first.
     late = downlink_all_rows(
@@ -224,9 +224,9 @@ def test_downlink_all_rows() -> None:
     (poor, *_) = downlink_all_rows(
         schedule, {}, targets, at(0), at(10), min_stations=2, gap_sec=20
     )
-    assert (poor["tsexec_start"], poor["tsexec_end"]) == (  # 10 x 10 s
+    assert (poor["tsexec_start"], poor["tsexec_end"]) == (  # 10 x 15 s
         "2026-10-25 17:10:00",
-        "2026-10-25 17:11:30",
+        "2026-10-25 17:12:15",
     )
     assert "notes" not in poor
     assert not downlink_all_rows(
@@ -278,8 +278,8 @@ def test_satnogs_rows() -> None:
     assert {r["telecommand"] for r in rows} == {
         "CTS1+exec_blob_from_fs(blobs/bulk_downlink_start_v3.blob,0,x.mpi;468000;30000)"
     }
-    assert {r["interval"] for r in rows} == {"40 sec"}  # 30000 B / 750 B/s
-    assert satnogs_downlink_rows(windows, "x;0;1000")[0]["interval"] == "2 sec"
+    assert {r["interval"] for r in rows} == {"45 sec"}  # 30000 B / 750 B/s + 5 s
+    assert satnogs_downlink_rows(windows, "x;0;1000")[0]["interval"] == "7 sec"
 
 
 def test_load_satnogs_windows(tmp_path: Path) -> None:
@@ -357,18 +357,25 @@ def test_load_incomplete_files(tmp_path: Path) -> None:
     assert plan_ops.load_incomplete_files(tmp_path).is_empty()
     pl.DataFrame(
         {
-            "file_path": ["a", "b", "never", "empty", "deleted"],
-            "file_size": [1, 1, 9, 0, 9],
-            "byte_length": [1, 1, None, None, None],
-            "missing_bytes": [1, 0, None, None, None],
-            "segments": ['[[0,1,"M",0,0]]', "[]", None, None, None],
-            "listing_status": [None, None, "listed", "listed", "not_in_latest_listing"],
-            "last_downlinked_at": [AOS, AOS, None, None, None],
-            "data": [b"", b"", None, None, None],
+            # Only the .jpg of an image with both; an .img with a deleted one.
+            "file_path": [
+                *("a", "b", "never", "empty", "deleted"),
+                *("c/x.img", "c/x.jpg", "c/y.img", "c/y.jpg"),
+            ],
+            "file_size": [1, 1, 9, 0, 9, 9, 8, 9, 8],
+            "byte_length": [1, 1] + [None] * 7,
+            "missing_bytes": [1, 0] + [None] * 7,
+            "segments": ['[[0,1,"M",0,0]]', "[]"] + [None] * 7,
+            "listing_status": [
+                *(None, None, "listed", "listed", "not_in_latest_listing"),
+                *("listed", "listed", "listed", "not_in_latest_listing"),
+            ],
+            "last_downlinked_at": [AOS, AOS] + [None] * 7,
+            "data": [b"", b""] + [None] * 7,
         }
     ).write_parquet(tmp_path / "downlinked_files.parquet")
     files = plan_ops.load_incomplete_files(tmp_path)
-    assert files.select("file_path", "byte_length").rows() == [("a", 1), ("never", 9)]
+    assert files["file_path"].to_list() == ["a", "never", "c/x.jpg", "c/y.img"]
 
 
 def test_autopopulate_time_range() -> None:

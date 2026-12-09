@@ -367,7 +367,17 @@ DEFAULT_CHUNK_BYTES: Final = 30_000
 """How much a missing-chunk downlink sends, unless reconfigured."""
 
 DOWNLINK_BYTES_PER_SEC: Final = 750
-"""Bulk downlink rate: a downlink's repeat interval is its length over this."""
+"""Bulk downlink rate."""
+
+DOWNLINK_OVERHEAD_SEC: Final = 5
+"""Each downlink's time on top of sending its bytes (running the command,
+its response)."""
+
+
+def downlink_interval_sec(length: int) -> int:
+    """How long a downlink of `length` bytes takes: when it can be repeated."""
+    return math.ceil(length / DOWNLINK_BYTES_PER_SEC) + DOWNLINK_OVERHEAD_SEC
+
 
 CAMERA_SETUP_COMMAND: Final = "CTS1+camera_setup()"
 CAMERA_FILENAME_FORMAT: Final = (
@@ -378,7 +388,8 @@ CAMERA_FILENAME_FORMAT: Final = (
 def load_incomplete_files(data_dir: Path) -> pl.DataFrame:
     """Step 11's files not yet fully downlinked -- partly, or (if the
     satellite has told their size) not at all -- leaving out ones most
-    likely deleted since; most recently downlinked first.
+    likely deleted since, and camera .img files with a .jpg of them (that one's
+    smaller); most recently downlinked first.
     """
     path = data_dir / step_11_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
     schema = {
@@ -392,22 +403,29 @@ def load_incomplete_files(data_dir: Path) -> pl.DataFrame:
     }
     if not path.exists():
         return pl.DataFrame(schema=schema)
+    files = pl.read_parquet(path, columns=list(schema))
+    kept = pl.col("listing_status").ne_missing(
+        step_10_pipeline.ListingStatus.NOT_IN_LATEST_LISTING
+    )
+    stem = pl.col("file_path").str.replace(r"\.[^./]*$", "")
+    jpg_stems = files.filter(kept, pl.col("file_path").str.ends_with(".jpg")).select(
+        stem
+    )["file_path"]
     return (
-        pl.scan_parquet(path)
-        .select(list(schema))
         # Never downlinked: all of it is missing.
-        .with_columns(
+        files.with_columns(
             byte_length=pl.coalesce("byte_length", "file_size"),
             missing_bytes=pl.coalesce("missing_bytes", "file_size"),
         )
         .filter(
             pl.col("missing_bytes") > 0,
-            pl.col("listing_status").ne_missing(
-                step_10_pipeline.ListingStatus.NOT_IN_LATEST_LISTING
+            kept,
+            ~(
+                pl.col("file_path").str.ends_with(".img")
+                & stem.is_in(jpg_stems.implode())
             ),
         )
         .sort("last_downlinked_at", descending=True, nulls_last=True)
-        .collect()
     )
 
 
@@ -552,10 +570,10 @@ def satnogs_downlink_rows(
 ) -> list[dict[str, Any]]:
     """`satnogs_window_rows`, each downlinking `target` ("<path>;<start>;
     <length>") over and over (for SatNOGS's lossy reception), as often as
-    `DOWNLINK_BYTES_PER_SEC` lets one downlink finish before the next.
+    `downlink_interval_sec` lets one downlink finish before the next.
     """
     length = int(target.rsplit(";", 1)[1])
-    interval = f"{math.ceil(length / DOWNLINK_BYTES_PER_SEC)} sec"
+    interval = f"{downlink_interval_sec(length)} sec"
     return [
         row
         | {
@@ -692,7 +710,7 @@ def downlink_all_rows(  # noqa: PLR0913
     while queue and t < end:
         listening = [s for s, a, b in schedule if a <= t < b]
         for target, length in queue if len(listening) >= min_stations else []:  # noqa: B007 -- used after the break
-            interval = math.ceil(length / DOWNLINK_BYTES_PER_SEC)
+            interval = downlink_interval_sec(length)
             # shortcut: repeats are for the stations listening at the start,
             # some of whom may stop sooner; fine while min_stations is high.
             repeats = repeats_needed(
