@@ -76,6 +76,8 @@ flowchart TD
     decoder_runs --> step12
     everything_decoded --> step12
     step12 --> tx_outages[("tx_outages")]
+    satnogs --> step13["Step 13\\nFetch SatNOGS Schedule"]
+    step13 --> satnogs_schedule[("satnogs_schedule")]
     %% Invisible links holding step 7 (which only step 8 reads) up top with
     %% step 0 -- the layout otherwise pulls it down, right next to step 8.
     huggingface ~~~ step0
@@ -86,7 +88,7 @@ flowchart TD
     classDef output fill:#c8e6c9,stroke:#2e7d32,color:#1b5e20
     class satnogs,huggingface source
     class step0,step1,step2,step3,step4,step5,step6,step7 step
-    class step8,step9,step10,step11,step12 step
+    class step8,step9,step10,step11,step12,step13 step
     class raw_observations,observation_listing_windows output
     class observation_listing_history,raw_packets,decoder_runs output
     class distinct_packets,everything_decoded output
@@ -94,6 +96,7 @@ flowchart TD
     class mpi_collections,mpi_analyses,mpi_frames_cleaned output
     class satellite_files,satellite_file_mentions output
     class file_downlink_time_periods,downlinked_files,tx_outages output
+    class satnogs_schedule output
 """
 
 RANGE_INPUT_MASK = "####-##-## ##:##:##"

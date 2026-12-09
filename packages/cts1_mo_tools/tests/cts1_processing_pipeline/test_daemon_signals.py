@@ -53,6 +53,9 @@ from cts1_mo_tools.cts1_processing_pipeline.step_11_reassemble_downlinked_files 
 from cts1_mo_tools.cts1_processing_pipeline.step_12_detect_tx_outages import (
     pipeline as step_12_pipeline,
 )
+from cts1_mo_tools.cts1_processing_pipeline.step_13_fetch_satnogs_schedule import (
+    pipeline as step_13_pipeline,
+)
 from loguru import logger
 
 # ---------------------------------------------------------------------------
@@ -402,6 +405,7 @@ def test_every_step_announces_itself(
         step_10_pipeline,
         step_11_pipeline,
         step_12_pipeline,
+        step_13_pipeline,
     ):
         monkeypatch.setattr(module, "run", do_nothing)
 
