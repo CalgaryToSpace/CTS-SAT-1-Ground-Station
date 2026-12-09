@@ -14,6 +14,7 @@ __all__ = ["build_export_page"]
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
+from typing import TYPE_CHECKING
 
 import polars as pl
 from nicegui import run, ui
@@ -21,6 +22,9 @@ from nicegui import run, ui
 from . import export_tables
 from .export_raw import raw_export_url, raw_export_urls
 from .layout import page_shell
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
 
 # A flowchart of every table the pipeline produces and the step that
 # produces it -- kept in sync with `export_tables.TABLE_SPECS` and
@@ -126,7 +130,11 @@ def _parse_range_input(value: str | None) -> datetime | None:
         return None
 
 
-def _tables_section(selected: dict[str, bool], selected_types: dict[str, bool]) -> None:
+def _tables_section(
+    selected: dict[str, bool],
+    selected_types: dict[str, bool],
+    on_change: Callable[[], None],
+) -> None:
     with ui.card().classes("w-full"):
         ui.label("Tables").classes("text-lg font-bold")
         ui.label(
@@ -144,8 +152,9 @@ def _tables_section(selected: dict[str, bool], selected_types: dict[str, bool]) 
             with ui.row().classes("items-start gap-2 w-full flex-nowrap"):
                 ui.checkbox(
                     value=selected[spec.key],
-                    on_change=lambda e, key=spec.key: selected.__setitem__(
-                        key, bool(e.value)
+                    on_change=lambda e, key=spec.key: (
+                        selected.__setitem__(key, bool(e.value)),
+                        on_change(),
                     ),
                 ).classes("mt-1")
                 with ui.column().classes("gap-0"):
@@ -156,10 +165,12 @@ def _tables_section(selected: dict[str, bool], selected_types: dict[str, bool]) 
                         ).classes("text-caption")
                     ui.label(spec.description).classes("text-caption text-grey")
                     if spec.has_packet_type:
-                        _packet_type_filter(selected_types)
+                        _packet_type_filter(selected_types, on_change)
 
 
-def _packet_type_filter(selected_types: dict[str, bool]) -> None:
+def _packet_type_filter(
+    selected_types: dict[str, bool], on_change: Callable[[], None]
+) -> None:
     """Checkboxes picking which packet types a table with a `packet_type`
     column is filtered to, with one button to select or deselect them all.
     """
@@ -171,6 +182,7 @@ def _packet_type_filter(selected_types: dict[str, bool]) -> None:
     def _on_change(packet_type: str, value: bool) -> None:  # noqa: FBT001
         selected_types[packet_type] = value
         toggle_all.set_text("Deselect all" if _all_selected() else "Select all")
+        on_change()
 
     def _toggle_all() -> None:
         value = not _all_selected()
@@ -195,7 +207,9 @@ def _packet_type_filter(selected_types: dict[str, bool]) -> None:
             )
 
 
-def _time_filter_section(time_state: dict[str, str | None]) -> None:
+def _time_filter_section(
+    time_state: dict[str, str | None], on_change: Callable[[], None]
+) -> None:
     with ui.card().classes("w-full"):
         ui.label("Time range filter").classes("text-lg font-bold")
 
@@ -225,7 +239,10 @@ def _time_filter_section(time_state: dict[str, str | None]) -> None:
                     "Start (UTC)",
                     value=time_state["start"] or "",
                     placeholder=RANGE_INPUT_PLACEHOLDER,
-                    on_change=lambda e: time_state.__setitem__("start", e.value),
+                    on_change=lambda e: (
+                        time_state.__setitem__("start", e.value),
+                        on_change(),
+                    ),
                 )
                 .props(f'mask="{RANGE_INPUT_MASK}"')
                 .classes("w-56")
@@ -235,27 +252,72 @@ def _time_filter_section(time_state: dict[str, str | None]) -> None:
                     "End (UTC)",
                     value=time_state["end"] or "",
                     placeholder=RANGE_INPUT_PLACEHOLDER,
-                    on_change=lambda e: time_state.__setitem__("end", e.value),
+                    on_change=lambda e: (
+                        time_state.__setitem__("end", e.value),
+                        on_change(),
+                    ),
                 )
                 .props(f'mask="{RANGE_INPUT_MASK}"')
                 .classes("w-56")
             )
 
 
-def duckdb_bootstrap_sql(
+def _sql_timestamp(value: datetime) -> str:
+    return f"TIMESTAMPTZ '{value.astimezone(UTC):%Y-%m-%d %H:%M:%S}+00'"
+
+
+def _where_clause(
+    spec: export_tables.TableSpec,
+    *,
+    start: datetime | None,
+    end: datetime | None,
+    packet_types: Sequence[str] | None,
+) -> str:
+    """The SQL counterpart of `export_tables.load_filtered_table`'s filters,
+    or "" when none apply to `spec`.
+    """
+    conditions: list[str] = []
+    if spec.time_column is not None:
+        if start is not None:
+            conditions.append(f'"{spec.time_column}" >= {_sql_timestamp(start)}')
+        if end is not None:
+            conditions.append(f'"{spec.time_column}" <= {_sql_timestamp(end)}')
+    if spec.has_packet_type and packet_types is not None:
+        conditions.append(
+            '"packet_type" IN ({})'.format(", ".join(f"'{t}'" for t in packet_types))
+            if packet_types
+            else "FALSE"  # No packet types picked.
+        )
+    return " WHERE " + " AND ".join(conditions) if conditions else ""
+
+
+def duckdb_bootstrap_sql(  # noqa: PLR0913
     base_url: str,
     columns_by_table: dict[export_tables.TableSpec, list[str]],
     urls_by_table: dict[str, list[str]],
+    *,
+    list_columns: bool = False,
+    include_lineage_columns: bool = True,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    packet_types: Sequence[str] | None = None,
 ) -> str:
     """DuckDB statements creating a view per table over its raw parquet
-    download URLs (`urls_by_table`, by table key), then selecting from each,
-    with a `-- <step>` comment above each step's tables. An empty column
-    list selects `*`.
+    download URLs (`urls_by_table`, by table key), then selecting from each
+    with the Export Data page's filters applied, with a `-- <step>` comment
+    above each step's tables.
+
+    `columns_by_table` holds each table's full column list: selected one by
+    one if `list_columns`, else as `*`. Lineage columns are left out (or
+    `EXCLUDE`d) unless `include_lineage_columns`. `packet_types` of None
+    means no packet-type filter; an empty list matches nothing.
     """
+    if not columns_by_table:
+        return "-- No exported tables selected."
     views: list[str] = []
     selects: list[str] = []
     current_step: str | None = None
-    for spec, columns in columns_by_table.items():
+    for spec, all_columns in columns_by_table.items():
         if spec.step != current_step:
             current_step = spec.step
             if views:  # A blank line between steps' groups.
@@ -271,11 +333,19 @@ def duckdb_bootstrap_sql(
             )
             + "]);"
         )
-        selects.append(
-            "SELECT "  # noqa: S608 -- shown, never run
-            + (", ".join(f'"{c}"' for c in columns) if columns else "*")
-            + f" FROM {spec.key};"
+        excluded = (
+            []
+            if include_lineage_columns
+            else [c for c in all_columns if c in spec.lineage_columns]
         )
+        if list_columns:
+            projection = ", ".join(f'"{c}"' for c in all_columns if c not in excluded)
+        elif excluded:
+            projection = "* EXCLUDE ({})".format(", ".join(f'"{c}"' for c in excluded))
+        else:
+            projection = "*"
+        where = _where_clause(spec, start=start, end=end, packet_types=packet_types)
+        selects.append(f"SELECT {projection} FROM {spec.key}{where};")  # noqa: S608 -- shown, never run
     return "\n".join([*views, "", *selects])
 
 
@@ -297,7 +367,20 @@ def _collapsible(title: str) -> ui.element:
     return details
 
 
-def _duckdb_section(data_dir: Path) -> None:
+def _selected_packet_types(selected_types: dict[str, bool]) -> list[str] | None:
+    """The checked packet types, or None when all are (no filter needed)."""
+    checked = [pt for pt, is_checked in selected_types.items() if is_checked]
+    return None if len(checked) == len(export_tables.PACKET_TYPES) else checked
+
+
+def _duckdb_section(
+    data_dir: Path,
+    selected_tables: dict[str, bool],
+    selected_types: dict[str, bool],
+    time_state: dict[str, str | None],
+    options: _ExportOptions,
+) -> Callable[[], None]:
+    """Returns a callback re-rendering the SQL, for when the filters change."""
     request = ui.context.client.request
     # Behind a TLS-terminating reverse proxy the app itself only sees http.
     scheme = request.headers.get("x-forwarded-proto", request.url.scheme)
@@ -312,8 +395,10 @@ def _duckdb_section(data_dir: Path) -> None:
 
     with ui.card().classes("w-full"), _collapsible("DuckDB Bootstrap"):
         ui.label(
-            "Paste into DuckDB to query every table straight from this "
-            "server (reads the ⚡ direct parquet download links)."
+            "Paste into DuckDB to query the selected tables straight from this "
+            "server (reads the ⚡ direct parquet download links), with the "
+            "time-range and packet-type filters and lineage-column choice "
+            "above applied."
         ).classes("text-caption text-grey")
         list_columns = ui.checkbox("List all columns instead of *")
 
@@ -322,14 +407,24 @@ def _duckdb_section(data_dir: Path) -> None:
             ui.code(
                 duckdb_bootstrap_sql(
                     base_url,
-                    columns if list_columns.value else {spec: [] for spec in columns},
+                    {
+                        spec: cols
+                        for spec, cols in columns.items()
+                        if selected_tables[spec.key]
+                    },
                     urls,
+                    list_columns=list_columns.value,
+                    include_lineage_columns=options.include_lineage_columns,
+                    start=_parse_range_input(time_state["start"]),
+                    end=_parse_range_input(time_state["end"]),
+                    packet_types=_selected_packet_types(selected_types),
                 ),
                 language="sql",
             ).classes("w-full overflow-x-auto")
 
         _code()
         list_columns.on_value_change(_code.refresh)
+    return _code.refresh
 
 
 @dataclass
@@ -346,7 +441,7 @@ class _ExportOptions:
     include_lineage_columns: bool = False
 
 
-def _options_section(options: _ExportOptions) -> ui.card:
+def _options_section(options: _ExportOptions, on_change: Callable[[], None]) -> ui.card:
     """Returns the card, so the caller can put the Export button inside it."""
     with ui.card().classes("w-full") as card:
         ui.label("Export options").classes("text-lg font-bold")
@@ -376,8 +471,9 @@ def _options_section(options: _ExportOptions) -> ui.card:
             ui.checkbox(
                 "Include lineage columns",
                 value=options.include_lineage_columns,
-                on_change=lambda e: setattr(
-                    options, "include_lineage_columns", bool(e.value)
+                on_change=lambda e: (
+                    setattr(options, "include_lineage_columns", bool(e.value)),
+                    on_change(),
                 ),
             ).tooltip(
                 "Keep the huge per-packet traceability columns (sources, "
@@ -407,15 +503,10 @@ def build_export_page(data_dir: Path) -> None:
 
         start = _parse_range_input(time_state["start"])
         end = _parse_range_input(time_state["end"])
-        checked_types = [pt for pt, checked in selected_packet_types.items() if checked]
-        if not checked_types and any(spec.has_packet_type for spec in specs):
+        packet_types = _selected_packet_types(selected_packet_types)
+        if packet_types == [] and any(spec.has_packet_type for spec in specs):
             ui.notify("Pick at least one packet type to export.", type="warning")
             return
-        packet_types = (
-            checked_types
-            if checked_types and len(checked_types) < len(export_tables.PACKET_TYPES)
-            else None
-        )
 
         # Off the event loop: a big export can take long enough that the
         # websocket misses its heartbeats, and NiceGUI shows "Reconnecting"
@@ -456,14 +547,26 @@ def build_export_page(data_dir: Path) -> None:
             "time-range and packet-type filtering."
         ).classes("text-caption text-grey")
 
-        _tables_section(selected_tables, selected_packet_types)
-        _time_filter_section(time_state)
-        with _options_section(options), ui.row().classes("items-center gap-2 mt-2"):
+        # Set once the DuckDB section (built last, below) exists.
+        refresh_duckdb: Callable[[], None] | None = None
+
+        def _on_filters_change() -> None:
+            if refresh_duckdb is not None:
+                refresh_duckdb()
+
+        _tables_section(selected_tables, selected_packet_types, _on_filters_change)
+        _time_filter_section(time_state, _on_filters_change)
+        with (
+            _options_section(options, _on_filters_change),
+            ui.row().classes("items-center gap-2 mt-2"),
+        ):
             export_button = ui.button("Export", icon="download", on_click=_run_export)
             export_spinner = ui.spinner(size="md")
             export_spinner.set_visibility(False)
 
-        _duckdb_section(data_dir)
+        refresh_duckdb = _duckdb_section(
+            data_dir, selected_tables, selected_packet_types, time_state, options
+        )
 
         with ui.card().classes("w-full"), _collapsible("Pipeline Overview"):
             ui.mermaid(PIPELINE_FLOWCHART).classes("w-full")

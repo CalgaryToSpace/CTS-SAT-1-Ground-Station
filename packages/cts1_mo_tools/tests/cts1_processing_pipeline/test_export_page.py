@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from cts1_mo_tools.cts1_processing_pipeline import daemon
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.export_page import (
     PIPELINE_FLOWCHART,
@@ -32,7 +34,9 @@ def test_duckdb_bootstrap_sql() -> None:
         "b": ["/raw-export/b.parquet"],
         "c": ["/raw-export/c/2026-10.parquet", "/raw-export/c/2026-11.parquet"],
     }
-    sql = duckdb_bootstrap_sql("https://x.test/", {a: [], b: [], c: ["c1", "c2"]}, urls)
+    sql = duckdb_bootstrap_sql(
+        "https://x.test/", {a: ["a1"], b: ["b1"], c: ["c1", "c2"]}, urls
+    )
     view = (
         "CREATE OR REPLACE VIEW {0} AS SELECT * FROM "
         "read_parquet(['https://x.test/raw-export/{0}.parquet']);"
@@ -52,5 +56,62 @@ def test_duckdb_bootstrap_sql() -> None:
         "SELECT * FROM b;",
         "",
         "-- Step 1",
-        'SELECT "c1", "c2" FROM c;',
+        "SELECT * FROM c;",
     ]
+
+
+def test_duckdb_bootstrap_sql_no_tables() -> None:
+    assert duckdb_bootstrap_sql("https://x.test", {}, {}) == (
+        "-- No exported tables selected."
+    )
+
+
+def test_duckdb_bootstrap_sql_filters() -> None:
+    typed = TableSpec(
+        "typed",
+        "Step 3",
+        "",
+        "",
+        "received_at",
+        has_packet_type=True,
+        lineage_columns=("sources",),
+    )
+    untimed = TableSpec("untimed", "Step 4", "", "", None, has_packet_type=False)
+    columns = {typed: ["received_at", "packet_type", "sources"], untimed: ["x"]}
+    urls = {"typed": ["/t.parquet"], "untimed": ["/u.parquet"]}
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    end = datetime(2026, 12, 2, 12, 30, tzinfo=UTC)
+    packet_types = ["beacon", "log"]
+    where = (
+        " WHERE \"received_at\" >= TIMESTAMPTZ '2026-12-01 00:00:00+00'"
+        " AND \"received_at\" <= TIMESTAMPTZ '2026-12-02 12:30:00+00'"
+        " AND \"packet_type\" IN ('beacon', 'log');"
+    )
+
+    sql = duckdb_bootstrap_sql(
+        "https://x.test",
+        columns,
+        urls,
+        include_lineage_columns=False,
+        start=start,
+        end=end,
+        packet_types=packet_types,
+    )
+    assert 'SELECT * EXCLUDE ("sources") FROM typed' + where in sql  # noqa: S608
+    assert "SELECT * FROM untimed;" in sql  # No time column/packet type.
+
+    sql = duckdb_bootstrap_sql(
+        "https://x.test",
+        columns,
+        urls,
+        list_columns=True,
+        start=start,
+        end=end,
+        packet_types=packet_types,
+    )
+    assert 'SELECT "received_at", "packet_type", "sources" FROM typed' + where in sql  # noqa: S608
+    assert 'SELECT "x" FROM untimed;' in sql
+
+    sql = duckdb_bootstrap_sql("https://x.test", columns, urls, packet_types=[])
+    assert "SELECT * FROM typed WHERE FALSE;" in sql
+    assert "SELECT * FROM untimed;" in sql
