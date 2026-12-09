@@ -37,6 +37,12 @@ from .charts import (
     receive_delay_option,
     receive_delay_vs_time_since_sync_option,
 )
+from .export_page import (
+    RANGE_INPUT_FORMAT,
+    RANGE_INPUT_MASK,
+    RANGE_INPUT_PLACEHOLDER,
+    _parse_range_input,
+)
 from .layout import page_shell
 
 if TYPE_CHECKING:
@@ -443,10 +449,12 @@ def _render_chart_group(title: str, options: list[dict[str, Any]]) -> None:
         container = ui.column().classes("w-full")
 
 
-def _chart_groups(path: Path, *, since: datetime | None) -> None:
-    beacons = beacon_data.load_beacon_window(path, since=since)
+def _chart_groups(
+    path: Path, *, since: datetime | None, until: datetime | None = None
+) -> None:
+    beacons = beacon_data.load_beacon_window(path, since=since, until=until)
     packet_counts = beacon_data.load_packet_counts_per_window(
-        path, since=since, every=PACKET_COUNT_WINDOW
+        path, since=since, until=until, every=PACKET_COUNT_WINDOW
     )
 
     power_channels = [
@@ -495,6 +503,22 @@ def _chart_options(specs: list[ChartSpec], df: pl.DataFrame) -> list[dict[str, A
     return [option for spec in specs if (option := chart_option(spec, df)) is not None]
 
 
+# Chart-window option showing start/end inputs. Not in `WINDOW_CHOICES`,
+# which the attitude player shares.
+CUSTOM_WINDOW = "Custom"
+
+
+def _chart_bounds(state: dict[str, Any]) -> tuple[datetime | None, datetime | None]:
+    """(since, until) for the chart window `state` describes: the Custom
+    start/end (either may be open-ended), or the last `state["hours"]`.
+    """
+    if state["window"] == CUSTOM_WINDOW:
+        return _parse_range_input(state["start"]), _parse_range_input(state["end"])
+    # Rounded so repeat loads within 5 minutes hit the loaders' cache.
+    now = beacon_data.round_down_datetime(datetime.now(UTC), timedelta(minutes=5))
+    return now - timedelta(hours=state["hours"]), None
+
+
 def _window_label_for_hours(hours: float) -> str:
     for label, value in WINDOW_CHOICES.items():
         if value == hours:
@@ -504,7 +528,12 @@ def _window_label_for_hours(hours: float) -> str:
 
 def build_beacon_stats_page(data_dir: Path, hours: float) -> None:
     parquet_path = data_dir / step_3_pipeline.OUTPUT_FILENAME
-    state: dict[str, float] = {"hours": hours}
+    state: dict[str, Any] = {
+        "window": _window_label_for_hours(hours),
+        "hours": hours,
+        "start": None,
+        "end": None,
+    }
 
     # Split in two so the 30s auto-refresh only ever touches the cheap,
     # DOM-only status widgets -- the chart section (the expensive part,
@@ -531,21 +560,53 @@ def build_beacon_stats_page(data_dir: Path, hours: float) -> None:
 
     @ui.refreshable
     def chart_section() -> None:
-        now = beacon_data.round_down_datetime(datetime.now(UTC), timedelta(minutes=5))
-        since = now - timedelta(hours=state["hours"])
-        _chart_groups(parquet_path, since=since)
+        since, until = _chart_bounds(state)
+        _chart_groups(parquet_path, since=since, until=until)
 
     def _on_window_change(label: str) -> None:
-        state["hours"] = WINDOW_CHOICES[label]
+        if label == CUSTOM_WINDOW:
+            # Start from the window being shown, rather than empty boxes.
+            now = datetime.now(UTC)
+            start_input.value = (now - timedelta(hours=state["hours"])).strftime(
+                RANGE_INPUT_FORMAT
+            )
+            end_input.value = now.strftime(RANGE_INPUT_FORMAT)
+        else:
+            state["hours"] = WINDOW_CHOICES[label]
+        state["window"] = label
+        custom_inputs.set_visibility(label == CUSTOM_WINDOW)
         chart_section.refresh()
+
+    def _on_custom_change(key: str, value: str | None) -> None:
+        state[key] = value
+        # Wait for a complete timestamp (or a cleared box: open-ended).
+        if state["window"] == CUSTOM_WINDOW and (
+            not value or _parse_range_input(value) is not None
+        ):
+            chart_section.refresh()
 
     with page_shell():
         with ui.row().classes("w-full items-center justify-between"):
             ui.label("Beacon Data").classes("text-2xl font-bold")
             with ui.row().classes("items-center gap-4"):
+                with ui.row().classes("items-center gap-2") as custom_inputs:
+                    start_input, end_input = (
+                        ui.input(
+                            label,
+                            placeholder=RANGE_INPUT_PLACEHOLDER,
+                            on_change=lambda e, k=key: _on_custom_change(k, e.value),
+                        )
+                        .props(f'mask="{RANGE_INPUT_MASK}" dense debounce=600')
+                        .classes("w-48")
+                        for key, label in (
+                            ("start", "Start (UTC)"),
+                            ("end", "End (UTC)"),
+                        )
+                    )
+                custom_inputs.set_visibility(False)
                 ui.select(
-                    list(WINDOW_CHOICES),
-                    value=_window_label_for_hours(state["hours"]),
+                    [*WINDOW_CHOICES, CUSTOM_WINDOW],
+                    value=state["window"],
                     label="Chart window",
                     on_change=lambda e: _on_window_change(e.value),
                 ).classes("w-40")

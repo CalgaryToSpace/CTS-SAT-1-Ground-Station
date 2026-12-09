@@ -181,11 +181,13 @@ def _scan_beacons(
     *,
     packet_types: tuple[str, ...] = BEACON_PACKET_TYPES,
     since: datetime | None = None,
+    until: datetime | None = None,
 ) -> pl.LazyFrame | None:
     """Lazily scan `packet_types` beacons with a valid onboard-clock time
-    at/after `since`, with `BEACON_TIME_COLUMN` set to that time (a UTC
-    datetime). Every beacon counts -- live or replayed from storage, with or
-    without a valid CRC -- as long as its clock is set and plausible.
+    at/after `since` (and at/before `until`, if given), with
+    `BEACON_TIME_COLUMN` set to that time (a UTC datetime). Every beacon
+    counts -- live or replayed from storage, with or without a valid CRC --
+    as long as its clock is set and plausible.
 
     Filters are on the raw `unix_epoch_time_ms` (the same value the
     decoder's `utc_time` string is made from), so they push down into the
@@ -199,6 +201,8 @@ def _scan_beacons(
         MAX_VALID_EPOCH_MS,
         int((datetime.now(UTC) + _MAX_BEACON_CLOCK_AHEAD).timestamp() * 1000),
     )
+    if until is not None:
+        max_ms = min(max_ms, int(until.timestamp() * 1000))
     min_ms = 1 if since is None else int(since.timestamp() * 1000)
     return lf.filter(
         pl.col("packet_type").is_in(packet_types) & epoch_ms.is_between(min_ms, max_ms)
@@ -215,9 +219,11 @@ def load_packet_counts_per_window(
     path: Path = DEFAULT_PARQUET_PATH,
     *,
     since: datetime | None = None,
+    until: datetime | None = None,
     every: timedelta,
 ) -> pl.DataFrame:
-    """Decoded packet counts (any type) received at/after `since`, bucketed
+    """Decoded packet counts (any type) received at/after `since` (and
+    at/before `until`, if given), bucketed
     into `every`-wide windows of `received_at` and split by `packet_type`.
 
     One row per non-empty `(window_start, packet_type)` pair, oldest window
@@ -238,6 +244,8 @@ def load_packet_counts_per_window(
     lf = lf.select("received_at", "packet_type")
     if since is not None:
         lf = lf.filter(pl.col("received_at") >= since)
+    if until is not None:
+        lf = lf.filter(pl.col("received_at") <= until)
     return (
         lf.group_by(
             window_start=pl.col("received_at").dt.truncate(every),
@@ -256,17 +264,21 @@ def _dedupe_by_beacon_time(lf: pl.LazyFrame) -> pl.LazyFrame:
 
 @cached(TTLCache(maxsize=3, ttl=_CACHE_TTL_SECONDS), lock=threading.Lock())
 def load_beacon_window(
-    path: Path = DEFAULT_PARQUET_PATH, *, since: datetime | None = None
+    path: Path = DEFAULT_PARQUET_PATH,
+    *,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> pl.DataFrame:
     """Beacon packets (any beacon type, live or stored) whose onboard clock
-    (`BEACON_TIME_COLUMN`) is at/after `since`, oldest first, one row per
+    (`BEACON_TIME_COLUMN`) is at/after `since` (and at/before `until`, if
+    given), oldest first, one row per
     onboard time (see `_dedupe_by_beacon_time`).
 
     Both the packet-type and time filters are applied on the lazy frame
     before `.collect()`, so only beacon rows in the requested window are ever
     materialized.
     """
-    lf = _scan_beacons(path, since=since)
+    lf = _scan_beacons(path, since=since, until=until)
     if lf is None:
         return pl.DataFrame()
     return _dedupe_by_beacon_time(lf).collect()
