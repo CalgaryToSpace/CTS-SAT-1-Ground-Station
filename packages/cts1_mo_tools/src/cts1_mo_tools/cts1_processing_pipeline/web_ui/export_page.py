@@ -450,7 +450,7 @@ def _duckdb_section(
                 base_url,
                 selected,
                 urls,
-                list_columns=list_columns.value,
+                list_columns=bool(list_columns.value),
                 include_lineage_columns=options.include_lineage_columns,
                 start=_parse_range_input(time_state["start"]),
                 end=_parse_range_input(time_state["end"]),
