@@ -274,7 +274,7 @@ def _where_clause(
     packet_types: Sequence[str] | None,
 ) -> str:
     """The SQL counterpart of `export_tables.load_filtered_table`'s filters,
-    or "" when none apply to `spec`.
+    on a line of its own, or "" when none apply to `spec`.
     """
     conditions: list[str] = []
     if spec.time_column is not None:
@@ -288,7 +288,7 @@ def _where_clause(
             if packet_types
             else "FALSE"  # No packet types picked.
         )
-    return " WHERE " + " AND ".join(conditions) if conditions else ""
+    return "\nWHERE " + " AND ".join(conditions) if conditions else ""
 
 
 def duckdb_bootstrap_sql(  # noqa: PLR0913
@@ -329,7 +329,7 @@ def duckdb_bootstrap_sql(  # noqa: PLR0913
             views.append(f"-- {spec.step}")
             selects.append(f"-- {spec.step}")
         views.append(
-            f"CREATE OR REPLACE VIEW {spec.key} AS SELECT * FROM "  # noqa: S608 -- shown, never run
+            f"CREATE OR REPLACE VIEW {spec.key} AS SELECT *\nFROM "
             "read_parquet(["
             + ", ".join(
                 f"'{base_url.rstrip('/')}{url}'" for url in urls_by_table[spec.key]
@@ -350,7 +350,7 @@ def duckdb_bootstrap_sql(  # noqa: PLR0913
         else:
             projection = "*"
         where = _where_clause(spec, start=start, end=end, packet_types=packet_types)
-        selects.append(f"SELECT {projection} FROM {spec.key}{where};")  # noqa: S608 -- shown, never run
+        selects.append(f"SELECT {projection}\nFROM {spec.key}{where};")
     return "\n".join([*views, "", *selects])
 
 

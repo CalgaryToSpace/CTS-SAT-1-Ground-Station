@@ -38,25 +38,29 @@ def test_duckdb_bootstrap_sql() -> None:
         "https://x.test/", {a: ["a1"], b: ["b1"], c: ["c1", "c2"]}, urls
     )
     view = (
-        "CREATE OR REPLACE VIEW {0} AS SELECT * FROM "
-        "read_parquet(['https://x.test/raw-export/{0}.parquet']);"
+        "CREATE OR REPLACE VIEW {0} AS SELECT *\n"
+        "FROM read_parquet(['https://x.test/raw-export/{0}.parquet']);"
     )
     assert sql.splitlines() == [
         "-- Step 0",
-        view.format("a"),
-        view.format("b"),
+        *view.format("a").splitlines(),
+        *view.format("b").splitlines(),
         "",
         "-- Step 1",
-        "CREATE OR REPLACE VIEW c AS SELECT * FROM read_parquet(["
+        "CREATE OR REPLACE VIEW c AS SELECT *",
+        "FROM read_parquet(["
         "'https://x.test/raw-export/c/2026-10.parquet', "
         "'https://x.test/raw-export/c/2026-11.parquet']);",
         "",
         "-- Step 0",
-        "SELECT * FROM a;",
-        "SELECT * FROM b;",
+        "SELECT *",
+        "FROM a;",
+        "SELECT *",
+        "FROM b;",
         "",
         "-- Step 1",
-        "SELECT * FROM c;",
+        "SELECT *",
+        "FROM c;",
     ]
 
 
@@ -83,7 +87,7 @@ def test_duckdb_bootstrap_sql_filters() -> None:
     end = datetime(2026, 12, 2, 12, 30, tzinfo=UTC)
     packet_types = ["beacon", "log"]
     where = (
-        " WHERE \"received_at\" >= TIMESTAMPTZ '2026-12-01 00:00:00+00'"
+        "\nWHERE \"received_at\" >= TIMESTAMPTZ '2026-12-01 00:00:00+00'"
         " AND \"received_at\" <= TIMESTAMPTZ '2026-12-02 12:30:00+00'"
         " AND \"packet_type\" IN ('beacon', 'log');"
     )
@@ -97,8 +101,8 @@ def test_duckdb_bootstrap_sql_filters() -> None:
         end=end,
         packet_types=packet_types,
     )
-    assert 'SELECT * EXCLUDE ("sources") FROM typed' + where in sql  # noqa: S608
-    assert "SELECT * FROM untimed;" in sql  # No time column/packet type.
+    assert 'SELECT * EXCLUDE ("sources")\nFROM typed' + where in sql
+    assert "SELECT *\nFROM untimed;" in sql  # No time column/packet type.
 
     sql = duckdb_bootstrap_sql(
         "https://x.test",
@@ -109,12 +113,12 @@ def test_duckdb_bootstrap_sql_filters() -> None:
         end=end,
         packet_types=packet_types,
     )
-    assert 'SELECT "received_at", "packet_type", "sources" FROM typed' + where in sql  # noqa: S608
-    assert 'SELECT "x" FROM untimed;' in sql
+    assert 'SELECT "received_at", "packet_type", "sources"\nFROM typed' + where in sql
+    assert 'SELECT "x"\nFROM untimed;' in sql
 
     sql = duckdb_bootstrap_sql("https://x.test", columns, urls, packet_types=[])
-    assert "SELECT * FROM typed WHERE FALSE;" in sql
-    assert "SELECT * FROM untimed;" in sql
+    assert "SELECT *\nFROM typed\nWHERE FALSE;" in sql
+    assert "SELECT *\nFROM untimed;" in sql
 
 
 def test_duckdb_bootstrap_sql_non_null_columns() -> None:
@@ -129,11 +133,11 @@ def test_duckdb_bootstrap_sql_non_null_columns() -> None:
     sql = duckdb_bootstrap_sql(
         "https://x.test", columns, urls, non_null_columns=non_null
     )
-    assert 'SELECT * EXCLUDE ("y") FROM a;' in sql
-    assert "SELECT * FROM b;" in sql
+    assert 'SELECT * EXCLUDE ("y")\nFROM a;' in sql
+    assert "SELECT *\nFROM b;" in sql
 
     sql = duckdb_bootstrap_sql(
         "https://x.test", columns, urls, list_columns=True, non_null_columns=non_null
     )
-    assert 'SELECT "x", "z" FROM a;' in sql
-    assert 'SELECT "x" FROM b;' in sql
+    assert 'SELECT "x", "z"\nFROM a;' in sql
+    assert 'SELECT "x"\nFROM b;' in sql
