@@ -115,3 +115,25 @@ def test_duckdb_bootstrap_sql_filters() -> None:
     sql = duckdb_bootstrap_sql("https://x.test", columns, urls, packet_types=[])
     assert "SELECT * FROM typed WHERE FALSE;" in sql
     assert "SELECT * FROM untimed;" in sql
+
+
+def test_duckdb_bootstrap_sql_non_null_columns() -> None:
+    a, b = (
+        TableSpec(key, "Step 0", "", "", None, has_packet_type=False)
+        for key in ("a", "b")
+    )
+    columns = {a: ["x", "y", "z"], b: ["x"]}
+    urls = {"a": ["/a.parquet"], "b": ["/b.parquet"]}
+    non_null = {"a": frozenset({"x", "z"}), "b": None}
+
+    sql = duckdb_bootstrap_sql(
+        "https://x.test", columns, urls, non_null_columns=non_null
+    )
+    assert 'SELECT * EXCLUDE ("y") FROM a;' in sql
+    assert "SELECT * FROM b;" in sql
+
+    sql = duckdb_bootstrap_sql(
+        "https://x.test", columns, urls, list_columns=True, non_null_columns=non_null
+    )
+    assert 'SELECT "x", "z" FROM a;' in sql
+    assert 'SELECT "x" FROM b;' in sql

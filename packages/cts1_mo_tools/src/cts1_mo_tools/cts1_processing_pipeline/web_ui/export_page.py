@@ -17,14 +17,14 @@ from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
 from typing import TYPE_CHECKING
 
 import polars as pl
-from nicegui import run, ui
+from nicegui import background_tasks, run, ui
 
 from . import export_tables
 from .export_raw import raw_export_url, raw_export_urls
 from .layout import page_shell
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
 # A flowchart of every table the pipeline produces and the step that
 # produces it -- kept in sync with `export_tables.TABLE_SPECS` and
@@ -301,6 +301,7 @@ def duckdb_bootstrap_sql(  # noqa: PLR0913
     start: datetime | None = None,
     end: datetime | None = None,
     packet_types: Sequence[str] | None = None,
+    non_null_columns: Mapping[str, frozenset[str] | None] | None = None,
 ) -> str:
     """DuckDB statements creating a view per table over its raw parquet
     download URLs (`urls_by_table`, by table key), then selecting from each
@@ -309,8 +310,10 @@ def duckdb_bootstrap_sql(  # noqa: PLR0913
 
     `columns_by_table` holds each table's full column list: selected one by
     one if `list_columns`, else as `*`. Lineage columns are left out (or
-    `EXCLUDE`d) unless `include_lineage_columns`. `packet_types` of None
-    means no packet-type filter; an empty list matches nothing.
+    `EXCLUDE`d) unless `include_lineage_columns`, as are the columns not in
+    `non_null_columns` (by table key; a None set keeps every column).
+    `packet_types` of None means no packet-type filter; an empty list
+    matches nothing.
     """
     if not columns_by_table:
         return "-- No exported tables selected."
@@ -333,11 +336,13 @@ def duckdb_bootstrap_sql(  # noqa: PLR0913
             )
             + "]);"
         )
-        excluded = (
-            []
-            if include_lineage_columns
-            else [c for c in all_columns if c in spec.lineage_columns]
-        )
+        kept = (non_null_columns or {}).get(spec.key)
+        excluded = [
+            c
+            for c in all_columns
+            if (not include_lineage_columns and c in spec.lineage_columns)
+            or (kept is not None and c not in kept)
+        ]
         if list_columns:
             projection = ", ".join(f'"{c}"' for c in all_columns if c not in excluded)
         elif excluded:
@@ -373,6 +378,17 @@ def _selected_packet_types(selected_types: dict[str, bool]) -> list[str] | None:
     return None if len(checked) == len(export_tables.PACKET_TYPES) else checked
 
 
+def _non_null_columns_by_table(
+    specs: Sequence[export_tables.TableSpec],
+    data_dir: Path,
+    packet_types: Sequence[str] | None,
+) -> dict[str, frozenset[str] | None]:
+    return {
+        spec.key: export_tables.non_null_columns(spec, data_dir, packet_types)
+        for spec in specs
+    }
+
+
 def _duckdb_section(
     data_dir: Path,
     selected_tables: dict[str, bool],
@@ -380,7 +396,7 @@ def _duckdb_section(
     time_state: dict[str, str | None],
     options: _ExportOptions,
 ) -> Callable[[], None]:
-    """Returns a callback re-rendering the SQL, for when the filters change."""
+    """Returns a callback regenerating the SQL, for when the filters change."""
     request = ui.context.client.request
     # Behind a TLS-terminating reverse proxy the app itself only sees http.
     scheme = request.headers.get("x-forwarded-proto", request.url.scheme)
@@ -397,34 +413,58 @@ def _duckdb_section(
         ui.label(
             "Paste into DuckDB to query the selected tables straight from this "
             "server (reads the ⚡ direct parquet download links), with the "
-            "time-range and packet-type filters and lineage-column choice "
-            "above applied."
+            "filters and column options above applied. Dropping irrelevant "
+            "columns ignores the time range here, so may keep a few columns "
+            "the export would drop."
         ).classes("text-caption text-grey")
         list_columns = ui.checkbox("List all columns instead of *")
+        code = ui.code("-- Generating...", language="sql").classes(
+            "w-full overflow-x-auto"
+        )
 
-        @ui.refreshable
-        def _code() -> None:
-            ui.code(
-                duckdb_bootstrap_sql(
-                    base_url,
-                    {
-                        spec: cols
-                        for spec, cols in columns.items()
-                        if selected_tables[spec.key]
-                    },
-                    urls,
-                    list_columns=list_columns.value,
-                    include_lineage_columns=options.include_lineage_columns,
-                    start=_parse_range_input(time_state["start"]),
-                    end=_parse_range_input(time_state["end"]),
-                    packet_types=_selected_packet_types(selected_types),
-                ),
-                language="sql",
-            ).classes("w-full overflow-x-auto")
+    # Bumped per regeneration, so a slow one finishing after a newer one
+    # doesn't overwrite it.
+    generation = 0
 
-        _code()
-        list_columns.on_value_change(_code.refresh)
-    return _code.refresh
+    async def _regenerate() -> None:
+        nonlocal generation
+        generation += 1
+        this_generation = generation
+        selected = {
+            spec: cols for spec, cols in columns.items() if selected_tables[spec.key]
+        }
+        packet_types = _selected_packet_types(selected_types)
+        non_null = None
+        if options.drop_null_columns:
+            # Off the event loop: the first call per table version reads
+            # every row (cached after that -- see `non_null_columns`).
+            non_null = await run.io_bound(
+                _non_null_columns_by_table, list(selected), data_dir, packet_types
+            )
+            if non_null is None:  # Only when the server's shutting down.
+                return
+        if this_generation != generation:
+            return
+        code.set_content(
+            duckdb_bootstrap_sql(
+                base_url,
+                selected,
+                urls,
+                list_columns=list_columns.value,
+                include_lineage_columns=options.include_lineage_columns,
+                start=_parse_range_input(time_state["start"]),
+                end=_parse_range_input(time_state["end"]),
+                packet_types=packet_types,
+                non_null_columns=non_null,
+            )
+        )
+
+    def _refresh() -> None:
+        background_tasks.create(_regenerate(), name="duckdb_bootstrap_sql")
+
+    list_columns.on_value_change(_refresh)
+    _refresh()
+    return _refresh
 
 
 @dataclass
@@ -464,8 +504,9 @@ def _options_section(options: _ExportOptions, on_change: Callable[[], None]) -> 
             ui.checkbox(
                 "Drop irrelevant columns (all-null after filtering)",
                 value=options.drop_null_columns,
-                on_change=lambda e: setattr(
-                    options, "drop_null_columns", bool(e.value)
+                on_change=lambda e: (
+                    setattr(options, "drop_null_columns", bool(e.value)),
+                    on_change(),
                 ),
             )
             ui.checkbox(

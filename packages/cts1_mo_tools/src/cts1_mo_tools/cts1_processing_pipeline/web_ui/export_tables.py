@@ -25,8 +25,10 @@ __all__ = [
     "TableSpec",
     "export_selected_tables",
     "load_filtered_table",
+    "non_null_columns",
 ]
 
+import functools
 import io
 import re
 import tempfile
@@ -39,6 +41,7 @@ import polars as pl
 import xlsxwriter  # pyright: ignore[reportMissingTypeStubs]
 
 from cts1_mo_tools.cts1_decode_satnogs_packets import PACKET_TYPE_ENUM
+from cts1_mo_tools.cts1_processing_pipeline import partitions
 from cts1_mo_tools.cts1_processing_pipeline.common import (
     connect_duckdb,
     drop_timezones_for_excel,
@@ -422,6 +425,85 @@ def _drop_all_null_columns(df: pl.DataFrame) -> pl.DataFrame:
     null_counts = df.null_count().row(0, named=True)
     keep_columns = [name for name, count in null_counts.items() if count < df.height]
     return df.select(keep_columns)
+
+
+def non_null_columns(
+    spec: TableSpec, data_dir: Path, packet_types: Sequence[str] | None
+) -> frozenset[str] | None:
+    """The columns of `spec`'s table holding a value in at least one row --
+    of one of `packet_types`, if given and `spec.has_packet_type`.
+
+    A cheap stand-in for which columns `load_filtered_table`'s
+    `drop_all_null_columns` would keep, for the DuckDB bootstrap SQL (which
+    is regenerated on every filter change): it ignores the time filter, so
+    it can be cached per file version rather than per filter set. Hence it
+    may keep a column that the export would drop, but never the reverse.
+
+    None (keep every column) if the table doesn't exist yet, or no rows
+    match -- the export keeps every column of an empty table too.
+    """
+    path = data_dir / spec.filename
+    if not path.exists():
+        return None
+    by_packet_type = _non_null_columns_by_packet_type(
+        path,
+        has_packet_type=spec.has_packet_type,
+        skip_columns=spec.lineage_columns,
+        version=_file_version(path),
+    )
+    if spec.has_packet_type and packet_types is not None:
+        groups = [by_packet_type.get(t, frozenset[str]()) for t in packet_types]
+    else:
+        groups = list(by_packet_type.values())
+    return frozenset[str]().union(*groups) or None
+
+
+def _file_version(path: Path) -> tuple[tuple[str, int, int], ...]:
+    """Changes whenever the pipeline rewrites `path` (a file, or a
+    month-partitioned directory -- see `partitions`)."""
+    if path.is_dir():
+        return tuple(
+            (month, mtime_ns, size)
+            for month, (mtime_ns, size) in partitions.signatures(path).items()
+        )
+    stat = path.stat()
+    return (("", stat.st_mtime_ns, stat.st_size),)
+
+
+@functools.lru_cache(maxsize=2 * len(TABLE_SPECS))
+def _non_null_columns_by_packet_type(
+    path: Path,
+    *,
+    has_packet_type: bool,
+    skip_columns: tuple[str, ...],
+    version: tuple[tuple[str, int, int], ...],  # noqa: ARG001 -- only part of the cache key
+) -> dict[str | None, frozenset[str]]:
+    """Each packet type's columns holding a value in at least one of its
+    rows (one None group for a table without `packet_type`). Reads every
+    row, streamed -- hence `non_null_columns` caching it per file version.
+
+    `skip_columns` (the huge lineage columns) aren't read, just counted as
+    holding values: they're never all-null in practice.
+    """
+    lf = pl.scan_parquet(path)
+    lf = lf.drop(skip_columns, strict=False)
+    kept = frozenset(skip_columns)
+    if has_packet_type:
+        df = (
+            lf.group_by("packet_type")
+            .agg(pl.all().is_not_null().any())
+            .collect(engine="streaming")
+        )
+        return {
+            row.pop("packet_type"): kept
+            | {"packet_type"}
+            | {c for c, v in row.items() if v}
+            for row in df.iter_rows(named=True)
+        }
+    df = lf.select(pl.all().is_not_null().any()).collect(engine="streaming")
+    if df.is_empty():
+        return {}
+    return {None: kept | {c for c, v in df.row(0, named=True).items() if v}}
 
 
 def load_filtered_table(  # noqa: PLR0913
