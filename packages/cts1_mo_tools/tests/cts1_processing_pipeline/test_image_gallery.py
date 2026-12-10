@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import io
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import downlinked_files
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from PIL import Image
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -128,3 +132,78 @@ def test_capture_metadata_adcs_errors(adcs: str, expected: object) -> None:
     assert sections["ADCS"] == expected
     assert ("Lighting", "q - ?") in sections["Capture"]
     assert ("Time sync", "NONE (N), never synced") in sections["Capture"]
+
+
+def test_gallery_filters(tmp_path: Path) -> None:
+    whole_jpg = b"\xff\xd8\xff\xda" + b"scan" + b"\xff\xd9" + b"\x00" * 4
+    files = [
+        # key, jpeg bytes, is_complete, sha256_verified
+        ("whole", whole_jpg, True, True),
+        ("cut_by_camera", b"\xff\xd8\xff\xda" + b"scan" + b"\x00" * 4, True, None),
+        ("no_scan", b"\xff\xd8\xff\xd9", True, None),
+        ("partial_downlink", whole_jpg, False, None),
+        ("bad_sha", whole_jpg, True, False),
+    ]
+    pl.DataFrame(
+        {
+            "file_key": [key for key, *_ in files],
+            "file_path": [f"{key}.jpg" for key, *_ in files],
+            "file_timestamp": [None] * len(files),
+            "is_complete": [complete for *_, complete, _ in files],
+            "sha256_verified": pl.Series(
+                [verified for *_, verified in files], dtype=pl.Boolean
+            ),
+            "preview_media_type": ["image/jpeg"] * len(files),
+            "preview_image": pl.Series([None] * len(files), dtype=pl.Binary),
+            "data": [data for _, data, *_ in files],
+            "segments": ["[]"] * len(files),
+        }
+    ).write_parquet(tmp_path / "downlinked_files.parquet")
+
+    images = downlinked_files.load_gallery_images(tmp_path).with_columns(
+        sun_elevation_deg=pl.Series([10.0, -10.0, 0.0, None, -1.0])
+    )
+
+    def keys(lighting: str, *, complete_only: bool) -> list[str]:
+        return downlinked_files.filter_gallery_images(
+            images, lighting, complete_only=complete_only
+        )["file_key"].to_list()
+
+    assert keys("All", complete_only=True) == ["whole"]
+    assert keys("All", complete_only=False) == [key for key, *_ in files]
+    # Undated (no Sun elevation) is in neither.
+    assert keys("Day", complete_only=False) == ["whole", "no_scan"]
+    assert keys("Night", complete_only=False) == ["cut_by_camera", "bad_sha"]
+
+
+def test_preview_enhance(tmp_path: Path) -> None:
+    # A dark night photo: a faint stripe on near-black.
+    dark = Image.new("RGB", (64, 64), (10, 12, 10))
+    dark.paste((30, 40, 30), (20, 0, 40, 64))
+    jpg = io.BytesIO()
+    dark.save(jpg, "JPEG")
+    pl.DataFrame(
+        {
+            "file_key": ["a", "b"],
+            "file_path": ["a.jpg", "b.jpg"],
+            "is_complete": [True, True],
+            "sha256_verified": pl.Series([None, None], dtype=pl.Boolean),
+            "preview_media_type": ["image/jpeg"] * 2,
+            "preview_image": pl.Series([None, None], dtype=pl.Binary),
+            "data": [jpg.getvalue(), b"\xff\xd8 not decodable"],
+        }
+    ).write_parquet(tmp_path / "downlinked_files.parquet")
+    app = FastAPI()
+    downlinked_files.register_downlinked_file_routes(app, tmp_path)
+    client = TestClient(app)
+
+    as_is = client.get(downlinked_files.file_preview_url("a"))
+    enhanced = client.get(downlinked_files.file_preview_url("a", enhance=True))
+
+    assert as_is.content == jpg.getvalue()
+    stripe = Image.open(io.BytesIO(enhanced.content)).convert("L").getpixel((30, 32))
+    assert isinstance(stripe, int)
+    assert stripe > 200  # stretched from ~35 to near white
+    # Too damaged to enhance: served as-is.
+    broken = client.get(downlinked_files.file_preview_url("b", enhance=True))
+    assert broken.content == b"\xff\xd8 not decodable"

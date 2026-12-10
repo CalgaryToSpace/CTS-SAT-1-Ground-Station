@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     import polars as pl
+    from nicegui.events import ValueChangeEventArguments
 
 SATELLITE_FILES_PATH = "/satellite-files"
 IMAGE_GALLERY_PATH = "/image-gallery"
@@ -150,8 +151,20 @@ def _status_cell_slot() -> str:
 
 # -- Gallery -------------------------------------------------------------------
 
+_ENHANCE_TOOLTIP = (
+    "Stretch the brightness hard, to see aurora and city lights in night photos."
+)
 
-def _gallery_card(images: pl.DataFrame | None, order: str, *, descending: bool) -> None:
+
+def _gallery_card(  # noqa: PLR0913 -- one per gallery control
+    images: pl.DataFrame | None,
+    order: str,
+    *,
+    descending: bool,
+    lighting: str,
+    complete_only: bool,
+    enhance: bool,
+) -> None:
     with ui.card().classes("w-full"):
         if images is None:
             _loading()
@@ -160,17 +173,22 @@ def _gallery_card(images: pl.DataFrame | None, order: str, *, descending: bool) 
             _not_run_yet("step_11")
             return
 
+        shown = downlinked_files.filter_gallery_images(
+            images, lighting, complete_only=complete_only
+        )
         with ui.element("div").classes(
             "w-full grid gap-3 grid-cols-[repeat(auto-fill,minmax(180px,1fr))]"
         ):
             for row in downlinked_files.sort_gallery_images(
-                images, order, descending=descending
+                shown, order, descending=descending
             ).to_dicts():
-                _gallery_tile(row)
-        ui.label(f"{len(images):,} image(s).").classes("text-caption text-grey")
+                _gallery_tile(row, enhance=enhance)
+        ui.label(f"{len(shown):,} of {len(images):,} image(s).").classes(
+            "text-caption text-grey"
+        )
 
 
-def _gallery_tile(row: dict[str, Any]) -> None:
+def _gallery_tile(row: dict[str, Any], *, enhance: bool) -> None:
     status = downlinked_files.status_text(row)
     with (
         ui.link(target=file_page_url(row["file_key"])).classes(
@@ -178,9 +196,11 @@ def _gallery_tile(row: dict[str, Any]) -> None:
         ),
         ui.card().tight().classes("w-full h-full hover:shadow-lg"),
     ):
-        ui.image(downlinked_files.file_preview_url(row["file_key"])).props(
-            'loading="lazy" fit="contain" no-spinner'
-        ).classes("w-full bg-grey-2").style(f"height: {GALLERY_THUMBNAIL_HEIGHT_PX}px")
+        ui.image(
+            downlinked_files.file_preview_url(row["file_key"], enhance=enhance)
+        ).props('loading="lazy" fit="contain" no-spinner').classes(
+            "w-full bg-grey-2"
+        ).style(f"height: {GALLERY_THUMBNAIL_HEIGHT_PX}px")
         with ui.column().classes("p-2 gap-0 w-full"):
             ui.label(row["file_path"]).classes("text-sm font-medium break-all")
             if timestamp := row["file_timestamp"]:
@@ -441,12 +461,27 @@ def _preview_section(file: downlinked_files.DownlinkedFile) -> None:
         with ui.card().classes("w-full"):
             ui.label(row["preview_label"]).classes("text-lg font-bold")
             url = downlinked_files.file_preview_url(row["file_key"])
-            ui.image(url).props("fit=contain").classes("max-w-full").style(
-                "max-height: 80vh"
+            image = (
+                ui.image(url)
+                .props("fit=contain")
+                .classes("max-w-full")
+                .style("max-height: 80vh")
             )
-            ui.button("Open image", icon="open_in_new").props(
-                f'type=a href="{url}" target=_blank flat dense'
-            )
+            with ui.row().classes("items-center gap-4"):
+                open_button = ui.button("Open image", icon="open_in_new").props(
+                    f'type=a href="{url}" target=_blank flat dense'
+                )
+
+                def _enhance(e: ValueChangeEventArguments) -> None:
+                    url = downlinked_files.file_preview_url(
+                        row["file_key"], enhance=bool(e.value)
+                    )
+                    image.set_source(url)
+                    open_button.props(f'href="{url}"')
+
+                ui.switch("Enhance contrast", on_change=_enhance).tooltip(
+                    _ENHANCE_TOOLTIP
+                )
     if row["content_kind"] == "text":
         text = (
             file.data[:TEXT_PREVIEW_BYTES]
@@ -732,7 +767,14 @@ def build_image_gallery_page(data_dir: Path) -> None:
 
     @ui.refreshable
     def content(images: pl.DataFrame | None) -> None:
-        _gallery_card(images, sort_select.value, descending=direction_select.value)
+        _gallery_card(
+            images,
+            sort_select.value,
+            descending=direction_select.value,
+            lighting=lighting_select.value,
+            complete_only=bool(complete_switch.value),
+            enhance=bool(enhance_switch.value),
+        )
 
     async def _reload() -> None:
         images = await run.io_bound(downlinked_files.load_gallery_images, data_dir)
@@ -755,6 +797,27 @@ def build_image_gallery_page(data_dir: Path) -> None:
                     label="Direction",
                     on_change=lambda _: content.refresh(),
                 ).classes("w-36")
+                lighting_select = (
+                    ui.select(
+                        list(downlinked_files.GALLERY_LIGHTING),
+                        value="All",
+                        label="Day/night",
+                        on_change=lambda _: content.refresh(),
+                    )
+                    .classes("w-32")
+                    .tooltip(
+                        "Whether the Sun was up under the satellite when the "
+                        "image was captured."
+                    )
+                )
+                complete_switch = ui.switch(
+                    "Complete only", on_change=lambda _: content.refresh()
+                ).tooltip(
+                    "Hide images not fully downlinked, or cut short by the camera."
+                )
+                enhance_switch = ui.switch(
+                    "Enhance contrast", on_change=lambda _: content.refresh()
+                ).tooltip(_ENHANCE_TOOLTIP)
                 ui.button("View on Globe", icon="open_in_new").props(
                     f'type=a href="{GLOBE_VIEWER_URL}" target=_blank flat'
                 )
