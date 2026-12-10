@@ -57,6 +57,7 @@ export default {
       // the last one for `selectedIds`.
       onselection: (ws, x1, y1, x2, y2) => {
         this.selectedRows = [Math.min(y1, y2), Math.max(y1, y2)];
+        this.selectedCols = [Math.min(x1, x2), Math.max(x1, x2)];
       },
       // Apply any server update held back while this cell was being edited
       // -- after the edit's own change event, once its editor's gone.
@@ -223,6 +224,13 @@ export default {
         ws.parent.ignoreEvents = false;
         this.lockRows();
         this.autosize();
+        // Show the (kept) selection again: a rebuild or a click outside the
+        // sheet (Jspreadsheet resets on those) hid it.
+        if (this.selectedRows && this.selectedCols) {
+          const [y1, y2] = this.selectedRows;
+          const [x1, x2] = this.selectedCols;
+          ws.updateSelectionFromCoords(x1, y1, x2, y2);
+        }
       }
     },
 

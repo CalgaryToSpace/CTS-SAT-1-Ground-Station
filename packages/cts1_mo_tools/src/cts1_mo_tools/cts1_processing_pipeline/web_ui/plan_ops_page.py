@@ -130,6 +130,11 @@ def _pass_key(p: overpasses.Overpass) -> str:
     return plan_ops.format_time(p.aos.replace(second=0, microsecond=0))
 
 
+_KEEP_SELECTION = "(e) => e.stopPropagation()"
+"""For a `mousedown` outside the sheet: don't let it reach the document, where
+Jspreadsheet would clear the sheet's selection (that the toolbar acts on)."""
+
+
 def _build_planner(  # noqa: C901, PLR0915
     data_dir: Path, users_file: Path, user: str
 ) -> None:
@@ -180,6 +185,7 @@ def _build_planner(  # noqa: C901, PLR0915
         ui.row()
         .classes("w-full items-center gap-1 no-wrap rounded px-1")
         .style("background: rgba(128, 128, 128, 0.12)")  # Light and dark mode.
+        .on("mousedown", js_handler=_KEEP_SELECTION)
     ):
         undo = _tool(
             "Undo",
@@ -202,9 +208,10 @@ def _build_planner(  # noqa: C901, PLR0915
         with ui.dropdown_button("Export", icon="download", auto_close=True).props(
             "flat dense no-caps"
         ):
-            download = ui.menu_item("Download agenda")
-            copy = ui.menu_item("Copy table")
-            excel = ui.menu_item("Download Excel")
+            download, copy, excel = (
+                ui.menu_item(text).on("mousedown", js_handler=_KEEP_SELECTION)
+                for text in ("Download agenda", "Copy table", "Download Excel")
+            )
         autopop = _tool("Auto-populate…", "auto_fix_high")
 
     sheet = PlanSheet(_SHEET_COLUMNS)
@@ -244,7 +251,9 @@ def _build_planner(  # noqa: C901, PLR0915
         move_to.clear()
         with move_to:
             for key, label in ({_LATER: "Uplink later"} | options).items():
-                ui.menu_item(label, on_click=lambda _, key=key: _move(key))
+                ui.menu_item(label, on_click=lambda _, key=key: _move(key)).on(
+                    "mousedown", js_handler=_KEEP_SELECTION
+                )
         shown[:] = [
             c
             | {
