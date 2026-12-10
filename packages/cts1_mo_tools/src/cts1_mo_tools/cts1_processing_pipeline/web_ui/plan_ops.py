@@ -21,7 +21,6 @@ __all__ = [
     "build_pass_agenda",
     "check_command",
     "check_login",
-    "dark_region_photo_rows",
     "downlink_all_rows",
     "downlink_targets",
     "load_incomplete_files",
@@ -29,6 +28,8 @@ __all__ = [
     "load_satnogs_windows",
     "load_users",
     "missing_chunk_targets",
+    "place_photo_rows",
+    "region_photo_rows",
     "repeats_needed",
     "reset_training_plan",
     "satnogs_downlink_rows",
@@ -43,20 +44,24 @@ __all__ = [
 import csv
 import hmac
 import io
+import itertools
 import json
 import math
 import re
 import sqlite3
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import numpy as np
 import openpyxl
 import polars as pl
+import satkit as sk
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
+from cts1_mo_tools import adcs_pointing as pointing
 from cts1_mo_tools import cts1_plan_mpi_ops as mpi_ops
 from cts1_mo_tools import magcoords as mc
 from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import ByteStatus
@@ -79,10 +84,8 @@ from cts1_mo_tools.cts1_spreadsheet_to_agenda import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Iterable
+    from collections.abc import Callable, Generator, Iterable
     from pathlib import Path
-
-    import satkit as sk
 
 DB_FILENAME: Final = "plan_ops.sqlite"
 TRAINING_DB_FILENAME: Final = "plan_ops_training.sqlite"
@@ -991,72 +994,346 @@ def downlink_all_rows(  # noqa: PLR0913
     return rows
 
 
-def _parse_range(text: str | None) -> tuple[float, float] | None:
-    """`"<a> to <b>"`, ascending; None for a blank one (anywhere)."""
-    if not text or not text.strip():
-        return None
-    return tuple(sorted(mpi_ops._split_range(text)))  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportReturnType]
+def _sun_itrf_unit(times: list[datetime]) -> np.ndarray:
+    """Unit vectors towards the Sun, Earth-fixed, at each time."""
+    sk_times = [sk.time.from_datetime(t) for t in times]
+    q_gcrf2itrf = sk.frametransform.qgcrf2itrf(sk_times)
+    # One time gives one, not a list -- whatever satkit's stubs say.
+    if not isinstance(q_gcrf2itrf, list):  # pyright: ignore[reportUnnecessaryIsInstance]
+        q_gcrf2itrf = [q_gcrf2itrf]
+    sun = np.array(
+        [
+            q * s
+            for q, s in zip(
+                q_gcrf2itrf, np.atleast_2d(sk.sun.pos_gcrf(sk_times)), strict=True
+            )
+        ]
+    )
+    return sun / np.linalg.norm(sun, axis=1, keepdims=True)
 
 
-def dark_region_photo_rows(  # noqa: PLR0913
-    tle: sk.TLE,
-    start: datetime,
-    end: datetime,
-    *,
-    latitude_range: str | None,
-    longitude_range: str | None,
-    every_sec: float,
-    eclipse_start: Literal["penumbra", "umbra"] = "penumbra",
-    setup_lead_sec: float = 30,
+def _sun_elevation_deg(
+    sun_unit: np.ndarray, lat_deg: float | np.ndarray, lon_deg: float | np.ndarray
+) -> np.ndarray:
+    """The Sun's elevation seen from the ground at (lat, lon)."""
+    return np.degrees(
+        np.arcsin(np.sum(pointing.up_vector(lat_deg, lon_deg) * sun_unit, axis=-1))
+    )
+
+
+def _camera_mode(sun_elevation_deg: float) -> str:
+    """Camera mode for a target with the Sun at this elevation: day, twilight
+    ("m", as for penumbra) or night."""
+    if sun_elevation_deg >= 0:
+        return "d"
+    return "m" if sun_elevation_deg >= -6 else "n"  # noqa: PLR2004 -- civil twilight
+
+
+@dataclass(frozen=True, slots=True)
+class _Capture:
+    at: datetime
+    target: str
+    """Its tracking-reference command."""
+    camera_mode: str
+    about: str
+    """What it's of, for the notes."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Timing:
+    setup_lead_sec: float = 30
+    """camera_setup -> capture."""
+    retarget_after_sec: float = 15
+    """capture -> the next capture's target."""
+    mode_lead_sec: float = 60
+    """Tracking mode -> first capture (its target 5 s before that)."""
+    min_gap_sec: float = 5
+    """Between any two commands."""
+
+
+def _tracking_pass_rows(
+    captures: list[_Capture],
+    sunlit_after: Callable[[datetime], datetime],
+    timing: _Timing,
 ) -> list[dict[str, Any]]:
-    """A capture every `every_sec` while the satellite's over the region (by
-    geographic latitude/longitude) in Earth's shadow -- from `eclipse_start`
-    -- between `start` and `end`, each with its own `camera_setup`,
-    `setup_lead_sec` before it, and the camera mode for its lighting.
-    """
+    """One pass of tracked photos: the first target, tracking mode, then a
+    setup and capture each (each next target just after the capture before),
+    and sun tracking again once `sunlit_after` the last capture's setup lead."""
+    s = timedelta(seconds=1)
+    rows: list[tuple[datetime, str, str]] = []
+    for i, c in enumerate(captures):
+        if i == 0:
+            mode_at = c.at - timing.mode_lead_sec * s
+            rows.append(
+                (mode_at - timing.min_gap_sec * s, c.target, f"Aim at {c.about}")
+            )
+            rows.append((mode_at, pointing.TRACKING_MODE_COMMAND, "Point tracking"))
+        else:
+            rows.append(
+                (
+                    captures[i - 1].at + timing.retarget_after_sec * s,
+                    c.target,
+                    f"Aim at {c.about}",
+                )
+            )
+        location = c.at.strftime(CAMERA_FILENAME_FORMAT)
+        rows.append(
+            (
+                c.at - timing.setup_lead_sec * s,
+                CAMERA_SETUP_COMMAND,
+                f"Set up camera for {location}",
+            )
+        )
+        rows.append(
+            (
+                c.at,
+                f"{mpi_ops.CAMERA_CAPTURE_PREFIX}{location};{c.camera_mode})",
+                f"Photo of {c.about}",
+            )
+        )
+    rows.append(
+        (
+            sunlit_after(captures[-1].at + timing.setup_lead_sec * s),
+            pointing.SUN_TRACKING_MODE_COMMAND,
+            "Sun tracking, out of eclipse",
+        )
+    )
+    return [
+        {"mode": "Single", "tsexec_start": format_time(t), "telecommand": c, "notes": n}
+        for t, c, n in rows
+    ]
+
+
+def _check_tracking_rows(rows: list[dict[str, Any]], min_gap_sec: float) -> None:
+    """Raise ValueError on commands closer than `min_gap_sec`, or a control
+    mode the same as the one before (it's kept, so that'd be redundant)."""
+    times = [parse_stored_time(r["tsexec_start"]) for r in rows]
+    for (a, ra), (b, rb) in itertools.pairwise(zip(times, rows, strict=True)):
+        if (b - a).total_seconds() < min_gap_sec:
+            msg = (
+                f"Commands under {min_gap_sec:g} s apart: {ra['telecommand']} at "
+                f"{a:%H:%M:%S}, {rb['telecommand']} at {b:%H:%M:%S}."
+            )
+            raise ValueError(msg)
+    modes = [
+        r["telecommand"] for r in rows if "attitude_control_mode" in r["telecommand"]
+    ]
+    for a, b in itertools.pairwise(modes):
+        if a == b:
+            msg = f"Control mode set twice in a row: {a}"
+            raise ValueError(msg)
+
+
+def _ephemeris(
+    tle: sk.TLE, start: datetime, end: datetime, *, magnetic: bool
+) -> tuple[list[datetime], mpi_ops.Ephemeris]:
+    """Every second from `start` to `end` (magnetic coordinates only roughly,
+    unless `magnetic`)."""
     step = timedelta(seconds=mpi_ops.TIME_STEP_SEC)
     times = [start + i * step for i in range(int((end - start) / step) + 1)]
     eph = mpi_ops.propagate(
         tle,
         times,
         mc.IgrfModel.at_year(start.year),
-        mag_step_samples=mpi_ops.MAG_STEP_SAMPLES,
+        mag_step_samples=mpi_ops.MAG_STEP_SAMPLES if magnetic else len(times),
     )
-    dark: list[mpi_ops.Lighting] = (
-        ["umbra"] if eclipse_start == "umbra" else ["umbra", "penumbra"]
+    return times, eph
+
+
+def _sunlit_after(
+    tle: sk.TLE, times: list[datetime], eph: mpi_ops.Ephemeris
+) -> Callable[[datetime], datetime]:
+    def sunlit_after(t: datetime) -> datetime:
+        """The first time from `t` the satellite's in full sun -- past `times`'
+        end if need be (an eclipse is well under an orbit)."""
+        i = max(0, int((t - times[0]).total_seconds() / mpi_ops.TIME_STEP_SEC))
+        if i < len(times):
+            lit = np.flatnonzero(eph.sun_fraction[i:] >= 1)
+            if lit.size:
+                return times[i + int(lit[0])]
+        more_times, more = _ephemeris(tle, t, t + timedelta(hours=2), magnetic=False)
+        lit = np.flatnonzero(more.sun_fraction >= 1)
+        if not lit.size:
+            msg = f"No sunlight in the 2 h from {t:%Y-%m-%d %H:%M:%S}."
+            raise ValueError(msg)
+        return more_times[int(lit[0])]
+
+    return sunlit_after
+
+
+AURORA_REGIONS: Final = ("aurora", "steve")
+REGION_LABELS: Final = {"aurora": "Aurora", "steve": "STEVE"}
+
+
+def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
+    tle: sk.TLE,
+    start: datetime,
+    end: datetime,
+    *,
+    regions: tuple[str, ...] = AURORA_REGIONS,
+    hemispheres: tuple[mpi_ops.Hemisphere, ...] = ("north", "south"),
+    every_sec: float = 60,
+    night_sun_elevation_deg: float = -12,
+    merge_gap_sec: float = 60,
+    setup_lead_sec: float = 30,
+) -> list[dict[str, Any]]:
+    """Tracked photos of the aurora/STEVE right under the satellite: on each
+    nighttime crossing of `regions` (as `cts1_plan_mpi_ops` defines them; night
+    = ground Sun below `night_sun_elevation_deg` throughout), a capture every
+    `every_sec` while inside, each aimed at the sub-satellite point at its
+    region's emission height (`pointing.EMISSION_HEIGHT_KM`), its camera setup
+    `setup_lead_sec` before it. Crossings under `merge_gap_sec` apart, or in
+    the same eclipse, are one pass.
+
+    Raises:
+        ValueError: If `every_sec` is too short for the setup lead, or commands
+            would be too close (see `_check_tracking_rows`).
+    """
+    timing = _Timing(setup_lead_sec=setup_lead_sec)
+    shortest = setup_lead_sec + timing.retarget_after_sec + timing.min_gap_sec
+    if every_sec < shortest:
+        msg = (
+            f"Photo every must be at least {shortest:g} s with a "
+            f"{setup_lead_sec:g} s setup (the next target goes "
+            f"{timing.retarget_after_sec:g} s after a capture, then "
+            f"{timing.min_gap_sec:g} s to its setup)."
+        )
+        raise ValueError(msg)
+    times, eph = _ephemeris(tle, start, end, magnetic=True)
+    night = (
+        _sun_elevation_deg(_sun_itrf_unit(times), eph.latitude_deg, eph.longitude_deg)
+        < night_sun_elevation_deg
     )
-    lighting = mpi_ops.classify_lighting(eph.sun_fraction)
-    mask = np.isin(lighting, dark)
-    for values, bounds in (
-        (eph.latitude_deg, _parse_range(latitude_range)),
-        (eph.longitude_deg, _parse_range(longitude_range)),
-    ):
-        if bounds is not None:
-            mask &= (values >= bounds[0]) & (values <= bounds[1])
-    rows: list[dict[str, Any]] = []
-    for enter, exit_ in mpi_ops._mask_to_intervals(mask, times):  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
-        t = enter
-        while t <= exit_:
-            location = t.strftime(CAMERA_FILENAME_FORMAT)
-            mode = mpi_ops.CAMERA_AUTO_MODE[lighting[times.index(t)]]
-            rows.extend(
-                (
-                    {
-                        "mode": "Single",
-                        "tsexec_start": format_time(
-                            t - timedelta(seconds=setup_lead_sec)
-                        ),
-                        "telecommand": CAMERA_SETUP_COMMAND,
-                        "notes": f"Set up camera for {location}",
-                    },
-                    {
-                        "mode": "Single",
-                        "tsexec_start": format_time(t),
-                        "telecommand": f"{mpi_ops.CAMERA_CAPTURE_PREFIX}"
-                        f"{location};{mode})",
-                        "notes": "Picture over dark region",
-                    },
-                )
+    defaults = mpi_ops.Args()
+    crossings: list[tuple[datetime, datetime, str]] = []
+    for region in mpi_ops._build_regions(mpi_ops.Args(regions=regions)):  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+        for hemisphere in hemispheres:
+            for a, b in mpi_ops._mask_to_intervals(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+                mpi_ops.in_region_mask(region, hemisphere, eph), times
+            ):
+                ia, ib = times.index(a), times.index(b)
+                if (
+                    b - a
+                ).total_seconds() >= defaults.min_crossing_duration_sec and night[
+                    ia : ib + 1
+                ].all():
+                    crossings.append((a, b, region.name))
+    # One pass per stay in eclipse: a crossing under `merge_gap_sec` after
+    # another, or before sun tracking would resume after it, joins its pass
+    # (else its tracking mode would come before the last pass's sun tracking).
+    sunlit_after = _sunlit_after(tle, times, eph)
+    lead = timedelta(seconds=timing.mode_lead_sec + timing.min_gap_sec)
+    passes: list[list[tuple[datetime, datetime, str]]] = []
+    for c in sorted(crossings):
+        if passes and (
+            (c[0] - passes[-1][-1][1]).total_seconds() <= merge_gap_sec
+            or c[0] - lead
+            <= sunlit_after(
+                passes[-1][-1][1] + timedelta(seconds=timing.setup_lead_sec)
             )
+        ):
+            passes[-1].append(c)
+        else:
+            passes.append([c])
+
+    # Its first target and tracking mode go before the first capture.
+    earliest = start + lead
+    rows: list[dict[str, Any]] = []
+    for crossings_ in passes:
+        captures: list[_Capture] = []
+        t = crossings_[0][0]
+        while t <= crossings_[-1][1]:
+            inside = next((name for a, b, name in crossings_ if a <= t <= b), None)
+            if inside is None:  # Between crossings: on to the next one.
+                t = next(a for a, _, _ in crossings_ if a > t)
+                continue
+            if t >= earliest:
+                i = times.index(t)
+                lat, lon = float(eph.latitude_deg[i]), float(eph.longitude_deg[i])
+                height_km = pointing.EMISSION_HEIGHT_KM[inside]
+                captures.append(
+                    _Capture(
+                        at=t,
+                        target=pointing.tracking_reference_command(
+                            lat, lon, height_km * 1000
+                        ),
+                        camera_mode=mpi_ops.CAMERA_AUTO_MODE[
+                            mpi_ops.classify_lighting(eph.sun_fraction[i : i + 1])[0]
+                        ],
+                        about=(
+                            f"{REGION_LABELS[inside]} at {height_km:g} km below "
+                            f"({lat:.2f}, {lon:.2f})"
+                        ),
+                    )
+                )
             t += timedelta(seconds=every_sec)
+        if captures:
+            rows.extend(_tracking_pass_rows(captures, sunlit_after, timing))
+    rows.sort(key=lambda r: r["tsexec_start"])
+    _check_tracking_rows(rows, timing.min_gap_sec)
+    return rows
+
+
+def place_photo_rows(  # noqa: PLR0913
+    tle: sk.TLE,
+    start: datetime,
+    end: datetime,
+    *,
+    latitude_deg: float,
+    longitude_deg: float,
+    height_m: float = 0,
+    look_angle_deg: float = 0,
+    tolerance_deg: float = 5,
+    timing: _Timing = _Timing(),  # noqa: B008 -- frozen
+) -> list[dict[str, Any]]:
+    """A tracked photo of a place (geodetic, `height_m` above the ellipsoid)
+    seen `look_angle_deg` off nadir -- larger shows more of Earth's curve, up
+    to the horizon (~68 deg), past which there's space. On the first pass
+    between `start` and `end` that gets within `tolerance_deg` of it (as the
+    satellite approaches), else the pass that gets closest.
+
+    Raises:
+        ValueError: If the satellite never sees the place in that time.
+    """
+    times, eph = _ephemeris(tle, start, end, magnetic=False)
+    sat = pointing.geodetic_to_ecef_m(
+        eph.latitude_deg, eph.longitude_deg, eph.altitude_km * 1000
+    )
+    place = pointing.geodetic_to_ecef_m(latitude_deg, longitude_deg, height_m)
+    off_nadir = pointing.off_nadir_deg(sat, place)
+    visible = pointing.elevation_deg(place, latitude_deg, longitude_deg, sat) > 0
+    earliest = int(timing.mode_lead_sec + timing.min_gap_sec)
+    visible[:earliest] = False  # Room for its target and tracking mode first.
+
+    best: tuple[float, int] | None = None  # (miss, sample)
+    for a, b in mpi_ops._mask_to_intervals(visible, times):  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+        ia, ib = times.index(a), times.index(b)
+        closest = ia + int(np.argmin(off_nadir[ia : ib + 1]))
+        # While approaching: the sample nearest the asked-for angle.
+        i = ia + int(np.argmin(np.abs(off_nadir[ia : closest + 1] - look_angle_deg)))
+        miss = abs(float(off_nadir[i]) - look_angle_deg)
+        if best is None or miss < best[0]:
+            best = (miss, i)
+        if miss <= tolerance_deg:
+            break
+    if best is None:
+        msg = "The satellite never sees that place in the time range."
+        raise ValueError(msg)
+    i = best[1]
+    sun_el = float(
+        _sun_elevation_deg(_sun_itrf_unit([times[i]]), latitude_deg, longitude_deg)[0]
+    )
+    capture = _Capture(
+        at=times[i],
+        target=pointing.tracking_reference_command(
+            latitude_deg, longitude_deg, height_m
+        ),
+        camera_mode=_camera_mode(sun_el),
+        about=(
+            f"({latitude_deg:g}, {longitude_deg:g}) at {height_m:g} m, "
+            f"{float(off_nadir[i]):.0f} deg off nadir, Sun {sun_el:.0f} deg up there"
+        ),
+    )
+    rows = _tracking_pass_rows([capture], _sunlit_after(tle, times, eph), timing)
+    _check_tracking_rows(rows, timing.min_gap_sec)
     return rows

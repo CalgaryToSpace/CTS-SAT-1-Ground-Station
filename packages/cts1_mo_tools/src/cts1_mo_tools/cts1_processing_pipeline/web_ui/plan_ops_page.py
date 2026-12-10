@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 import polars as pl
 from nicegui import app, run, ui
 
+from cts1_mo_tools import adcs_pointing as pointing
 from cts1_mo_tools import cts1_tle_formatter
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import default_agenda_filename
 
@@ -678,7 +679,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             windows_tab = ui.tab("SatNOGS windows")
             downlink_tab = ui.tab("Downlink a missing chunk")
             all_tab = ui.tab("Downlink all missing files")
-            photo_tab = ui.tab("Photos over dark region")
+            region_photo_tab = ui.tab("Photos of aurora/STEVE")
+            place_photo_tab = ui.tab("Photo of a place")
         with ui.tab_panels(tabs, value=recipe_tab).classes("w-full") as panels:
             with ui.tab_panel(recipe_tab):
                 ui.label(
@@ -799,18 +801,89 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         row_key="ground_station",
                     ).classes("w-full")
                     score_table.props("dense virtual-scroll").style("height: 20rem")
-            with ui.tab_panel(photo_tab):
-                ui.label("Each capture in the time range with its own setup.").classes(
-                    "text-sm"
-                )
-                lat = ui.input("Latitude range", value="55 to 65").classes("w-full")
-                lon = ui.input("Longitude range (blank = any)", value="").classes(
-                    "w-full"
-                )
-                photo_every = ui.number("Every (s)", value=30, min=1).classes("w-full")
-                eclipse = ui.select(
-                    ["penumbra", "umbra"], value="penumbra", label="Dark from"
-                ).classes("w-full")
+            with ui.tab_panel(region_photo_tab):
+                ui.label(
+                    "On each nighttime crossing of the regions (as the MPI ops "
+                    "planner defines them), tracks the Aurora/STEVE right under "
+                    "the satellite and takes a photo every so often: target, point "
+                    "tracking, then a camera setup before each capture, the next "
+                    "target 15 s after it, and sun tracking again once out of "
+                    "eclipse. Aims at "
+                    + ", ".join(
+                        f"{plan_ops.REGION_LABELS[name]} {km:g} km up"
+                        for name, km in pointing.EMISSION_HEIGHT_KM.items()
+                    )
+                    + "."
+                ).classes("text-sm")
+                with ui.row().classes("w-full gap-4 no-wrap"):
+                    photo_regions = ui.select(
+                        plan_ops.REGION_LABELS,
+                        value=list(plan_ops.AURORA_REGIONS),
+                        multiple=True,
+                        label="Regions",
+                    ).classes("flex-1")
+                    photo_hemispheres = ui.select(
+                        ["north", "south"],
+                        value=["north", "south"],
+                        multiple=True,
+                        label="Hemispheres",
+                    ).classes("flex-1")
+                    photo_every = ui.number(
+                        "Photo every (s)", value=60, min=1, precision=0
+                    ).classes("flex-1")
+                    photo_setup_lead = (
+                        ui.number("Setup to capture (s)", value=30, min=0, precision=0)
+                        .classes("flex-1")
+                        .tooltip(
+                            "camera_setup this long before each capture. Photo "
+                            "every must be at least this + 20 s (the next target "
+                            "15 s after a capture, then 5 s)."
+                        )
+                    )
+                    night_sun = ui.number(
+                        "Night: Sun below (deg)", value=-12, max=0
+                    ).classes("flex-1")
+            with ui.tab_panel(place_photo_tab):
+                ui.label(
+                    "One tracked photo of a place, on the first pass in the time "
+                    "range that sees it at about the look angle (else the "
+                    "closest). Its notes say the angle it gets."
+                ).classes("text-sm")
+                with ui.row().classes("w-full gap-4 no-wrap"):
+                    place_lat = (
+                        ui.number(
+                            "Geodetic latitude (deg)", value=53.5, min=-90, max=90
+                        )
+                        .classes("flex-1")
+                        .tooltip(
+                            "WGS84, as on maps and GPS -- converted to the geocentric "
+                            "latitude the command takes"
+                        )
+                    )
+                    place_lon = ui.number(
+                        "Geodetic longitude (deg)", value=-113.5, min=-180, max=180
+                    ).classes("flex-1")
+                    place_height = (
+                        ui.number("Height above WGS84 ellipsoid (m)", value=0)
+                        .classes("flex-1")
+                        .tooltip(
+                            "Not sea level: the ellipsoid is within about 100 m "
+                            "of it (sea level at Edmonton is ~16 m below it). "
+                            "E.g. 110000 for green aurora."
+                        )
+                    )
+                with ui.row().classes("w-full gap-4 no-wrap items-center"):
+                    ui.label("Look angle (deg)").classes("text-sm")
+                    look_angle = (
+                        ui.slider(min=0, max=70, step=1, value=0)
+                        .classes("w-48")
+                        .props("label-always")
+                    )
+                    ui.label(
+                        "off straight down: 0 = overhead, "
+                        f"~{pointing.horizon_off_nadir_deg(500):.0f} = the horizon "
+                        "(Earth's curve and space behind)"
+                    ).classes("text-sm")
         count = ui.label().classes("text-sm")
 
         def _on(tab: ui.tab) -> bool:
@@ -949,17 +1022,32 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 return plan_ops.satnogs_downlink_rows(
                     plan_ops.load_satnogs_windows(data_dir, start, end), chunk.value
                 )
-            tle = overpasses.load_latest_tle(data_dir, overpasses.DEFAULT_NORAD_ID)
-            rows = await run.io_bound(
-                plan_ops.dark_region_photo_rows,
-                tle.to_satkit(),
-                start,
-                end,
-                latitude_range=lat.value or None,
-                longitude_range=lon.value or None,
-                every_sec=float(photo_every.value or 30),
-                eclipse_start=eclipse.value,
-            )
+            tle = overpasses.load_latest_tle(
+                data_dir, overpasses.DEFAULT_NORAD_ID
+            ).to_satkit()
+            if _on(region_photo_tab):
+                rows = await run.io_bound(
+                    plan_ops.region_photo_rows,
+                    tle,
+                    start,
+                    end,
+                    regions=tuple(photo_regions.value or ()),
+                    hemispheres=tuple(photo_hemispheres.value or ()),
+                    every_sec=float(photo_every.value or 60),
+                    night_sun_elevation_deg=float(night_sun.value or 0),
+                    setup_lead_sec=float(photo_setup_lead.value or 0),
+                )
+            else:
+                rows = await run.io_bound(
+                    plan_ops.place_photo_rows,
+                    tle,
+                    start,
+                    end,
+                    latitude_deg=float(place_lat.value or 0),
+                    longitude_deg=float(place_lon.value or 0),
+                    height_m=float(place_height.value or 0),
+                    look_angle_deg=float(look_angle.value or 0),
+                )
             return rows or []
 
         async def _count() -> None:
@@ -1010,10 +1098,15 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             gap_sec,
             min_repeats,
             max_repeats,
-            lat,
-            lon,
+            photo_regions,
+            photo_hemispheres,
             photo_every,
-            eclipse,
+            photo_setup_lead,
+            night_sun,
+            place_lat,
+            place_lon,
+            place_height,
+            look_angle,
         ):
             element.on_value_change(_count)
         ui.timer(0, _count, once=True)

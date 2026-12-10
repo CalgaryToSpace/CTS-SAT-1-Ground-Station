@@ -1,6 +1,5 @@
 import io
 import json
-import re
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,12 +16,14 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import (
     PlanOpsStore,
     build_pass_agenda,
     check_login,
-    dark_region_photo_rows,
     downlink_all_rows,
     downlink_ranges,
     downlink_targets,
+    format_time,
     missing_chunk_targets,
     parse_stored_time,
+    place_photo_rows,
+    region_photo_rows,
     repeats_needed,
     satnogs_downlink_rows,
     satnogs_window_rows,
@@ -437,28 +438,60 @@ def test_load_satnogs_windows(tmp_path: Path) -> None:
     ]
 
 
-def test_dark_region_photo_rows() -> None:
+def _checked_tracking_rows(rows: list[dict[str, str]]) -> None:
+    """Every capture has its setup 30 s before; mode 7 and 6 alternate."""
+    by_time = {r["tsexec_start"]: r["telecommand"] for r in rows}
+    captures = [r for r in rows if "camera_capture" in r["telecommand"]]
+    assert captures
+    for c in captures:
+        setup_at = parse_stored_time(c["tsexec_start"]) - timedelta(seconds=30)
+        assert by_time[format_time(setup_at)] == "CTS1+camera_setup()"
+    modes = [r["telecommand"][-4] for r in rows if "control_mode" in r["telecommand"]]
+    assert modes == ["7", "6"] * (len(modes) // 2)
+
+
+def test_region_photo_rows() -> None:
     start = TLE_EPOCH
-    rows = dark_region_photo_rows(
+    rows = region_photo_rows(TLE.to_satkit(), start, start + timedelta(hours=12))
+    _checked_tracking_rows(rows)
+    assert all(r["tsexec_start"] >= format_time(start) for r in rows)
+    targets = [r["telecommand"] for r in rows if "target_reference" in r["telecommand"]]
+    assert targets
+    for t in targets:  # Altitude field: the layer's height above the equator.
+        alt = int(t.rstrip(")").rsplit(",", 1)[1])
+        assert 80_000 < alt < 100_000 or 175_000 < alt < 195_000, t
+    assert any(r["notes"].startswith("Aim at STEVE") for r in rows) or any(
+        r["notes"].startswith("Aim at Aurora") for r in rows
+    )
+    with pytest.raises(ValueError, match="at least 65 s with a 45 s setup"):
+        region_photo_rows(
+            TLE.to_satkit(), start, start, every_sec=60, setup_lead_sec=45
+        )
+
+
+def test_place_photo_rows() -> None:
+    start = TLE_EPOCH
+    rows = place_photo_rows(
         TLE.to_satkit(),
         start,
-        start + timedelta(hours=6),
-        latitude_range="55 to 65",
-        longitude_range=None,
-        every_sec=30,
+        start + timedelta(days=1),
+        latitude_deg=53.5,
+        longitude_deg=-113.5,
+        look_angle_deg=60,
     )
-    assert rows
-    # A setup 30 s before every single capture.
-    for setup, capture in zip(rows[::2], rows[1::2], strict=True):
-        assert setup["telecommand"] == "CTS1+camera_setup()"
-        assert re.fullmatch(
-            r"CTS1\+exec_blob_from_fs\(blobs/camera_capture_v2\.blob,0,"
-            r"camera/\d{4}-\d{2}/\d{4}-\d{2}-\d{2}_\d{6}Z\.jpg;[nm]\)",
-            capture["telecommand"],
+    _checked_tracking_rows(rows)
+    assert len(rows) == 5  # Target, mode 7, setup, capture, mode 6.
+    assert rows[0]["telecommand"].startswith(
+        "CTS1+adcs_set_tracking_controller_target_reference(-113.50,53.32,"
+    )
+    with pytest.raises(ValueError, match="never sees"):
+        place_photo_rows(
+            TLE.to_satkit(),
+            start,
+            start + timedelta(minutes=5),
+            latitude_deg=-53.5,
+            longitude_deg=66.5,
         )
-        assert parse_stored_time(capture["tsexec_start"]) - parse_stored_time(
-            setup["tsexec_start"]
-        ) == timedelta(seconds=30)
 
 
 def test_table_exports() -> None:
