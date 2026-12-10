@@ -43,7 +43,7 @@ _LATER = "later"
 _POLL_SEC = 2.0
 _PASSES_BACK = timedelta(hours=12)
 _PASSES_AHEAD = timedelta(days=3)
-_PLAN_HORIZON = timedelta(days=1)  # agendas only reach 24 h past their AOS
+_PLAN_HORIZON = timedelta(days=1)  # Auto-populate's default From/To span.
 
 
 def _signed_in_user(users_file: Path) -> str | None:
@@ -616,8 +616,8 @@ def _build_planner(  # noqa: C901, PLR0915
 def _plan_window(
     uplink_aos: str | None, passes: dict[str, overpasses.Overpass]
 ) -> tuple[datetime, datetime]:
-    """When auto-populated commands may run: after the uplink pass, and
-    within its agenda's 24 h (or the next 24 h, for "later").
+    """Auto-populate's default From/To: from the uplink pass's LOS to 24 h
+    after its AOS (or the next 24 h, for "later").
     """
     if uplink_aos is None:
         start = datetime.now(UTC)
@@ -713,7 +713,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
         ui.label(
             f"Add commands to {uplink_aos + 'Z' if uplink_aos else 'Uplink later'}"
         ).classes("font-bold")
-        # Defaults to after the pass, within its agenda's reach.
+        # Defaults to the 24 h after the pass.
         with ui.row().classes("w-full gap-4 no-wrap items-center"):
             range_from = ui.input(
                 "From (UTC)", value=f"{start:%Y-%m-%d %H:%M}"
@@ -733,16 +733,10 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             except ValueError as exc:
                 range_info.text = str(exc)
                 return
-            text = (
+            range_info.text = (
                 f"{(b - a).total_seconds() / 3600:.1f} h apart. "
                 f"From: {_near_pass(a, passes)}. To: {_near_pass(b, passes)}."
             )
-            if (
-                uplink_aos
-                and b > plan_ops.parse_stored_time(uplink_aos) + _PLAN_HORIZON
-            ):
-                text += " (To is past the uplink agenda's 24 h reach.)"
-            range_info.text = text
 
         def _step_to(*, forward: bool) -> None:
             try:
