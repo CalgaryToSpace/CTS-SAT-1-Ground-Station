@@ -29,6 +29,7 @@ __all__ = [
     "DAEMON_STATUS_FILENAME",
     "HEARTBEAT_INTERVAL_SEC",
     "STATUS_STALE_AFTER",
+    "STEP_RUNTIMES_FILENAME",
     "TRIGGER_REQUEST_FILENAME",
     "DaemonState",
     "DaemonStatus",
@@ -37,7 +38,9 @@ __all__ = [
     "TriggerRequest",
     "clear_trigger_request",
     "read_status",
+    "read_step_runtimes",
     "read_trigger_request",
+    "record_step_runtime",
     "request_pipeline_run",
     "write_status",
 ]
@@ -59,6 +62,7 @@ if TYPE_CHECKING:
 
 TRIGGER_REQUEST_FILENAME = "daemon_pipeline_trigger.json"
 DAEMON_STATUS_FILENAME = "daemon_status.json"
+STEP_RUNTIMES_FILENAME = "daemon_step_runtimes.json"
 
 # How often the daemon rewrites `daemon_status.json` while it's alive, and
 # how often it checks for a trigger request while it's sleeping. Short
@@ -201,6 +205,32 @@ def clear_trigger_request(data_dir: Path) -> None:
     isn't one.
     """
     (data_dir / TRIGGER_REQUEST_FILENAME).unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Daemon -> web UI: how long each step took on its last completed run.
+# ---------------------------------------------------------------------------
+
+
+def record_step_runtime(data_dir: Path, step: int, runtime: timedelta) -> None:
+    """Record that `step` just finished after `runtime`, keeping every other
+    step's last recorded runtime. Only the daemon's own thread calls this,
+    so the read-modify-write doesn't race.
+    """
+    path = data_dir / STEP_RUNTIMES_FILENAME
+    payload = _read_json(path) or {}
+    payload[str(step)] = runtime.total_seconds()
+    _write_json_atomic(path, payload)
+
+
+def read_step_runtimes(data_dir: Path) -> dict[int, timedelta]:
+    """Each step's last recorded runtime, by step number; empty if none yet."""
+    payload = _read_json(data_dir / STEP_RUNTIMES_FILENAME) or {}
+    return {
+        int(step): timedelta(seconds=seconds)
+        for step, seconds in payload.items()
+        if step.isdigit() and isinstance(seconds, int | float)
+    }
 
 
 # ---------------------------------------------------------------------------

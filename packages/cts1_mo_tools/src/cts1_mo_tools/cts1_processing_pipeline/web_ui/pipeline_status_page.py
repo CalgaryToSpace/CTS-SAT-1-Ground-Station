@@ -281,12 +281,15 @@ def _staleness_cell(value: datetime | None, *, flag: bool) -> dict[str, str]:
     }
 
 
-def _table_freshness_table(tables: list[status_data.TableFreshness]) -> None:
+def _table_freshness_table(
+    tables: list[status_data.TableFreshness], runtimes: dict[int, timedelta]
+) -> None:
     with ui.card().classes("w-full"):
         ui.label("Table Freshness").classes("text-lg font-bold")
         ui.label(
             '"Last Ran" is when the step last wrote the table; "Last New Data" '
-            "is the newest value of its time column."
+            'is the newest value of its time column; "Last Runtime" is how '
+            "long the step took on the daemon's last completed run."
         ).classes("text-caption text-grey")
         columns = [
             {"name": "step", "label": "Step", "field": "step", "align": "left"},
@@ -295,6 +298,12 @@ def _table_freshness_table(tables: list[status_data.TableFreshness]) -> None:
                 "name": "last_ran",
                 "label": "Last Ran",
                 "field": "last_ran",
+                "align": "left",
+            },
+            {
+                "name": "last_runtime",
+                "label": "Last Runtime",
+                "field": "last_runtime",
                 "align": "left",
             },
             {
@@ -313,8 +322,11 @@ def _table_freshness_table(tables: list[status_data.TableFreshness]) -> None:
         ]
         rows = []
         for t in tables:
+            # TABLE_SPECS labels steps "Step N -- Name".
+            runtime = runtimes.get(int(t.step.split()[1]))
             row = {
                 "step": t.step,
+                "last_runtime": duration_str(runtime) if runtime is not None else "",
                 "table": t.filename.removesuffix(".parquet"),
                 "time_column": t.time_column or "",
                 "row_count": f"{t.row_count:,}",
@@ -569,6 +581,7 @@ class _PageData:
 
     counts: status_data.PipelineCounts
     tables: list[status_data.TableFreshness]
+    step_runtimes: dict[int, timedelta]
     completeness: status_data.PacketCompletenessSummary
     decoder_stats: list[status_data.DecoderToolStats]
     recent: pl.DataFrame
@@ -582,6 +595,7 @@ def _load_page_data(data_dir: Path) -> _PageData:
         tables=status_data.table_freshness(
             data_dir, ((t.step, t.filename, t.time_column) for t in TABLE_SPECS)
         ),
+        step_runtimes=daemon_signals.read_step_runtimes(data_dir),
         completeness=status_data.packet_completeness_summary(parquet_path),
         decoder_stats=status_data.decoder_tool_stats(data_dir),
         recent=status_data.latest_packets(parquet_path, n=RECENT_PACKETS_LIMIT),
@@ -592,7 +606,7 @@ def build_pipeline_status_page(data_dir: Path) -> None:
     @ui.refreshable
     def content(page_data: _PageData) -> None:
         _counts_section(page_data.counts, page_data.completeness)
-        _table_freshness_table(page_data.tables)
+        _table_freshness_table(page_data.tables, page_data.step_runtimes)
         _decoder_tools_table(page_data.decoder_stats)
         _recent_packets_table(page_data.recent)
 

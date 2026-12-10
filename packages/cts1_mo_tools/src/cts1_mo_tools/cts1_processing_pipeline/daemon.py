@@ -127,8 +127,21 @@ def run_all_steps(  # noqa: PLR0913
     person asked for from the web UI.
     """
 
+    # The step in flight and when it started, so `announce` can record how
+    # long the previous one took. A step that raises is never recorded.
+    current: list[tuple[int, float]] = []
+
+    def finish_current_step() -> None:
+        if current:
+            number, started = current.pop()
+            daemon_signals.record_step_runtime(
+                data_dir, number, timedelta(seconds=time.monotonic() - started)
+            )
+
     def announce(number: int) -> None:
         """Log and publish that step `number` is starting."""
+        finish_current_step()
+        current.append((number, time.monotonic()))
         name = STEP_NAMES[number]
         logger.info(f"Starting step {number}/{LAST_STEP}: {name} -- {run_label}.")
         reporter.set(
@@ -183,6 +196,7 @@ def run_all_steps(  # noqa: PLR0913
     # doesn't depend on any other step either.
     announce(13)
     step_13_pipeline.run(norad_id=norad_id, data_dir=data_dir)
+    finish_current_step()
 
     logger.info(f"Finished steps 0-{LAST_STEP} -- {run_label}.")
 
