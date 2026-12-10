@@ -6,10 +6,12 @@ from __future__ import annotations
 
 __all__ = ["IMAGE_MAP_PATH", "build_image_map_page"]
 
+import os
 from dataclasses import dataclass, field
 from datetime import UTC
 from functools import partial
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlencode
 
 from nicegui import run, ui
 
@@ -27,6 +29,8 @@ IMAGE_MAP_PATH = "/image-map"
 
 # Dark, so night images and aurora stand out.
 _TILES = "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+# Optional; see .env.sample.
+CARTO_API_KEY_ENV = "CARTO_API_KEY"
 _TILES_ATTRIBUTION = (
     '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> '
     'contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
@@ -39,6 +43,11 @@ _ABOUT = (
     f"{image_map.AURORA_HEIGHT_M / 1000:g} km up; day images onto the ground. "
     "Expect them a few degrees (tens of km) off."
 )
+
+
+def _tiles_url() -> str:
+    key = os.environ.get(CARTO_API_KEY_ENV)
+    return f"{_TILES}?{urlencode({'api_key': key})}" if key else _TILES
 
 
 def _label(row: dict[str, Any]) -> str:
@@ -161,7 +170,7 @@ def build_image_map_page(data_dir: Path) -> None:
             leaflet = ui.leaflet(center=(62.0, -90.0), zoom=3).classes("grow h-[75vh]")
             leaflet.clear_layers()
             leaflet.tile_layer(
-                url_template=_TILES,
+                url_template=_tiles_url(),
                 options={"attribution": _TILES_ATTRIBUTION, "maxZoom": 12},
             )
             with ui.card().classes("w-96 shrink-0"):

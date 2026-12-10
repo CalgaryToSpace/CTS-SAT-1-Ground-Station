@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import tyro
+from dotenv import load_dotenv
 from fastapi.responses import RedirectResponse
 from nicegui import app, ui
 
@@ -292,6 +293,7 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
 
 def main() -> None:
     """Entry point: parse CLI args, build pages, and start the NiceGUI server."""
+    load_dotenv()  # CARTO_API_KEY, when run outside docker compose
     args = tyro.cli(Args)
     ensure_iers_tables()
     _build_pages(args)
