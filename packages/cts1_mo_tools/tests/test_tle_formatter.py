@@ -144,6 +144,9 @@ def test_extract_orbit_parameters_converts_eccentricity() -> None:
         ("36581-5", "0.0000036581"),
         ("36581-6", "3.6581E-7"),
         ("36581-1", "0.036581"),
+        ("-36581-3", "-0.00036581"),
+        ("+36581-3", "0.00036581"),
+        ("00000-0", "0"),
     ],
 )
 def test_extract_orbit_parameters_drag_term_exponents(

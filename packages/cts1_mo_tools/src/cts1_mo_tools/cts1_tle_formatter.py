@@ -118,8 +118,10 @@ def extract_orbit_parameters(tle: Tle) -> TelecommandParams:
     line2 = tle.line2.split()
     epoch, drag = line1[-6], line1[-3]
 
-    # Convert TLE drag term (e.g. 36581-3 -> 0.00036581)
-    initial_drag_term = Decimal("0." + drag[:5]) * (Decimal(10) ** int(drag[5:]))
+    # Convert TLE drag term (e.g. 36581-3 -> 0.00036581, -36581-3 -> -0.00036581)
+    sign = "-" if drag.startswith("-") else ""
+    drag = drag.lstrip("+-")
+    initial_drag_term = Decimal(sign + "0." + drag[:5]) * (Decimal(10) ** int(drag[5:]))
 
     return TelecommandParams(
         inclination=line2[2],

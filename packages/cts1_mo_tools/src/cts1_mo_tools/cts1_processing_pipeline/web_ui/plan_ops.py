@@ -488,17 +488,17 @@ def check_login(path: Path, name: str, password: str) -> bool:
 
 
 def _sheet_time(text: str, pass_start: datetime, label: str) -> str:
-    """A stored tsexec as `cts1_spreadsheet_to_agenda` takes it: a time of
-    day within 24 h after the pass start, or "0" for "at once".
+    """A stored tsexec as `cts1_spreadsheet_to_agenda` takes it: a full date
+    and time (so any number of days on) after the pass start, or "0" for "at
+    once".
     """
     if not text.strip() or text.strip() in {"0", "past"}:
         return "0"
     dt = parse_stored_time(text)
-    # The spreadsheet format only has times of day, rolled over past midnight.
-    if not pass_start <= dt < pass_start + timedelta(days=1):
-        msg = f"{label} {text} isn't within 24 h after the uplink pass's AOS."
+    if dt < pass_start:
+        msg = f"{label} {text} is before the uplink pass's AOS."
         raise ValueError(msg)
-    return dt.strftime("%H:%M:%S")
+    return format_time(dt)
 
 
 def check_command(command: dict[str, Any], uplink_los: datetime | None) -> str:

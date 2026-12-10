@@ -626,12 +626,21 @@ def _plan_window(
         return start, start + _PLAN_HORIZON
     aos = plan_ops.parse_stored_time(uplink_aos)
     p = passes.get(uplink_aos)
-    return (p.los if p else aos), aos + _PLAN_HORIZON
+    # From shows whole minutes: up, so it's after the pass, not in it.
+    return (_ceil_minute(p.los) if p else aos), aos + _PLAN_HORIZON
+
+
+def _ceil_minute(t: datetime) -> datetime:
+    return (t + timedelta(minutes=1) - timedelta(microseconds=1)).replace(
+        second=0, microsecond=0
+    )
 
 
 def _span(d: timedelta) -> str:
     """Like "1 h 05 min" or "12 min"."""
     minutes = round(abs(d).total_seconds() / 60)
+    if not minutes:
+        return "under 1 min"
     hours, minutes = divmod(minutes, 60)
     return f"{hours} h {minutes:02d} min" if hours else f"{minutes} min"
 
@@ -684,12 +693,7 @@ def _uplink_pass_los(
 ) -> datetime | None:
     """The next (or previous) uplink pass's LOS from `t`, to the minute up --
     so a range from it starts after the pass; None if there's none."""
-    loses = [
-        (p.los + timedelta(minutes=1) - timedelta(microseconds=1)).replace(
-            second=0, microsecond=0
-        )
-        for p in _uplink_passes(passes)
-    ]
+    loses = [_ceil_minute(p.los) for p in _uplink_passes(passes)]
     if forward:
         return next((x for x in loses if x > t), None)
     return next((x for x in reversed(loses) if x < t), None)
@@ -805,7 +809,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             windows_tab = ui.tab("SatNOGS windows")
             downlink_tab = ui.tab("Downlink a missing chunk")
             all_tab = ui.tab("Downlink all missing files")
-            region_photo_tab = ui.tab("Photos of aurora/STEVE")
+            region_photo_tab = ui.tab("Photos of Aurora/STEVE")
             place_photo_tab = ui.tab("Photo of a place")
         with ui.tab_panels(tabs, value=recipe_tab).classes("w-full") as panels:
             with ui.tab_panel(recipe_tab):
@@ -859,11 +863,15 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                             ("countries", "Countries"),
                         )
                     ],
+                    # Long country lists wrap, rather than widen it off-screen.
+                    column_defaults={"align": "left"},
                     rows=[],
                     row_key="start",
                     selection="multiple",
                 ).classes("w-full")
-                windows_table.props("dense virtual-scroll").style("height: 20rem")
+                windows_table.props("dense virtual-scroll wrap-cells").style(
+                    "height: 20rem"
+                )
                 windows_info = ui.label().classes("text-sm text-gray-600")
             with ui.tab_panel(downlink_tab):
                 ui.label(

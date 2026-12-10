@@ -218,8 +218,12 @@ def test_build_pass_agenda() -> None:
         assert f"@tsexec={exec_ms + i * 120_000}!" in line
     assert len(lines) == 4
 
-    commands[0]["tsexec_start"] = "2026-10-27 00:00:00"  # > 24 h after AOS
-    with pytest.raises(ValueError, match="24 h"):
+    # Days after the pass is fine; before it isn't.
+    commands[0]["tsexec_start"] = "2026-10-28 03:00:00"
+    late_ms = int(datetime(2026, 10, 28, 3, tzinfo=UTC).timestamp() * 1000)
+    assert f"@tsexec={late_ms}!" in build_pass_agenda(commands, AOS)
+    commands[0]["tsexec_start"] = "2026-10-20 00:00:00"
+    with pytest.raises(ValueError, match="before the uplink pass's AOS"):
         build_pass_agenda(commands, AOS)
 
 
@@ -602,6 +606,9 @@ def test_range_near_passes() -> None:
         "2 h 10 min before the Thu 16:10-16:18Z uplink pass (max 40°) starts"
     )
     assert _near_pass(t("2026-12-10 14:00:00"), {}) == "no uplink passes predicted"
+    assert _near_pass(t("2026-12-10 16:10:00"), passes).startswith(
+        "under 1 min before the Thu 16:10"
+    )
     # + pass: on to the next uplink pass's AOS (minute down), then the next.
     to = _uplink_pass_aos(passes, t("2026-12-10 06:00:00"), forward=True)
     assert to is not None
