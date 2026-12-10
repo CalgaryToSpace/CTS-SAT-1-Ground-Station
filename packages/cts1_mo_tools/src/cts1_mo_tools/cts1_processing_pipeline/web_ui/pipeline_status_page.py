@@ -30,6 +30,7 @@ from cts1_mo_tools.cts1_processing_pipeline.daemon_signals import DaemonState
 from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import pipeline_status as status_data
+from .export_tables import TABLE_SPECS
 from .layout import page_shell
 
 if TYPE_CHECKING:
@@ -84,6 +85,16 @@ def _source_icon(source: str) -> None:
     ui.icon("info", size="14px", color="grey").classes("cursor-help").tooltip(source)
 
 
+def _staleness(value: datetime) -> tuple[str, str]:
+    """(Quasar color, icon) for how stale `value` is, per the thresholds above."""
+    age = datetime.now(UTC) - value
+    if age > STALE_ERROR_AFTER:
+        return "negative", "error"
+    if age > STALE_WARNING_AFTER:
+        return "warning", "warning"
+    return "positive", "check_circle"
+
+
 def _freshness_row(label: str, value: datetime | None, *, source: str) -> None:
     with ui.row().classes("w-full items-center justify-between"):
         with ui.row().classes("items-center gap-1"):
@@ -95,13 +106,7 @@ def _freshness_row(label: str, value: datetime | None, *, source: str) -> None:
                 ui.label("no data yet").classes("text-caption text-grey")
             return
 
-        age = datetime.now(UTC) - value
-        if age > STALE_ERROR_AFTER:
-            color, icon = "negative", "error"
-        elif age > STALE_WARNING_AFTER:
-            color, icon = "warning", "warning"
-        else:
-            color, icon = "positive", "check_circle"
+        color, icon = _staleness(value)
         with ui.row().classes("items-center gap-1"):
             ui.icon(icon, color=color)
             ui.label(f"{value:%Y-%m-%d %H:%M:%S} UTC ({age_str(value)})").classes(
@@ -237,6 +242,99 @@ def _counts_section(
                     _largest_gap_value(completeness),
                     source="Step 3 · everything_decoded.parquet · received_at",
                 )
+
+
+# Tables whose newest row timestamp is itself a health signal (data should
+# arrive every pass) -- the same ones the Freshness lines flag. Every other
+# table's data is legitimately sporadic (TLEs, MPI runs, outages...), so only
+# its "Last Ran" is flagged.
+_FLAG_LATEST_ROW_FILENAMES = frozenset(
+    {
+        status_data.RAW_OBSERVATIONS_FILENAME,
+        status_data.RAW_PACKETS_FILENAME,
+        status_data.DECODER_RUNS_FILENAME,
+    }
+)
+
+# A cell colored + iconed per its row's `<column>_color`/`<column>_icon`
+# (blank = no flag), matching the Freshness lines' look.
+_STALENESS_CELL_SLOT = r"""
+    <q-td :props="props"
+        :class="props.row[props.col.name + '_color']
+            ? 'text-' + props.row[props.col.name + '_color'] : ''">
+        <q-icon v-if="props.row[props.col.name + '_icon']"
+            :name="props.row[props.col.name + '_icon']" class="q-mr-xs" />
+        {{ props.value }}
+    </q-td>
+"""
+
+
+def _staleness_cell(value: datetime | None, *, flag: bool) -> dict[str, str]:
+    """The cell text + optional `_color`/`_icon` keys `_STALENESS_CELL_SLOT` reads."""
+    if value is None:
+        return {"": "no data yet", "_color": "grey", "_icon": "help"}
+    color, icon = _staleness(value) if flag else ("", "")
+    return {
+        "": f"{value:%Y-%m-%d %H:%M:%S} UTC ({age_str(value)})",
+        "_color": color,
+        "_icon": icon,
+    }
+
+
+def _table_freshness_table(tables: list[status_data.TableFreshness]) -> None:
+    with ui.card().classes("w-full"):
+        ui.label("Table Freshness").classes("text-lg font-bold")
+        ui.label(
+            '"Last Ran" is when the step last wrote the table; "Last New Data" '
+            "is the newest value of its time column."
+        ).classes("text-caption text-grey")
+        columns = [
+            {"name": "step", "label": "Step", "field": "step", "align": "left"},
+            {"name": "table", "label": "Table Name", "field": "table", "align": "left"},
+            {
+                "name": "last_ran",
+                "label": "Last Ran",
+                "field": "last_ran",
+                "align": "left",
+            },
+            {
+                "name": "last_new_data",
+                "label": "Last New Data",
+                "field": "last_new_data",
+                "align": "left",
+            },
+            {
+                "name": "time_column",
+                "label": "Time Column",
+                "field": "time_column",
+                "align": "left",
+            },
+            {"name": "row_count", "label": "Rows", "field": "row_count"},
+        ]
+        rows = []
+        for t in tables:
+            row = {
+                "step": t.step,
+                "table": t.filename.removesuffix(".parquet"),
+                "time_column": t.time_column or "",
+                "row_count": f"{t.row_count:,}",
+            }
+            for key, value, flag in (
+                ("last_ran", t.last_written_at, True),
+                (
+                    "last_new_data",
+                    t.latest_row_at,
+                    t.filename in _FLAG_LATEST_ROW_FILENAMES,
+                ),
+            ):
+                row |= {
+                    key + k: v for k, v in _staleness_cell(value, flag=flag).items()
+                }
+            rows.append(row)
+        table = ui.table(columns=columns, rows=rows, row_key="table").classes("w-full")
+        table.props("dense flat")
+        table.add_slot("body-cell-last_ran", _STALENESS_CELL_SLOT)
+        table.add_slot("body-cell-last_new_data", _STALENESS_CELL_SLOT)
 
 
 def _daemon_state_display(
@@ -470,6 +568,7 @@ class _PageData:
     """
 
     counts: status_data.PipelineCounts
+    tables: list[status_data.TableFreshness]
     completeness: status_data.PacketCompletenessSummary
     decoder_stats: list[status_data.DecoderToolStats]
     recent: pl.DataFrame
@@ -480,6 +579,9 @@ def _load_page_data(data_dir: Path) -> _PageData:
     parquet_path = data_dir / status_data.DECODED_PACKETS_FILENAME
     return _PageData(
         counts=status_data.pipeline_counts(data_dir),
+        tables=status_data.table_freshness(
+            data_dir, ((t.step, t.filename, t.time_column) for t in TABLE_SPECS)
+        ),
         completeness=status_data.packet_completeness_summary(parquet_path),
         decoder_stats=status_data.decoder_tool_stats(data_dir),
         recent=status_data.latest_packets(parquet_path, n=RECENT_PACKETS_LIMIT),
@@ -490,6 +592,7 @@ def build_pipeline_status_page(data_dir: Path) -> None:
     @ui.refreshable
     def content(page_data: _PageData) -> None:
         _counts_section(page_data.counts, page_data.completeness)
+        _table_freshness_table(page_data.tables)
         _decoder_tools_table(page_data.decoder_stats)
         _recent_packets_table(page_data.recent)
 
