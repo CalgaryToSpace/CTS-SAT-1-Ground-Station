@@ -146,6 +146,26 @@ BUILTIN_RECIPES: Final[list[dict[str, Any]]] = [
         ],
     },
     {
+        "name": "Periodic upkeep: new TLE",
+        "notes": (
+            "Refreshes the ADCS's orbit (the latest TLE, filled in when added) "
+            "and its clock, so its propagation doesn't drift. Starts at LOS + "
+            "2m, after the OBC reboot recipe's commands."
+        ),
+        "rows": [
+            _single(
+                "LOS + 2m",
+                "adcs_synchronize_unix_time()",
+                "Set the ADCS time (important for orbit propagation)",
+            ),
+            _single(
+                "LOS + 3m",
+                "adcs_set_sgp4_orbit_params({tle_params})",
+                "Set TLE (the latest, filled in when added)",
+            ),
+        ],
+    },
+    {
         "name": "Fortnightly stats and healthchecks",
         "notes": (
             "Do around the 1st and 15th of each month. Set each row's tsexec "
