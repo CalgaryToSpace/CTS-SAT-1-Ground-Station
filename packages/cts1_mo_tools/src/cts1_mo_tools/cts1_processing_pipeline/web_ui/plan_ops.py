@@ -57,13 +57,13 @@ from typing import TYPE_CHECKING, Any, Final, cast
 import numpy as np
 import openpyxl
 import polars as pl
-import satkit as sk
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
 from cts1_mo_tools import adcs_pointing as pointing
 from cts1_mo_tools import cts1_plan_mpi_ops as mpi_ops
 from cts1_mo_tools import magcoords as mc
+from cts1_mo_tools.cts1_processing_pipeline import orbit
 from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import ByteStatus
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
@@ -91,6 +91,8 @@ from cts1_mo_tools.time_str import duration_str
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable
     from pathlib import Path
+
+    import satkit as sk
 
 DB_FILENAME: Final = "plan_ops.sqlite"
 TRAINING_DB_FILENAME: Final = "plan_ops_training.sqlite"
@@ -1037,33 +1039,6 @@ def downlink_all_rows(  # noqa: PLR0913
     return rows
 
 
-def _sun_itrf_unit(times: list[datetime]) -> np.ndarray:
-    """Unit vectors towards the Sun, Earth-fixed, at each time."""
-    sk_times = [sk.time.from_datetime(t) for t in times]
-    q_gcrf2itrf = sk.frametransform.qgcrf2itrf(sk_times)
-    # One time gives one, not a list -- whatever satkit's stubs say.
-    if not isinstance(q_gcrf2itrf, list):  # pyright: ignore[reportUnnecessaryIsInstance]
-        q_gcrf2itrf = [q_gcrf2itrf]
-    sun = np.array(
-        [
-            q * s
-            for q, s in zip(
-                q_gcrf2itrf, np.atleast_2d(sk.sun.pos_gcrf(sk_times)), strict=True
-            )
-        ]
-    )
-    return sun / np.linalg.norm(sun, axis=1, keepdims=True)
-
-
-def _sun_elevation_deg(
-    sun_unit: np.ndarray, lat_deg: float | np.ndarray, lon_deg: float | np.ndarray
-) -> np.ndarray:
-    """The Sun's elevation seen from the ground at (lat, lon)."""
-    return np.degrees(
-        np.arcsin(np.sum(pointing.up_vector(lat_deg, lon_deg) * sun_unit, axis=-1))
-    )
-
-
 def _camera_mode(sun_elevation_deg: float) -> str:
     """Camera mode for a target with the Sun at this elevation: day, twilight
     ("m", as for penumbra) or night."""
@@ -1244,7 +1219,7 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
         raise ValueError(msg)
     times, eph = _ephemeris(tle, start, end, magnetic=True)
     night = (
-        _sun_elevation_deg(_sun_itrf_unit(times), eph.latitude_deg, eph.longitude_deg)
+        orbit.ground_sun_elevation_deg(times, eph.latitude_deg, eph.longitude_deg)
         < night_sun_elevation_deg
     )
     defaults = mpi_ops.Args()
@@ -1364,7 +1339,7 @@ def place_photo_rows(  # noqa: PLR0913
         raise ValueError(msg)
     i = best[1]
     sun_el = float(
-        _sun_elevation_deg(_sun_itrf_unit([times[i]]), latitude_deg, longitude_deg)[0]
+        orbit.ground_sun_elevation_deg([times[i]], latitude_deg, longitude_deg)[0]
     )
     capture = _Capture(
         at=times[i],

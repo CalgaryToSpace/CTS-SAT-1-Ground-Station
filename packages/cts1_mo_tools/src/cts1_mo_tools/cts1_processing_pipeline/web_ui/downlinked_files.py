@@ -18,12 +18,14 @@ from __future__ import annotations
 __all__ = [
     "FILE_DOWNLOAD_PATH",
     "FILE_PREVIEW_PATH",
+    "GALLERY_LIGHTING",
     "GALLERY_SORTS",
     "DownlinkedFile",
     "capture_metadata_sections",
     "download_filename",
     "file_download_url",
     "file_preview_url",
+    "filter_gallery_images",
     "join_downlink_ranges",
     "load_downlinked_file",
     "load_downlinked_files",
@@ -50,11 +52,15 @@ from cts1_mo_tools.cts1_decode_satnogs_packets import (
     ADCS_ESTIM_MODE_MAP,
     e_numbered,
 )
+from cts1_mo_tools.cts1_processing_pipeline import orbit
 from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import (
     DEFAULT_CONFLICT_POLICY,
     ByteSegment,
     ByteStatus,
     ReassemblyResult,
+)
+from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
+    pipeline as step_7_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files import (
     pipeline as step_10_pipeline,
@@ -83,6 +89,14 @@ GALLERY_SORTS = {
     "File path": ("_path_key", "file_path"),
 }
 
+# Where the Sun is under the satellite at capture: above the horizon (day) or
+# not (night). An image with no capture time (or TLE) is in neither.
+GALLERY_LIGHTING = {
+    "All": pl.lit(value=True),
+    "Day": pl.col("sun_elevation_deg") >= 0,
+    "Night": pl.col("sun_elevation_deg") < 0,
+}
+
 
 def _files_path(data_dir: Path) -> Path:
     return data_dir / step_11_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
@@ -104,12 +118,88 @@ def load_downlinked_files(data_dir: Path) -> pl.DataFrame:
     return files
 
 
+def _is_fully_captured(media_type: str, image: bytes | None) -> bool:
+    """Whether a JPEG has its end-of-image marker after its scan starts: one
+    the camera cut short has none (nor has one still missing its end). Other
+    images are taken as whole."""
+    if media_type != "image/jpeg":
+        return True
+    if image is None:
+        return False
+    scan = image.find(b"\xff\xda")
+    return scan >= 0 and image.find(b"\xff\xd9", scan) >= 0
+
+
+def _sun_elevations_deg(data_dir: Path, times: list[datetime | None]) -> pl.Series:
+    """The Sun's elevation at the sub-satellite point at each of `times`;
+    null where there's no time, or no TLE from before it."""
+    path = data_dir / step_7_pipeline.OUTPUT_FILENAME
+    dated = [t for t in times if t is not None]
+    if not dated or not path.exists():
+        return pl.Series([None] * len(times), dtype=pl.Float64)
+    eph = orbit.ephemeris(pl.read_parquet(path), dated)
+    elevations = iter(
+        orbit.ground_sun_elevation_deg(
+            dated,
+            eph["latitude_deg"].to_numpy(),  # null -> NaN -> null below
+            eph["longitude_deg"].to_numpy(),
+        ).tolist()
+    )
+    return pl.Series(
+        [next(elevations) if t is not None else None for t in times],
+        dtype=pl.Float64,
+    ).fill_nan(None)
+
+
 def load_gallery_images(data_dir: Path) -> pl.DataFrame:
-    """`load_downlinked_files`' rows that have a preview image."""
+    """`load_downlinked_files`' rows that have a preview image, with
+    `is_fully_captured` (see `_is_fully_captured`) and `sun_elevation_deg`
+    (see `_sun_elevations_deg`, at `file_timestamp`)."""
     files = load_downlinked_files(data_dir)
     if files.is_empty():
         return files
-    return files.filter(pl.col("preview_media_type").is_not_null())
+    images = files.filter(pl.col("preview_media_type").is_not_null())
+    captured = (
+        pl.scan_parquet(_files_path(data_dir))
+        .filter(pl.col("preview_media_type").is_not_null())
+        .select(
+            "file_key",
+            "preview_media_type",
+            pl.coalesce("preview_image", "data").alias("image"),
+        )
+        .collect()
+    )
+    fully_captured = pl.DataFrame(
+        {
+            "file_key": captured["file_key"],
+            "is_fully_captured": [
+                _is_fully_captured(media_type, image)
+                for _, media_type, image in captured.iter_rows()
+            ],
+        },
+        schema={"file_key": pl.String, "is_fully_captured": pl.Boolean},
+    )
+    return images.join(fully_captured, on="file_key", how="left").with_columns(
+        sun_elevation_deg=_sun_elevations_deg(
+            data_dir, images["file_timestamp"].to_list()
+        )
+    )
+
+
+def filter_gallery_images(
+    images: pl.DataFrame, lighting: str, *, complete_only: bool
+) -> pl.DataFrame:
+    """`load_gallery_images`' rows in one of the `GALLERY_LIGHTING`s; with
+    `complete_only`, only those fully downlinked (see `_is_partial`) and
+    fully captured."""
+    keep = GALLERY_LIGHTING[lighting].fill_null(value=False)
+    if complete_only:
+        keep &= (
+            pl.col("is_complete").fill_null(value=False)
+            & pl.col("sha256_verified").fill_null(value=True)
+            & pl.col("is_fully_captured")
+        )
+    return images.filter(keep)
 
 
 def sort_gallery_images(

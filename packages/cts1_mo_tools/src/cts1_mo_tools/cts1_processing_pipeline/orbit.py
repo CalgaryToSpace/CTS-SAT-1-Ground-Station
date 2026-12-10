@@ -9,13 +9,15 @@ history gets nulls.
 
 from __future__ import annotations
 
-__all__ = ["EPHEMERIS_SCHEMA", "ephemeris", "satkit_tle"]
+__all__ = ["EPHEMERIS_SCHEMA", "ephemeris", "ground_sun_elevation_deg", "satkit_tle"]
 
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import polars as pl
 import satkit as sk
+
+from cts1_mo_tools import adcs_pointing as pointing
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -128,4 +130,35 @@ def ephemeris(tle_history: pl.DataFrame, times: Sequence[datetime]) -> pl.DataFr
         .join(results, on="_order", how="left")
         .sort("_order")
         .select(*EPHEMERIS_SCHEMA)
+    )
+
+
+def _sun_itrf_unit(times: list[datetime]) -> np.ndarray:
+    """Unit vectors towards the Sun, Earth-fixed, at each time."""
+    sk_times = [sk.time.from_datetime(t) for t in times]
+    q_gcrf2itrf = sk.frametransform.qgcrf2itrf(sk_times)
+    # One time gives one, not a list -- whatever satkit's stubs say.
+    if not isinstance(q_gcrf2itrf, list):  # pyright: ignore[reportUnnecessaryIsInstance]
+        q_gcrf2itrf = [q_gcrf2itrf]
+    sun = np.array(
+        [
+            q * s
+            for q, s in zip(
+                q_gcrf2itrf, np.atleast_2d(sk.sun.pos_gcrf(sk_times)), strict=True
+            )
+        ]
+    )
+    return sun / np.linalg.norm(sun, axis=1, keepdims=True)
+
+
+def ground_sun_elevation_deg(
+    times: list[datetime], lat_deg: float | np.ndarray, lon_deg: float | np.ndarray
+) -> np.ndarray:
+    """The Sun's elevation seen from the ground at (lat, lon), at each time."""
+    return np.degrees(
+        np.arcsin(
+            np.sum(
+                pointing.up_vector(lat_deg, lon_deg) * _sun_itrf_unit(times), axis=-1
+            )
+        )
     )

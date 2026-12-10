@@ -151,7 +151,14 @@ def _status_cell_slot() -> str:
 # -- Gallery -------------------------------------------------------------------
 
 
-def _gallery_card(images: pl.DataFrame | None, order: str, *, descending: bool) -> None:
+def _gallery_card(
+    images: pl.DataFrame | None,
+    order: str,
+    *,
+    descending: bool,
+    lighting: str,
+    complete_only: bool,
+) -> None:
     with ui.card().classes("w-full"):
         if images is None:
             _loading()
@@ -160,14 +167,19 @@ def _gallery_card(images: pl.DataFrame | None, order: str, *, descending: bool) 
             _not_run_yet("step_11")
             return
 
+        shown = downlinked_files.filter_gallery_images(
+            images, lighting, complete_only=complete_only
+        )
         with ui.element("div").classes(
             "w-full grid gap-3 grid-cols-[repeat(auto-fill,minmax(180px,1fr))]"
         ):
             for row in downlinked_files.sort_gallery_images(
-                images, order, descending=descending
+                shown, order, descending=descending
             ).to_dicts():
                 _gallery_tile(row)
-        ui.label(f"{len(images):,} image(s).").classes("text-caption text-grey")
+        ui.label(f"{len(shown):,} of {len(images):,} image(s).").classes(
+            "text-caption text-grey"
+        )
 
 
 def _gallery_tile(row: dict[str, Any]) -> None:
@@ -732,7 +744,13 @@ def build_image_gallery_page(data_dir: Path) -> None:
 
     @ui.refreshable
     def content(images: pl.DataFrame | None) -> None:
-        _gallery_card(images, sort_select.value, descending=direction_select.value)
+        _gallery_card(
+            images,
+            sort_select.value,
+            descending=direction_select.value,
+            lighting=lighting_select.value,
+            complete_only=bool(complete_switch.value),
+        )
 
     async def _reload() -> None:
         images = await run.io_bound(downlinked_files.load_gallery_images, data_dir)
@@ -755,6 +773,24 @@ def build_image_gallery_page(data_dir: Path) -> None:
                     label="Direction",
                     on_change=lambda _: content.refresh(),
                 ).classes("w-36")
+                lighting_select = (
+                    ui.select(
+                        list(downlinked_files.GALLERY_LIGHTING),
+                        value="All",
+                        label="Day/night",
+                        on_change=lambda _: content.refresh(),
+                    )
+                    .classes("w-32")
+                    .tooltip(
+                        "Whether the Sun was up under the satellite when the "
+                        "image was captured."
+                    )
+                )
+                complete_switch = ui.switch(
+                    "Complete only", on_change=lambda _: content.refresh()
+                ).tooltip(
+                    "Hide images not fully downlinked, or cut short by the camera."
+                )
                 ui.button("View on Globe", icon="open_in_new").props(
                     f'type=a href="{GLOBE_VIEWER_URL}" target=_blank flat'
                 )
