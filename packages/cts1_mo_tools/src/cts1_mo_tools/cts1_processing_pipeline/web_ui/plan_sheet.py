@@ -24,6 +24,9 @@ _STYLESHEETS = (
 # Monospaced, like the Excel download; colours follow NiceGUI's dark mode.
 _CSS = """
 .plan-sheet .jss_worksheet { font-family: ui-monospace, Consolas, monospace; }
+/* jspreadsheet.css styles every `.fullscreen` (its fullscreen mode) white at
+   z-index 21 -- and Quasar's dialogs are `.fullscreen` too. Undo it on them. */
+.q-dialog.fullscreen { background-color: transparent; z-index: 6000; }
 .plan-sheet .jss_content { box-shadow: none !important; }
 .body--dark .plan-sheet .jss_worksheet td.readonly { color: #999; }
 .plan-sheet .jss_worksheet td.plan-check { color: #c62828; font-weight: 600; }
