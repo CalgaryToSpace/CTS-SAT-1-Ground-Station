@@ -46,6 +46,25 @@ CTS1+adcs_set_sgp4_orbit_params(97.3894,0.0009241,138.3421,135.1447,0.00039482,1
     assert convert_3le_to_telecommand(input_tle) == expected_output
 
 
+def test_extract_orbit_parameters_without_international_designator() -> None:
+    """As satkit regenerates a TLE: its international designator blank."""
+    tle = Tle(
+        name="FRONTIERSAT",
+        line1="1 69015U          26341.66063642  .00008098  00000-0  33745-3 0    03",
+        line2="2 69015  97.3836 236.7182 0008584 141.5525 218.6325 15.23940408    09",
+    )
+    assert extract_orbit_parameters(tle).to_args_list() == [
+        "97.3836",
+        "0.0008584",
+        "236.7182",
+        "141.5525",
+        "0.00033745",
+        "15.23940408",
+        "218.6325",
+        "26341.66063642",
+    ]
+
+
 # ---------------------------------------------------------------------
 # fetch_tle() tests
 # ---------------------------------------------------------------------
