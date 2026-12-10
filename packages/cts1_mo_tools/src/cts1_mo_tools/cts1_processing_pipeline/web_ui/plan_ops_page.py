@@ -674,6 +674,22 @@ def _uplink_pass_aos(
     return next((a for a in reversed(aoses) if a < t), None)
 
 
+def _uplink_pass_los(
+    passes: dict[str, overpasses.Overpass], t: datetime, *, forward: bool
+) -> datetime | None:
+    """The next (or previous) uplink pass's LOS from `t`, to the minute up --
+    so a range from it starts after the pass; None if there's none."""
+    loses = [
+        (p.los + timedelta(minutes=1) - timedelta(microseconds=1)).replace(
+            second=0, microsecond=0
+        )
+        for p in _uplink_passes(passes)
+    ]
+    if forward:
+        return next((x for x in loses if x > t), None)
+    return next((x for x in reversed(loses) if x < t), None)
+
+
 _MAX_RANGE = timedelta(days=7)
 """Longest auto-populate time range -- the photo search samples every second."""
 
@@ -718,6 +734,10 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             range_from = ui.input(
                 "From (UTC)", value=f"{start:%Y-%m-%d %H:%M}"
             ).classes("flex-1")
+            from_back = ui.button("- pass").props("flat dense no-caps")
+            from_back.tooltip("From: back to the previous uplink pass's LOS")
+            from_on = ui.button("+ pass").props("flat dense no-caps")
+            from_on.tooltip("From: on to the next uplink pass's LOS")
             range_to = ui.input("To (UTC)", value=f"{end:%Y-%m-%d %H:%M}").classes(
                 "flex-1"
             )
@@ -738,20 +758,36 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 f"From: {_near_pass(a, passes)}. To: {_near_pass(b, passes)}."
             )
 
-        def _step_to(*, forward: bool) -> None:
+        def _step(*, to: bool, forward: bool) -> None:
             try:
                 a, b = _time_range(range_from.value or "", range_to.value or "")
             except ValueError as exc:
                 ui.notify(str(exc), type="warning")
                 return
-            aos = _uplink_pass_aos(passes, b, forward=forward)
-            if aos is None or aos <= a:
-                ui.notify("No uplink pass to move To to.", type="warning")
+            if to:
+                new = _uplink_pass_aos(passes, b, forward=forward)
+                ok = new is not None and new > a
+            else:
+                new = _uplink_pass_los(passes, a, forward=forward)
+                ok = new is not None and new < b
+            if new is None or not ok:
+                ui.notify(
+                    f"No uplink pass to move {'To' if to else 'From'} to"
+                    + (
+                        ""
+                        if new is None
+                        else f" without passing {'From' if to else 'To'}"
+                    )
+                    + ".",
+                    type="warning",
+                )
                 return
-            range_to.value = f"{aos:%Y-%m-%d %H:%M}"
+            (range_to if to else range_from).value = f"{new:%Y-%m-%d %H:%M}"
 
-        to_back.on_click(lambda: _step_to(forward=False))
-        to_on.on_click(lambda: _step_to(forward=True))
+        from_back.on_click(lambda: _step(to=False, forward=False))
+        from_on.on_click(lambda: _step(to=False, forward=True))
+        to_back.on_click(lambda: _step(to=True, forward=False))
+        to_on.on_click(lambda: _step(to=True, forward=True))
         range_from.on_value_change(_show_range)
         range_to.on_value_change(_show_range)
         _show_range()

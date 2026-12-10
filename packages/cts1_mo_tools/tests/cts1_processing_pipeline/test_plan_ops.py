@@ -36,6 +36,7 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops_page import (
     _near_pass,  # pyright: ignore[reportPrivateUsage]
     _time_range,  # pyright: ignore[reportPrivateUsage]
     _uplink_pass_aos,  # pyright: ignore[reportPrivateUsage]
+    _uplink_pass_los,  # pyright: ignore[reportPrivateUsage]
 )
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import FIRST_TCMD
 
@@ -597,3 +598,11 @@ def test_range_near_passes() -> None:
     assert _uplink_pass_aos(passes, to, forward=True) is None
     # - pass: back past it.
     assert _uplink_pass_aos(passes, to, forward=False) == t("2026-12-10 05:47:00")
+    # From's buttons: to an uplink pass's LOS (minute up), skipping the low one.
+    frm = _uplink_pass_los(passes, t("2026-12-10 05:00:00"), forward=True)
+    assert frm is not None
+    assert frm == t("2026-12-10 05:58:00")
+    frm = _uplink_pass_los(passes, frm, forward=True)
+    assert frm is not None
+    assert frm == t("2026-12-10 16:19:00")
+    assert _uplink_pass_los(passes, frm, forward=False) == t("2026-12-10 05:58:00")
