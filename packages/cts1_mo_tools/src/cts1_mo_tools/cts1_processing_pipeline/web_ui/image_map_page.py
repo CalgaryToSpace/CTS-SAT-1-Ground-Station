@@ -28,8 +28,9 @@ if TYPE_CHECKING:
 IMAGE_MAP_PATH = "/image-map"
 
 # Dark, so night images and aurora stand out.
-_TILES = "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-# Optional; see .env.sample.
+_TILES = "https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png"
+# Without it, every tile is an "API key required" watermark. See .env.sample:
+# CARTO's terms have browsers fetch tiles directly, so the key is public.
 CARTO_API_KEY_ENV = "CARTO_API_KEY"
 _TILES_ATTRIBUTION = (
     '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> '
@@ -47,7 +48,7 @@ _ABOUT = (
 
 def _tiles_url() -> str:
     key = os.environ.get(CARTO_API_KEY_ENV)
-    return f"{_TILES}?{urlencode({'api_key': key})}" if key else _TILES
+    return f"{_TILES}?{urlencode({'key': key})}" if key else _TILES
 
 
 def _label(row: dict[str, Any]) -> str:
