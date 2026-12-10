@@ -627,6 +627,53 @@ def _plan_window(
     return (p.los if p else aos), aos + _PLAN_HORIZON
 
 
+def _span(d: timedelta) -> str:
+    """Like "1 h 05 min" or "12 min"."""
+    minutes = round(abs(d).total_seconds() / 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes:02d} min" if hours else f"{minutes} min"
+
+
+def _uplink_passes(passes: dict[str, overpasses.Overpass]) -> list[overpasses.Overpass]:
+    """The passes high enough to uplink on, in time order."""
+    return sorted(
+        (
+            p
+            for p in passes.values()
+            if p.max_elevation_deg >= DEFAULT_MIN_ELEVATION_DEG
+        ),
+        key=lambda p: p.aos,
+    )
+
+
+def _near_pass(t: datetime, passes: dict[str, overpasses.Overpass]) -> str:
+    """Where `t` is relative to the nearest uplink pass."""
+    if not (candidates := _uplink_passes(passes)):
+        return "no uplink passes predicted"
+
+    def distance(p: overpasses.Overpass) -> timedelta:
+        return max(p.aos - t, t - p.los, timedelta(0))
+
+    p = min(candidates, key=distance)
+    name = f"the {p.aos:%a %H:%M}Z pass ({p.max_elevation_deg:.0f}°)"
+    if p.aos <= t <= p.los:
+        return f"during {name}"
+    if t < p.aos:
+        return f"{_span(p.aos - t)} before {name}'s AOS"
+    return f"{_span(t - p.los)} after {name}'s LOS"
+
+
+def _uplink_pass_aos(
+    passes: dict[str, overpasses.Overpass], t: datetime, *, forward: bool
+) -> datetime | None:
+    """The next (or previous) uplink pass's AOS from `t`, to the minute down --
+    so a range to it ends before the pass; None if there's none."""
+    aoses = [p.aos.replace(second=0, microsecond=0) for p in _uplink_passes(passes)]
+    if forward:  # Past one `t` was itself rounded down to.
+        return next((a for a in aoses if a > t + timedelta(minutes=1)), None)
+    return next((a for a in reversed(aoses) if a < t), None)
+
+
 _MAX_RANGE = timedelta(days=7)
 """Longest auto-populate time range -- the photo search samples every second."""
 
@@ -667,13 +714,53 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             f"Add commands to {uplink_aos + 'Z' if uplink_aos else 'Uplink later'}"
         ).classes("font-bold")
         # Defaults to after the pass, within its agenda's reach.
-        with ui.row().classes("w-full gap-4 no-wrap"):
+        with ui.row().classes("w-full gap-4 no-wrap items-center"):
             range_from = ui.input(
                 "From (UTC)", value=f"{start:%Y-%m-%d %H:%M}"
             ).classes("flex-1")
             range_to = ui.input("To (UTC)", value=f"{end:%Y-%m-%d %H:%M}").classes(
                 "flex-1"
             )
+            to_back = ui.button("- pass").props("flat dense no-caps")
+            to_back.tooltip("To: back to the previous uplink pass's AOS")
+            to_on = ui.button("+ pass").props("flat dense no-caps")
+            to_on.tooltip("To: on to the next uplink pass's AOS")
+        range_info = ui.label().classes("text-sm text-gray-600")
+
+        def _show_range() -> None:
+            try:
+                a, b = _time_range(range_from.value or "", range_to.value or "")
+            except ValueError as exc:
+                range_info.text = str(exc)
+                return
+            text = (
+                f"{(b - a).total_seconds() / 3600:.1f} h apart. "
+                f"From: {_near_pass(a, passes)}. To: {_near_pass(b, passes)}."
+            )
+            if (
+                uplink_aos
+                and b > plan_ops.parse_stored_time(uplink_aos) + _PLAN_HORIZON
+            ):
+                text += " (To is past the uplink agenda's 24 h reach.)"
+            range_info.text = text
+
+        def _step_to(*, forward: bool) -> None:
+            try:
+                a, b = _time_range(range_from.value or "", range_to.value or "")
+            except ValueError as exc:
+                ui.notify(str(exc), type="warning")
+                return
+            aos = _uplink_pass_aos(passes, b, forward=forward)
+            if aos is None or aos <= a:
+                ui.notify("No uplink pass to move To to.", type="warning")
+                return
+            range_to.value = f"{aos:%Y-%m-%d %H:%M}"
+
+        to_back.on_click(lambda: _step_to(forward=False))
+        to_on.on_click(lambda: _step_to(forward=True))
+        range_from.on_value_change(_show_range)
+        range_to.on_value_change(_show_range)
+        _show_range()
         with ui.tabs().props("no-caps") as tabs:
             recipe_tab = ui.tab("Recipes")
             windows_tab = ui.tab("SatNOGS windows")

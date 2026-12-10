@@ -12,6 +12,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_13_fetch_satnogs_schedule impor
     pipeline as step_13_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import plan_ops
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses import Overpass
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import (
     PlanOpsStore,
     build_pass_agenda,
@@ -32,7 +33,9 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import (
     to_xlsx,
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops_page import (
+    _near_pass,  # pyright: ignore[reportPrivateUsage]
     _time_range,  # pyright: ignore[reportPrivateUsage]
+    _uplink_pass_aos,  # pyright: ignore[reportPrivateUsage]
 )
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import FIRST_TCMD
 
@@ -558,3 +561,39 @@ def test_check_command() -> None:
     assert check("") == check("0") == ""  # "Run at once" is deliberate.
     assert check("2026-10-25 17:00:00", None) == ""  # Not on a pass yet.
     assert check("tomorrow-ish", None) == "⚠ unreadable tsexec start"
+
+
+def _pass(aos: str, minutes: int, elevation: float) -> Overpass:
+    start = parse_stored_time(aos)
+    return Overpass(
+        aos=start,
+        los=start + timedelta(minutes=minutes),
+        max_elevation_at=start + timedelta(minutes=minutes / 2),
+        max_elevation_deg=elevation,
+        aos_azimuth_deg=0,
+        los_azimuth_deg=180,
+    )
+
+
+def test_range_near_passes() -> None:
+    passes = {
+        "a": _pass("2026-12-10 05:47:30", 10, 60),
+        "low": _pass("2026-12-10 07:20:00", 5, 2),  # Too low to uplink on.
+        "b": _pass("2026-12-10 16:10:20", 8, 40),
+    }
+    t = parse_stored_time
+    assert _near_pass(t("2026-12-10 06:00:00"), passes) == (
+        "2 min after the Thu 05:47Z pass (60°)'s LOS"
+    )
+    assert _near_pass(t("2026-12-10 05:50:00"), passes).startswith("during the Thu")
+    assert _near_pass(t("2026-12-10 14:00:00"), passes) == (
+        "2 h 10 min before the Thu 16:10Z pass (40°)'s AOS"
+    )
+    assert _near_pass(t("2026-12-10 14:00:00"), {}) == "no uplink passes predicted"
+    # + pass: on to the next uplink pass's AOS (minute down), then the next.
+    to = _uplink_pass_aos(passes, t("2026-12-10 06:00:00"), forward=True)
+    assert to is not None
+    assert to == t("2026-12-10 16:10:00")
+    assert _uplink_pass_aos(passes, to, forward=True) is None
+    # - pass: back past it.
+    assert _uplink_pass_aos(passes, to, forward=False) == t("2026-12-10 05:47:00")
