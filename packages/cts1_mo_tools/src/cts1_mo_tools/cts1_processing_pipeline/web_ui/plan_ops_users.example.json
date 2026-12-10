@@ -1,4 +1,5 @@
 {
   "alice": "change-me-to-a-long-random-password",
-  "bob": "another-long-random-password"
+  "bob": "another-long-random-password",
+  "trainee": { "password": "a-third-long-random-password", "training": true }
 }

@@ -160,6 +160,35 @@ def test_check_login(tmp_path: Path) -> None:
     assert not check_login(users, "bob", "s3cret")
 
 
+def test_training_users_and_plan(tmp_path: Path) -> None:
+    users = tmp_path / "users.json"
+    users.write_text(
+        json.dumps({"alice": "pw1", "tim": {"password": "pw2", "training": True}})
+    )
+    assert check_login(users, "tim", "pw2")
+    assert (
+        plan_ops.training_only(users, "alice"),
+        plan_ops.training_only(users, "tim"),
+    ) == (False, True)
+    users.write_text(json.dumps({"tim": {"training": True}}))  # No password.
+    with pytest.raises(ValueError, match="password"):
+        plan_ops.load_users(users)
+
+    live, training = tmp_path / "live.sqlite", tmp_path / "training.sqlite"
+    PlanOpsStore(live).add([{"notes": "real"}], "alice")
+    plan_ops.reset_training_plan(live, training)
+    practice = PlanOpsStore(training)
+    practice.add([{"notes": "practice"}], "tim")
+    assert [c["notes"] for c in PlanOpsStore(live).list_commands()] == ["real"]
+    assert [c["notes"] for c in practice.list_commands()] == ["real", "practice"]
+
+    rev = practice.revision()
+    plan_ops.reset_training_plan(live, training)
+    assert practice.revision() > rev  # Open training pages reload.
+    assert [c["notes"] for c in practice.list_commands()] == ["real"]
+    assert practice.undo("alice") == "Nothing to undo."  # Not the live history.
+
+
 def test_build_pass_agenda() -> None:
     commands = [
         dict(plan_ops.FIELD_DEFAULTS, telecommand="CTS1+a()!", random="0"),

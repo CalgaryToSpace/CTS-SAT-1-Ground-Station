@@ -15,6 +15,7 @@ from __future__ import annotations
 
 __all__ = [
     "DB_FILENAME",
+    "TRAINING_DB_FILENAME",
     "USERS_FILENAME",
     "PlanOpsStore",
     "build_pass_agenda",
@@ -29,12 +30,14 @@ __all__ = [
     "load_users",
     "missing_chunk_targets",
     "repeats_needed",
+    "reset_training_plan",
     "satnogs_downlink_rows",
     "satnogs_window_rows",
     "station_scores",
     "table_rows",
     "to_tsv",
     "to_xlsx",
+    "training_only",
 ]
 
 import csv
@@ -46,7 +49,7 @@ import re
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 import numpy as np
 import openpyxl
@@ -82,6 +85,8 @@ if TYPE_CHECKING:
     import satkit as sk
 
 DB_FILENAME: Final = "plan_ops.sqlite"
+TRAINING_DB_FILENAME: Final = "plan_ops_training.sqlite"
+"""Training mode's plan: one shared copy, never uplinked."""
 USERS_FILENAME: Final = "plan_ops_users.json"
 
 TIME_FORMAT: Final = "%Y-%m-%d %H:%M:%S"
@@ -361,18 +366,62 @@ class PlanOpsStore:
 # ---------------------------------------------------------------------
 
 
-def load_users(path: Path) -> dict[str, str]:
-    """The `{"name": "password", ...}` JSON file; empty if there's none."""
+def _read_users(path: Path) -> dict[str, tuple[str, bool]]:
+    """`{name: (password, training only)}` from the JSON file, whose values
+    are each a password or `{"password": ..., "training": true}`.
+    """
     if not path.exists():
         return {}
-    users = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(users, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) and v
-        for k, v in users.items()  # pyright: ignore[reportUnknownVariableType]
+    raw: Any = json.loads(path.read_text(encoding="utf-8"))
+    msg = (
+        f'{path} must be a JSON object of "name": "password" pairs (or '
+        '"name": {"password": "...", "training": true} for a trainee).'
+    )
+    if not isinstance(raw, dict):
+        raise ValueError(msg)  # noqa: TRY004 -- a bad file, not a bad argument
+    users: dict[str, tuple[str, bool]] = {}
+    for name, value in cast("dict[Any, Any]", raw).items():
+        if isinstance(value, str):
+            value = {"password": value}  # noqa: PLW2901
+        if not isinstance(value, dict):
+            raise ValueError(msg)  # noqa: TRY004
+        entry = cast("dict[str, Any]", value)
+        password, training = entry.get("password"), entry.get("training", False)
+        if not (
+            isinstance(name, str)
+            and isinstance(password, str)
+            and password
+            and isinstance(training, bool)
+        ):
+            raise ValueError(msg)
+        users[name] = (password, training)
+    return users
+
+
+def load_users(path: Path) -> dict[str, str]:
+    """`{name: password}` from the users JSON file; empty if there's none."""
+    return {name: password for name, (password, _) in _read_users(path).items()}
+
+
+def training_only(path: Path, name: str) -> bool:
+    """Whether `name` may only use training mode."""
+    return _read_users(path).get(name, ("", False))[1]
+
+
+def reset_training_plan(live: Path, training: Path) -> None:
+    """Make the training plan a copy of the live one (without its undo
+    history), at a new revision so open training pages reload.
+    """
+    old_revision = PlanOpsStore(training).revision() if training.exists() else 0
+    PlanOpsStore(live)  # Make sure it exists, with today's schema.
+    with (
+        closing(sqlite3.connect(live)) as src,
+        closing(sqlite3.connect(training)) as dst,
     ):
-        msg = f'{path} must be a JSON object of "name": "password" pairs.'
-        raise ValueError(msg)
-    return users  # pyright: ignore[reportUnknownVariableType]
+        src.backup(dst)
+        with dst:
+            dst.execute("DELETE FROM undo")
+            dst.execute("UPDATE revision SET n = MAX(n, ?) + 1", (old_revision,))
 
 
 def check_login(path: Path, name: str, password: str) -> bool:

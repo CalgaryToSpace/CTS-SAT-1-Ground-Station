@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 PLAN_OPS_PATH = "/plan"
 
 _USER_KEY = "plan_ops_user"
+_TRAINING_KEY = "plan_ops_training"
 _ALL = "all"
 _LATER = "later"
 _POLL_SEC = 2.0
@@ -138,7 +139,13 @@ Jspreadsheet would clear the sheet's selection (that the toolbar acts on)."""
 def _build_planner(  # noqa: C901, PLR0915
     data_dir: Path, users_file: Path, user: str
 ) -> None:
-    store = plan_ops.PlanOpsStore(data_dir / plan_ops.DB_FILENAME)
+    live_db = data_dir / plan_ops.DB_FILENAME
+    training_db = data_dir / plan_ops.TRAINING_DB_FILENAME
+    trainee = plan_ops.training_only(users_file, user)
+    training = trainee or bool(app.storage.user.get(_TRAINING_KEY))
+    if training and not training_db.exists():
+        plan_ops.reset_training_plan(live_db, training_db)
+    store = plan_ops.PlanOpsStore(training_db if training else live_db)
     passes: dict[str, overpasses.Overpass] = {}
     # Dialogs dim the plan lightly (Quasar's default 40% hides it), so it
     # stays readable behind Auto-populate.
@@ -151,6 +158,39 @@ def _build_planner(  # noqa: C901, PLR0915
             ui.notify("You've been signed out -- reload the page.", type="negative")
             return None
         return user
+
+    if training:
+        with ui.row().classes(
+            "w-full items-center gap-3 no-wrap rounded px-3 py-1"
+            " bg-amber-300 text-black"
+        ):
+            ui.icon("school")
+            ui.label(
+                "TRAINING -- a shared practice copy of the plan. Changes here "
+                "don't affect the real plan; never uplink its agendas."
+            ).classes("font-bold")
+            ui.space()
+
+            async def _reset() -> None:
+                with ui.dialog() as dialog, ui.card():
+                    ui.label(
+                        "Replace the training plan with a copy of the real one, "
+                        "for everyone in training mode? It can't be undone."
+                    )
+                    with ui.row():
+                        ui.button("Cancel", on_click=dialog.close).props("flat")
+                        ui.button(
+                            "Reset", color="negative", on_click=lambda: dialog.submit(1)
+                        )
+                confirmed = await dialog == 1
+                dialog.delete()
+                if confirmed and _who() is not None:
+                    plan_ops.reset_training_plan(live_db, training_db)
+                    _reload()
+
+            ui.button(
+                "Reset from real plan", icon="restart_alt", on_click=_reset
+            ).props("flat dense no-caps").classes("text-black")
 
     # Compact: two dense rows above the sheet, so it gets the height.
     with ui.row().classes("w-full items-center gap-3 no-wrap"):
@@ -165,6 +205,18 @@ def _build_planner(  # noqa: C901, PLR0915
         ).props("dense")
         pass_window = ui.label().classes("text-gray-600")
         ui.space()
+
+        def _toggle_training(e: Any) -> None:
+            app.storage.user[_TRAINING_KEY] = e.value
+            ui.navigate.reload()
+
+        ui.switch("Training", value=training, on_change=_toggle_training).props(
+            "dense color=amber"
+        ).tooltip(
+            "You can only use training mode"
+            if trainee
+            else "Practise on a shared copy of the plan"
+        ).set_enabled(not trainee)
         ui.label(user).classes("text-gray-600")
 
         def _sign_out() -> None:
@@ -184,7 +236,11 @@ def _build_planner(  # noqa: C901, PLR0915
     with (
         ui.row()
         .classes("w-full items-center gap-1 no-wrap rounded px-1")
-        .style("background: rgba(128, 128, 128, 0.12)")  # Light and dark mode.
+        # Grey (light and dark mode); amber in training.
+        .style(
+            "background: "
+            + ("rgba(255, 193, 7, 0.25)" if training else "rgba(128, 128, 128, 0.12)")
+        )
         .on("mousedown", js_handler=_KEEP_SELECTION)
     ):
         undo = _tool(
@@ -428,7 +484,10 @@ def _build_planner(  # noqa: C901, PLR0915
         except ValueError as exc:
             ui.notify(str(exc), type="negative", multi_line=True)
             return
-        ui.download.content(text, default_agenda_filename(start))
+        if training:
+            text = "# TRAINING PLAN -- NOT FOR UPLINK\n\n" + text
+        name = default_agenda_filename(start)
+        ui.download.content(text, f"TRAINING_{name}" if training else name)
 
     download.on_click(_download)
 
@@ -445,7 +504,7 @@ def _build_planner(  # noqa: C901, PLR0915
         name = "all" if view.value == _ALL else view.value.replace(":", "")
         ui.download.content(
             plan_ops.to_xlsx(_table()),
-            f"plan_ops_{name.replace(' ', '_')}.xlsx",
+            f"{'TRAINING_' if training else ''}plan_ops_{name.replace(' ', '_')}.xlsx",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
 
