@@ -76,9 +76,17 @@ export default {
     this.widths = [];
     this.lockRows();
     this.autosize();
+    // The sheet scrolls, not the page: refit whenever what's around it changes.
+    this.fit = () => this.fitHeight();
+    this.resizeObserver = new ResizeObserver(this.fit);
+    this.resizeObserver.observe(this.$el.parentElement);
+    window.addEventListener("resize", this.fit);
+    this.fitHeight();
   },
 
   unmounted() {
+    this.resizeObserver.disconnect();
+    window.removeEventListener("resize", this.fit);
     jspreadsheet.destroy(this.$el);
   },
 
@@ -91,6 +99,16 @@ export default {
   },
 
   methods: {
+    // Cap the sheet's height at what the window has left once everything
+    // above and below it (in its column, with its padding) is in.
+    fitHeight() {
+      const content = this.ws.content;
+      const box = content.getBoundingClientRect();
+      const below = this.$el.parentElement.getBoundingClientRect().bottom - box.bottom;
+      const fit = Math.max(200, Math.floor(window.innerHeight - (box.top + window.scrollY) - below));
+      if (content.style.maxHeight !== `${fit}px`) content.style.maxHeight = `${fit}px`;
+    },
+
     // Widen each column to fit its widest cell (or header), up to its
     // `width` -- never narrowing it, so it doesn't jump about as rows change.
     autosize() {
