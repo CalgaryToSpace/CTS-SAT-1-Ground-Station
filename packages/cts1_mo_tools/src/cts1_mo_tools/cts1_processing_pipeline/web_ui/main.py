@@ -31,6 +31,7 @@ from nicegui import app, ui
 from cts1_mo_tools.cts1_processing_pipeline.step_1_download_and_demodulate import (
     pipeline as step_1_pipeline,
 )
+from cts1_mo_tools.satkit_data import ensure_iers_tables
 
 from .beacon_stats_page import build_beacon_stats_page
 from .downlinked_files import register_downlinked_file_routes
@@ -283,6 +284,7 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
 def main() -> None:
     """Entry point: parse CLI args, build pages, and start the NiceGUI server."""
     args = tyro.cli(Args)
+    ensure_iers_tables()
     _build_pages(args)
     # "info" (NiceGUI's default is "warning") is what turns on uvicorn's
     # per-request access log -- one line per HTTP request, to stderr, which
