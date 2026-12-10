@@ -25,10 +25,12 @@ __all__ = [
     "DecoderToolStats",
     "PacketCompletenessSummary",
     "PipelineCounts",
+    "TableFreshness",
     "decoder_tool_stats",
     "latest_packets",
     "packet_completeness_summary",
     "pipeline_counts",
+    "table_freshness",
 ]
 
 from dataclasses import dataclass
@@ -62,6 +64,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses imp
 from .data import newest_rows
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from datetime import timedelta
     from pathlib import Path
 
@@ -179,6 +182,65 @@ def pipeline_counts(data_dir: Path = DEFAULT_DATA_DIR) -> PipelineCounts:
         latest_satellite_events_at=_file_mtime(satellite_events_path),
         latest_tcmd_responses_at=_file_mtime(tcmd_responses_path),
     )
+
+
+def _last_written(path: Path) -> datetime | None:
+    """`_file_mtime`, but for a month-partitioned output directory (see
+    `partitions`) the newest partition file's mtime -- a directory's own
+    mtime only moves when a month file is added, not rewritten.
+    """
+    if path.is_dir():
+        return max(
+            (datetime.fromtimestamp(p.stat().st_mtime, tz=UTC) for p in path.iterdir()),
+            default=None,
+        )
+    return _file_mtime(path)
+
+
+@dataclass(frozen=True, slots=True)
+class TableFreshness:
+    """One output table's row in the page's freshness table: when its step
+    last wrote it, and the newest value of its per-row time column.
+    """
+
+    step: str
+    filename: str
+    time_column: str | None
+    row_count: int
+    last_written_at: datetime | None
+    latest_row_at: datetime | None
+
+
+def table_freshness(
+    data_dir: Path, tables: Iterable[tuple[str, str, str | None]]
+) -> list[TableFreshness]:
+    """A `TableFreshness` per `(step, filename, time_column)` -- callers pass
+    `export_tables.TABLE_SPECS`'s fields (not imported here: that module
+    imports this one).
+    """
+    out: list[TableFreshness] = []
+    for step, filename, time_column in tables:
+        lf = _scan(data_dir / filename)
+        latest = None
+        if (
+            lf is not None
+            and time_column is not None
+            and time_column in lf.collect_schema()
+        ):
+            latest = _max_datetime(lf, time_column)
+            if latest is not None and latest.tzinfo is None:
+                latest = latest.replace(tzinfo=UTC)
+        out.append(
+            TableFreshness(
+                step=step,
+                filename=filename,
+                time_column=time_column,
+                row_count=_row_count(lf),
+                last_written_at=_last_written(data_dir / filename),
+                latest_row_at=latest,
+            )
+        )
+    return out
 
 
 @dataclass(frozen=True, slots=True)

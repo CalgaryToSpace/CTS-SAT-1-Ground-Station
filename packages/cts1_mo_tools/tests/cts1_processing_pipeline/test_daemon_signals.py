@@ -448,3 +448,16 @@ def test_every_step_announces_itself(
     assert [m.split("/")[0] for m in starts] == [
         f"Starting step {n}" for n in daemon.STEP_NAMES
     ]
+    # And each finished step's runtime is recorded for the Pipeline Status page.
+    assert set(daemon_signals.read_step_runtimes(tmp_path)) == set(daemon.STEP_NAMES)
+
+
+def test_step_runtimes_round_trip_and_keep_other_steps(tmp_path: Path) -> None:
+    assert daemon_signals.read_step_runtimes(tmp_path) == {}
+    daemon_signals.record_step_runtime(tmp_path, 0, timedelta(seconds=1.5))
+    daemon_signals.record_step_runtime(tmp_path, 3, timedelta(seconds=90))
+    daemon_signals.record_step_runtime(tmp_path, 0, timedelta(seconds=2))
+    assert daemon_signals.read_step_runtimes(tmp_path) == {
+        0: timedelta(seconds=2),
+        3: timedelta(seconds=90),
+    }
