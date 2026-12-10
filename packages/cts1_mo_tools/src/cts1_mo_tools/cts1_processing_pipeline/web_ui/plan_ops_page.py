@@ -135,6 +135,9 @@ def _build_planner(  # noqa: C901, PLR0915
 ) -> None:
     store = plan_ops.PlanOpsStore(data_dir / plan_ops.DB_FILENAME)
     passes: dict[str, overpasses.Overpass] = {}
+    # Dialogs dim the plan lightly (Quasar's default 40% hides it), so it
+    # stays readable behind Auto-populate.
+    ui.add_css(".q-dialog__backdrop { background: rgba(0, 0, 0, 0.15); }")
     seen_revision = -1
 
     def _who() -> str | None:
