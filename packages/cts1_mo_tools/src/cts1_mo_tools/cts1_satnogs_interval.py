@@ -397,13 +397,13 @@ def format_summary(
     for w, countries in zip(filtered, _window_countries(filtered), strict=True):
         row: dict[str, str | int] = {
             "Stations": w.station_count,
-            "Countries": countries,
             "Start (UTC)": w.format_start(),
             "End (UTC)": w.format_end(),
             "Duration": w.duration_str,
         }
         if show_obs_ids:
             row["Obs IDs"] = ", ".join(str(i) for i in w.obs_ids)
+        row["Countries"] = countries
         rows.append(row)
 
     df = pl.DataFrame(rows)
@@ -417,6 +417,7 @@ def format_summary(
         tbl_cell_alignment="CENTER",
         tbl_rows=-1,
         tbl_cols=-1,
+        fmt_str_lengths=60,  # room for a few "Country (n)" entries
     ):
         table_str = str(df)
 
@@ -499,10 +500,10 @@ def export_tsv(
     rows: list[dict[str, str | int]] = [
         {
             "total_stations": w.station_count,
-            "countries": countries,
             "window_start_utc": w.format_start(),
             "window_end_utc": w.format_end(),
             "duration": w.duration_str,
+            "countries": countries,
         }
         for w, countries in zip(filtered, _window_countries(filtered), strict=True)
     ]
