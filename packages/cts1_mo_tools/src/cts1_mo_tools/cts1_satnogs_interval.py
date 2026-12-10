@@ -34,6 +34,8 @@ from pathlib import Path
 from typing import Annotated, Any, Final, Literal, TypeAlias
 
 import polars as pl
+import polars_reverse_geocode as prg
+import pycountry
 import requests
 import tyro
 from loguru import logger
@@ -64,6 +66,8 @@ class ObsInterval:
     end: datetime
     ground_station_id: int | str
     observation_id: int | str
+    station_lat: float | None = None
+    station_lng: float | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -121,6 +125,8 @@ def _parse_obs_interval(obs: dict[str, Any]) -> ObsInterval:
         end=_parse_iso(end_raw),
         ground_station_id=gs_id if isinstance(gs_id, (int, str)) else str(gs_id),
         observation_id=obs_id if isinstance(obs_id, (int, str)) else str(obs_id),
+        station_lat=obs.get("station_lat"),
+        station_lng=obs.get("station_lng"),
     )
 
 
@@ -312,6 +318,43 @@ def _divider(char: str = "─") -> str:
     return char * _COL_WIDTH
 
 
+def _window_countries(windows: list[CoverageWindow]) -> list[str]:
+    """Station count per country for each window, most first.
+
+    E.g. ``"United States (20); Canada (5)"``. Unlocated stations are skipped.
+    """
+    names = {c.alpha_2: getattr(c, "common_name", c.name) for c in pycountry.countries}
+    df = pl.DataFrame(
+        [
+            {
+                "window": i,
+                "station": str(iv.ground_station_id),
+                "lat": iv.station_lat,
+                "lng": iv.station_lng,
+            }
+            for i, w in enumerate(windows)
+            for iv in w.observations
+        ],
+        schema={
+            "window": pl.Int64,
+            "station": pl.String,
+            "lat": pl.Float64,
+            "lng": pl.Float64,
+        },
+    )
+    by_window = dict(
+        df.with_columns(country=prg.find_closest_country("lat", "lng").replace(names))
+        .drop_nulls("country")
+        .group_by("window", "country")
+        .agg(n=pl.col("station").n_unique())
+        .sort("window", "n", "country", descending=[False, True, False])
+        .group_by("window", maintain_order=True)
+        .agg(pl.format("{} ({})", "country", "n").str.join("; "))
+        .iter_rows()
+    )
+    return [by_window.get(i, "") for i in range(len(windows))]
+
+
 def _filter_and_sort(
     windows: list[CoverageWindow],
     *,
@@ -351,9 +394,10 @@ def format_summary(
         return "(no coverage windows match the filter criteria)"
 
     rows: list[dict[str, str | int]] = []
-    for w in filtered:
+    for w, countries in zip(filtered, _window_countries(filtered), strict=True):
         row: dict[str, str | int] = {
             "Stations": w.station_count,
+            "Countries": countries,
             "Start (UTC)": w.format_start(),
             "End (UTC)": w.format_end(),
             "Duration": w.duration_str,
@@ -455,11 +499,12 @@ def export_tsv(
     rows: list[dict[str, str | int]] = [
         {
             "total_stations": w.station_count,
+            "countries": countries,
             "window_start_utc": w.format_start(),
             "window_end_utc": w.format_end(),
             "duration": w.duration_str,
         }
-        for w in filtered
+        for w, countries in zip(filtered, _window_countries(filtered), strict=True)
     ]
 
     df = pl.DataFrame(rows)
