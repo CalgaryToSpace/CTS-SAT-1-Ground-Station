@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import io
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import downlinked_files
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from PIL import Image
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -170,3 +174,36 @@ def test_gallery_filters(tmp_path: Path) -> None:
     # Undated (no Sun elevation) is in neither.
     assert keys("Day", complete_only=False) == ["whole", "no_scan"]
     assert keys("Night", complete_only=False) == ["cut_by_camera", "bad_sha"]
+
+
+def test_preview_enhance(tmp_path: Path) -> None:
+    # A dark night photo: a faint stripe on near-black.
+    dark = Image.new("RGB", (64, 64), (10, 12, 10))
+    dark.paste((30, 40, 30), (20, 0, 40, 64))
+    jpg = io.BytesIO()
+    dark.save(jpg, "JPEG")
+    pl.DataFrame(
+        {
+            "file_key": ["a", "b"],
+            "file_path": ["a.jpg", "b.jpg"],
+            "is_complete": [True, True],
+            "sha256_verified": pl.Series([None, None], dtype=pl.Boolean),
+            "preview_media_type": ["image/jpeg"] * 2,
+            "preview_image": pl.Series([None, None], dtype=pl.Binary),
+            "data": [jpg.getvalue(), b"\xff\xd8 not decodable"],
+        }
+    ).write_parquet(tmp_path / "downlinked_files.parquet")
+    app = FastAPI()
+    downlinked_files.register_downlinked_file_routes(app, tmp_path)
+    client = TestClient(app)
+
+    as_is = client.get(downlinked_files.file_preview_url("a"))
+    enhanced = client.get(downlinked_files.file_preview_url("a", enhance=True))
+
+    assert as_is.content == jpg.getvalue()
+    stripe = Image.open(io.BytesIO(enhanced.content)).convert("L").getpixel((30, 32))
+    assert isinstance(stripe, int)
+    assert stripe > 200  # stretched from ~35 to near white
+    # Too damaged to enhance: served as-is.
+    broken = client.get(downlinked_files.file_preview_url("b", enhance=True))
+    assert broken.content == b"\xff\xd8 not decodable"

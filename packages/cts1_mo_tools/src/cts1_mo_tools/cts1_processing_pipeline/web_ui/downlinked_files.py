@@ -23,6 +23,7 @@ __all__ = [
     "DownlinkedFile",
     "capture_metadata_sections",
     "download_filename",
+    "enhance_night_image",
     "file_download_url",
     "file_preview_url",
     "filter_gallery_images",
@@ -37,15 +38,19 @@ __all__ = [
     "status_text",
 ]
 
+import io
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote, urlencode
 
+import numpy as np
 import orjson
 import polars as pl
 from fastapi import FastAPI, HTTPException, Response
+from loguru import logger
+from PIL import Image, ImageFile, ImageFilter
 
 from cts1_mo_tools.cts1_decode_satnogs_packets import (
     ADCS_CONTROL_MODE_MAP,
@@ -450,8 +455,45 @@ def file_download_url(file_key: str) -> str:
     return f"{FILE_DOWNLOAD_PATH}?{_query(file_key)}"
 
 
-def file_preview_url(file_key: str) -> str:
-    return f"{FILE_PREVIEW_PATH}?{_query(file_key)}"
+def file_preview_url(file_key: str, *, enhance: bool = False) -> str:
+    """See `enhance_night_image` for `enhance`."""
+    return f"{FILE_PREVIEW_PATH}?{_query(file_key)}" + ("&enhance=1" if enhance else "")
+
+
+# Decode what arrived of a partly downlinked (or cut short) JPEG, as a browser
+# does, rather than raising.
+ImageFile.LOAD_TRUNCATED_IMAGES = True
+
+
+def enhance_night_image(image: bytes) -> bytes:
+    """`image` with its contrast stretched hard, as a JPEG -- to see aurora
+    and city lights in a night photo that's all but black.
+
+    Only brightness is stretched (10th to 99.9th percentile, then a gentle
+    gamma): stretching colour as much brings out the JPEG's blocky chroma
+    noise, so colour is blurred and boosted less. Brightness is lightly
+    blurred for the same reason.
+    """
+    with Image.open(io.BytesIO(image)) as opened:
+        y, cb, cr = opened.convert("YCbCr").split()
+    luma = np.asarray(y.filter(ImageFilter.GaussianBlur(1)), dtype=np.float32)
+    lo, hi = np.percentile(luma, [10, 99.9])
+    gain = 255 / max(hi - lo, 1)
+    stretched = np.clip((luma - lo) * gain / 255, 0, 1) ** 0.8 * 255
+
+    def chroma(channel: Image.Image) -> np.ndarray:
+        c = np.asarray(channel.filter(ImageFilter.GaussianBlur(6)), dtype=np.float32)
+        return np.clip((c - 128) * min(gain, 8) * 0.5 + 128, 0, 255)
+
+    out = io.BytesIO()
+    Image.merge(
+        "YCbCr",
+        [
+            Image.fromarray(channel.astype(np.uint8))
+            for channel in (stretched, chroma(cb), chroma(cr))
+        ],
+    ).convert("RGB").save(out, "JPEG", quality=90)
+    return out.getvalue()
 
 
 def _content_disposition(kind: str, filename: str) -> str:
@@ -491,15 +533,22 @@ def register_downlinked_file_routes(app: FastAPI, data_dir: Path) -> None:
             },
         )
 
-    def preview(key: str) -> Response:
+    def preview(key: str, enhance: bool = False) -> Response:  # noqa: FBT001, FBT002 -- a query parameter
         row = _load(key, ["data", "preview_image", "preview_media_type"])
         media_type = row["preview_media_type"]
         if media_type is None:
             raise HTTPException(status_code=404, detail="Not an image.")
         converted = row["preview_image"] is not None
+        image = row["preview_image"] if converted else row["data"]
+        if enhance:
+            try:
+                image = enhance_night_image(image)
+                media_type, converted = "image/jpeg", True
+            except Exception as e:  # noqa: BLE001 -- too damaged to decode: as-is
+                logger.debug(f"Can't enhance {key!r}: {type(e).__name__}: {e}")
         suffix = {"image/jpeg": ".jpg", "image/bmp": ".bmp"}.get(media_type)
         return Response(
-            row["preview_image"] if converted else row["data"],
+            image,
             media_type=media_type,
             headers={
                 "Content-Disposition": _content_disposition(
