@@ -17,8 +17,11 @@ __all__ = [
     "build_image_gallery_page",
     "build_satellite_files_page",
     "file_page_url",
+    "time_range",
+    "time_range_inputs",
 ]
 
+import inspect
 from dataclasses import dataclass
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
 from typing import TYPE_CHECKING, Any
@@ -30,11 +33,13 @@ from nicegui import run, ui
 from cts1_mo_tools.time_str import duration_str
 
 from . import downlinked_files, mpi_collections
+from .export_page import RANGE_INPUT_MASK, RANGE_INPUT_PLACEHOLDER, _parse_range_input
 from .file_reassembler_page import coverage_map
 from .layout import page_shell
 from .mpi_strip_view import collection_key, vis_page_url
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from datetime import datetime
 
     import polars as pl
@@ -151,6 +156,39 @@ def _status_cell_slot() -> str:
 
 # -- Gallery -------------------------------------------------------------------
 
+
+def time_range_inputs(on_change: Callable[[], Any]) -> tuple[ui.input, ui.input]:
+    """Start and End (UTC) inputs for when images were captured, calling
+    `on_change` once a value is complete (or cleared: open-ended)."""
+
+    async def _changed(value: str | None) -> None:
+        if not value or _parse_range_input(value) is not None:
+            result = on_change()
+            if inspect.isawaitable(result):
+                await result
+
+    start, end = (
+        ui.input(
+            label,
+            placeholder=RANGE_INPUT_PLACEHOLDER,
+            on_change=lambda e: _changed(e.value),
+        )
+        .props(f'mask="{RANGE_INPUT_MASK}" dense clearable debounce=600')
+        .classes("w-48")
+        .tooltip("When captured, in UTC. Leave empty for no limit.")
+        for label in ("Captured from (UTC)", "Captured to (UTC)")
+    )
+    return start, end
+
+
+def time_range(start: ui.input, end: ui.input) -> dict[str, datetime | None]:
+    """`filter_gallery_images`' `start` and `end` from `time_range_inputs`."""
+    return {
+        "start": _parse_range_input(start.value),
+        "end": _parse_range_input(end.value),
+    }
+
+
 _ENHANCE_TOOLTIP = (
     "Stretch the brightness hard, to see aurora and city lights in night photos."
 )
@@ -164,6 +202,7 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
     lighting: str,
     complete_only: bool,
     enhance: bool,
+    captured: dict[str, datetime | None],
 ) -> None:
     with ui.card().classes("w-full"):
         if images is None:
@@ -174,7 +213,7 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
             return
 
         shown = downlinked_files.filter_gallery_images(
-            images, lighting, complete_only=complete_only
+            images, lighting, complete_only=complete_only, **captured
         )
         with ui.element("div").classes(
             "w-full grid gap-3 grid-cols-[repeat(auto-fill,minmax(180px,1fr))]"
@@ -774,6 +813,7 @@ def build_image_gallery_page(data_dir: Path) -> None:
             lighting=lighting_select.value,
             complete_only=bool(complete_switch.value),
             enhance=bool(enhance_switch.value),
+            captured=time_range(start_input, end_input),
         )
 
     async def _reload() -> None:
@@ -797,6 +837,7 @@ def build_image_gallery_page(data_dir: Path) -> None:
                     label="Direction",
                     on_change=lambda _: content.refresh(),
                 ).classes("w-36")
+                start_input, end_input = time_range_inputs(content.refresh)
                 lighting_select = (
                     ui.select(
                         list(downlinked_files.GALLERY_LIGHTING),

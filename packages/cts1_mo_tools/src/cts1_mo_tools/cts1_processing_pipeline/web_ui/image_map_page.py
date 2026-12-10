@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from nicegui import run, ui
 
 from . import downlinked_files, image_map
-from .downlinked_files_page import file_page_url
+from .downlinked_files_page import file_page_url, time_range, time_range_inputs
 from .layout import page_shell
 
 if TYPE_CHECKING:
@@ -87,6 +87,8 @@ def _image_list(placed: list[dict[str, Any]] | None, leaflet: ui.leaflet) -> Non
 class _ImageMap:
     data_dir: Path
     leaflet: ui.leaflet
+    start: ui.input
+    end: ui.input
     lighting: ui.select
     complete_only: ui.switch
     enhance: ui.switch
@@ -101,6 +103,7 @@ class _ImageMap:
             self.images,
             self.lighting.value,
             complete_only=bool(self.complete_only.value),
+            **time_range(self.start, self.end),
         ).sort("file_timestamp")
         return image_map.load_map_images(self.data_dir, shown)
 
@@ -138,6 +141,8 @@ def build_image_map_page(data_dir: Path) -> None:
         with ui.row().classes("w-full items-center justify-between"):
             ui.label("Image Map").classes("text-2xl font-bold")
             with ui.row().classes("items-center gap-2"):
+                # `page` is made below, once every control exists.
+                start, end = time_range_inputs(lambda: page.redraw())  # noqa: PLW0108
                 lighting = ui.select(
                     list(downlinked_files.GALLERY_LIGHTING),
                     value="Night",
@@ -163,7 +168,9 @@ def build_image_map_page(data_dir: Path) -> None:
                 ui.label("Images").classes("font-bold")
                 _image_list(None, leaflet)
 
-    page = _ImageMap(data_dir, leaflet, lighting, complete_only, enhance, opacity)
+    page = _ImageMap(
+        data_dir, leaflet, start, end, lighting, complete_only, enhance, opacity
+    )
     for control in (lighting, complete_only, enhance):
         control.on_value_change(page.redraw)
     opacity.on_value_change(page.set_opacity)

@@ -193,12 +193,22 @@ def load_gallery_images(data_dir: Path) -> pl.DataFrame:
 
 
 def filter_gallery_images(
-    images: pl.DataFrame, lighting: str, *, complete_only: bool
+    images: pl.DataFrame,
+    lighting: str,
+    *,
+    complete_only: bool,
+    start: datetime | None = None,
+    end: datetime | None = None,
 ) -> pl.DataFrame:
     """`load_gallery_images`' rows in one of the `GALLERY_LIGHTING`s; with
     `complete_only`, only those fully downlinked (see `_is_partial`) and
-    fully captured."""
+    fully captured; and with `start` and/or `end`, only those captured
+    between them (inclusive), which leaves out the undated."""
     keep = GALLERY_LIGHTING[lighting].fill_null(value=False)
+    if start is not None:
+        keep &= (pl.col("file_timestamp") >= start).fill_null(value=False)
+    if end is not None:
+        keep &= (pl.col("file_timestamp") <= end).fill_null(value=False)
     if complete_only:
         keep &= (
             pl.col("is_complete").fill_null(value=False)
