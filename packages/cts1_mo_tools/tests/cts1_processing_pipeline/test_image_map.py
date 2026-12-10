@@ -4,6 +4,7 @@ import io
 from datetime import timedelta
 
 import numpy as np
+from cts1_mo_tools.cts1_processing_pipeline.orbit import ephemeris
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import image_map
 from PIL import Image
 
@@ -86,3 +87,50 @@ def test_reproject_puts_the_left_of_the_picture_behind() -> None:
     assert colour_at(-80_000 * forward) == (255, 0, 0, 255)  # behind: left
     assert colour_at(80_000 * forward) == (0, 0, 255, 255)  # ahead: right
     assert rgba[0, 0, 3] == 0  # a corner of the bounds it didn't see
+
+
+def test_polar_stereographic_matches_epsg() -> None:
+    # EPSG Guidance Note 7-2's worked example (Polar Stereographic variant B):
+    # true scale at 71 S, origin 70 E -- with 0 E as EPSG:3031 has, rotated.
+    image_map._POLAR["test"] = (-71.0, 70.0)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    try:
+        x, y = image_map.polar_xy_m(np.array(-75.0), np.array(120.0), "test")
+        assert abs(6_000_000 + float(x) - 7_255_380.79) < 0.01
+        assert abs(6_000_000 + float(y) - 7_053_389.56) < 0.01
+    finally:
+        del image_map._POLAR["test"]  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    for projection, lats in (("arctic", (30, 90)), ("antarctic", (-90, -30))):
+        lat = np.linspace(*lats, 50)
+        lon = np.linspace(-179, 179, 50)
+        back_lat, back_lon = image_map.polar_lat_lon_deg(
+            *image_map.polar_xy_m(lat, lon, projection), projection
+        )
+        assert np.allclose(back_lat, lat, atol=1e-9)
+        assert np.allclose(back_lon[np.abs(lat) < 90], lon[np.abs(lat) < 90], atol=1e-9)
+
+
+def test_polar_footprint_is_in_metres_and_hemisphere() -> None:
+    # At the GNSS fix (9 N) it's on neither polar map: wrong hemisphere for
+    # the Antarctic one, and outside the Arctic one's square.
+    camera = image_map.camera_at(TLE_HISTORY, GNSS_FIX_AT, (0, 0, 0))
+    assert camera is not None
+    assert image_map.footprint_bounds(camera, 0.0, "antarctic") is None
+    assert image_map.footprint_bounds(camera, 0.0, "arctic") is None
+    assert image_map.footprint_bounds(camera, 0.0) is not None
+
+    # Minutes later, over the Arctic: around the point below, in metres.
+    times = [GNSS_FIX_AT + timedelta(minutes=m) for m in range(100)]
+    eph = ephemeris(TLE_HISTORY, times)
+    i = next(i for i, lat in enumerate(eph["latitude_deg"]) if lat > 75)
+    camera = image_map.camera_at(TLE_HISTORY, times[i], (0, 0, 0))
+    assert camera is not None
+    bounds = image_map.footprint_bounds(camera, 0.0, "arctic")
+    assert bounds is not None
+    south, west, north, east = bounds
+    x, y = image_map.polar_xy_m(
+        np.array(eph["latitude_deg"][i]), np.array(eph["longitude_deg"][i]), "arctic"
+    )
+    assert west < float(x) < east
+    assert south < float(y) < north
+    assert 300_000 < north - south < 700_000
+    assert image_map.footprint_bounds(camera, 0.0, "antarctic") is None

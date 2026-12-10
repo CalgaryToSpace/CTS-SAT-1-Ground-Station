@@ -37,18 +37,80 @@ _TILES_ATTRIBUTION = (
     'contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
 )
 
+# The polar maps' layers: NASA GIBS' EPSG:3413 / EPSG:3031 tiles (no key),
+# as (layer, tile matrix set, format, deepest zoom it has). Blue Marble is
+# daytime imagery, dimmed (`_DIM_CSS`) so night images still stand out.
+_GIBS = "https://gibs.earthdata.nasa.gov/wmts/epsg{epsg}/best/{layer}/default/{tms}/{{z}}/{{y}}/{{x}}.{ext}"
+_GIBS_LAYERS = (
+    ("BlueMarble_ShadedRelief_Bathymetry", "500m", "jpeg", 4),
+    ("Coastlines", "250m", "png", 5),
+    ("Graticule", "250m", "png", 5),
+)
+_GIBS_EPSG = {"arctic": 3413, "antarctic": 3031}
+_GIBS_ATTRIBUTION = (
+    'Imagery: <a href="https://earthdata.nasa.gov/gibs">NASA GIBS</a> (Blue Marble)'
+)
+_DIM_CSS = ".cts1-dim { filter: brightness(0.45) saturate(0.6); }"
+
+_PROJECTIONS = {
+    "mercator": "Mercator",
+    "arctic": "Arctic (polar)",
+    "antarctic": "Antarctic (polar)",
+}
+
 _ABOUT = (
     "Placed from the satellite's position (SGP4 from the TLE before each "
     "capture) and the ADCS attitude in each image's metadata, with the picam's "
     "fitted lens. Night images are projected onto the aurora's layer, "
     f"{image_map.AURORA_HEIGHT_M / 1000:g} km up; day images onto the ground. "
-    "Expect them a few degrees (tens of km) off."
+    "Expect them a few degrees (tens of km) off. The polar maps are polar "
+    "stereographic (EPSG:3413 / EPSG:3031), so the auroral oval keeps its shape."
 )
 
 
 def _tiles_url() -> str:
     key = os.environ.get(CARTO_API_KEY_ENV)
     return f"{_TILES}?{urlencode({'key': key})}" if key else _TILES
+
+
+def _new_map(box: ui.element, projection: str) -> ui.leaflet:
+    """A fresh map in `box` for one of `image_map.PROJECTIONS` (a Leaflet
+    map's CRS is fixed once it's made)."""
+    box.clear()
+    with box:
+        if projection not in _GIBS_EPSG:
+            leaflet = ui.leaflet(center=(62.0, -90.0), zoom=3).classes("w-full h-full")
+            leaflet.clear_layers()
+            leaflet.tile_layer(
+                url_template=_tiles_url(),
+                options={"attribution": _TILES_ATTRIBUTION, "maxZoom": 12},
+            )
+            return leaflet
+        # Map units are metres from the pole, as [northing, easting].
+        leaflet = ui.leaflet(
+            center=(0.0, 0.0),
+            zoom=0,
+            options={"crs": "cts1-polar", "minZoom": 0, "maxZoom": 8},
+            additional_resources=[image_map.POLAR_CRS_JS_PATH],
+        ).classes("w-full h-full")
+        leaflet.clear_layers()
+        edge = image_map.POLAR_HALF_EXTENT_M
+        for i, (layer, tms, ext, deepest) in enumerate(_GIBS_LAYERS):
+            leaflet.tile_layer(
+                url_template=_GIBS.format(
+                    epsg=_GIBS_EPSG[projection], layer=layer, tms=tms, ext=ext
+                ),
+                options={
+                    "tileSize": 512,
+                    "maxNativeZoom": deepest,
+                    "maxZoom": 8,
+                    "noWrap": True,
+                    "bounds": [[-edge, -edge], [edge, edge]],
+                    "className": "cts1-dim" if i == 0 else "",
+                    "attribution": _GIBS_ATTRIBUTION if i == 0 else "",
+                },
+            )
+        return leaflet
 
 
 def _label(row: dict[str, Any]) -> str:
@@ -74,8 +136,8 @@ def _image_list(placed: list[dict[str, Any]] | None, leaflet: ui.leaflet) -> Non
     ui.label(f"{len(placed):,} image(s) placed.").classes("text-caption text-grey")
     if not placed:
         ui.label(
-            "No dated images match -- an image needs a capture time, and a TLE "
-            "from before it."
+            "No images on this map match -- an image needs a capture time and "
+            "a TLE from before it, and on a polar map to be in its hemisphere."
         ).classes("text-sm")
     with ui.column().classes("w-full gap-1 max-h-[70vh] overflow-auto"):
         for row in reversed(placed):  # newest first
@@ -96,7 +158,9 @@ def _image_list(placed: list[dict[str, Any]] | None, leaflet: ui.leaflet) -> Non
 @dataclass
 class _ImageMap:
     data_dir: Path
+    map_box: ui.element
     leaflet: ui.leaflet
+    projection: ui.select
     start: ui.input
     end: ui.input
     lighting: ui.select
@@ -115,7 +179,7 @@ class _ImageMap:
             complete_only=bool(self.complete_only.value),
             **time_range(self.start, self.end),
         ).sort("file_timestamp")
-        return image_map.load_map_images(self.data_dir, shown)
+        return image_map.load_map_images(self.data_dir, shown, self.projection.value)
 
     async def redraw(self) -> None:
         placed = await run.io_bound(self._placed) or []
@@ -125,7 +189,9 @@ class _ImageMap:
         self.overlays = [
             self.leaflet.image_overlay(
                 url=image_map.image_map_overlay_url(
-                    row["file_key"], enhance=bool(self.enhance.value)
+                    row["file_key"],
+                    enhance=bool(self.enhance.value),
+                    projection=self.projection.value,
                 ),
                 bounds=_bounds(row),
                 options={"opacity": self.opacity.value},
@@ -133,6 +199,11 @@ class _ImageMap:
             for row in placed
         ]
         _image_list.refresh(placed, self.leaflet)
+
+    async def change_projection(self) -> None:
+        self.leaflet = _new_map(self.map_box, self.projection.value)
+        self.overlays = []  # went with the old map
+        await self.redraw()
 
     async def reload(self) -> None:
         self.images = await run.io_bound(
@@ -147,12 +218,16 @@ class _ImageMap:
 
 def build_image_map_page(data_dir: Path) -> None:
     """Every dated camera image, projected onto a map."""
+    ui.add_css(_DIM_CSS)
     with page_shell():
         with ui.row().classes("w-full items-center justify-between"):
             ui.label("Image Map").classes("text-2xl font-bold")
             with ui.row().classes("items-center gap-2"):
                 # `page` is made below, once every control exists.
                 start, end = time_range_inputs(lambda: page.redraw())  # noqa: PLW0108
+                projection = ui.select(
+                    _PROJECTIONS, value=next(iter(_PROJECTIONS)), label="Map"
+                ).classes("w-40")
                 lighting = ui.select(
                     list(downlinked_files.GALLERY_LIGHTING),
                     value="Night",
@@ -168,19 +243,25 @@ def build_image_map_page(data_dir: Path) -> None:
                 refresh = ui.button("Refresh", icon="refresh")
         ui.label(_ABOUT).classes("text-caption text-grey")
         with ui.row().classes("w-full no-wrap gap-4 items-start"):
-            leaflet = ui.leaflet(center=(62.0, -90.0), zoom=3).classes("grow h-[75vh]")
-            leaflet.clear_layers()
-            leaflet.tile_layer(
-                url_template=_tiles_url(),
-                options={"attribution": _TILES_ATTRIBUTION, "maxZoom": 12},
-            )
+            map_box = ui.element("div").classes("grow h-[75vh]")
+            leaflet = _new_map(map_box, projection.value)
             with ui.card().classes("w-96 shrink-0"):
                 ui.label("Images").classes("font-bold")
                 _image_list(None, leaflet)
 
     page = _ImageMap(
-        data_dir, leaflet, start, end, lighting, complete_only, enhance, opacity
+        data_dir,
+        map_box,
+        leaflet,
+        projection,
+        start,
+        end,
+        lighting,
+        complete_only,
+        enhance,
+        opacity,
     )
+    projection.on_value_change(page.change_projection)
     for control in (lighting, complete_only, enhance):
         control.on_value_change(page.redraw)
     opacity.on_value_change(page.set_opacity)

@@ -21,8 +21,12 @@ A night image is projected onto the aurora's emission layer
 (`EMISSION_HEIGHT_KM["aurora"]`), a day image onto the ground.
 
 Each overlay is served by a plain FastAPI route (`register_image_map_routes`)
-as a PNG, resampled to a grid even in longitude and in Web Mercator y, so
-Leaflet can stretch it across its bounds as-is.
+as a PNG resampled onto the map's own grid, so Leaflet can stretch it across
+its bounds as-is: even in longitude and Web Mercator y for the "mercator" map,
+or even in polar stereographic metres for the "arctic" (EPSG:3413) and
+"antarctic" (EPSG:3031) maps, whose bounds are in those metres too (see
+`polar_crs.js`). The polar projection is Snyder's ellipsoidal one, checked
+against the worked example in EPSG Guidance Note 7-2.
 
 Data layer only: no NiceGUI here -- see `image_map_page`.
 """
@@ -32,17 +36,23 @@ from __future__ import annotations
 __all__ = [
     "FOCAL_PX",
     "IMAGE_MAP_OVERLAY_PATH",
+    "POLAR_CRS_JS_PATH",
+    "POLAR_HALF_EXTENT_M",
+    "PROJECTIONS",
     "Camera",
     "camera_at",
     "footprint_bounds",
     "image_map_overlay_url",
     "load_map_images",
+    "polar_lat_lon_deg",
+    "polar_xy_m",
     "register_image_map_routes",
     "reproject",
 ]
 
 import io
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlencode
 
@@ -67,9 +77,17 @@ from . import downlinked_files
 
 if TYPE_CHECKING:
     from datetime import datetime
-    from pathlib import Path
 
 IMAGE_MAP_OVERLAY_PATH = "/image-map/overlay"
+POLAR_CRS_JS_PATH = "/image-map/polar_crs.js"
+
+# Polar stereographic (variant B), as NASA GIBS tiles it: (latitude of true
+# scale, central meridian) of EPSG:3413 and EPSG:3031.
+_POLAR = {"arctic": (70.0, -45.0), "antarctic": (-71.0, 0.0)}
+PROJECTIONS = ("mercator", *_POLAR)
+# Half the side of GIBS' square polar tile grid, centred on the pole.
+POLAR_HALF_EXTENT_M = 4_194_304.0
+_POLAR_CRS_JS = Path(__file__).with_name("polar_crs.js").read_text()
 
 FOCAL_PX = 680.0
 """Fitted in Sat-1-Photos' docs/picam-calibration.md (60.9 deg diagonal)."""
@@ -175,12 +193,64 @@ def _mercator_y(lat_deg: np.ndarray) -> np.ndarray:
     return np.log(np.tan(np.pi / 4 + np.radians(lat_deg) / 2))
 
 
+_E = np.sqrt(pointing.WGS84_E2)
+
+
+def _t(phi: np.ndarray) -> np.ndarray:
+    s = _E * np.sin(phi)
+    return np.tan(np.pi / 4 - phi / 2) / ((1 - s) / (1 + s)) ** (_E / 2)
+
+
+def _polar_setup(projection: str) -> tuple[int, float, float, float]:
+    """(+1 north / -1 south, true-scale latitude and central meridian in
+    radians, as if north, and rho's scale a * m_c / t_c)."""
+    lat_ts, lon0 = _POLAR[projection]
+    k = 1 if lat_ts > 0 else -1
+    phic = np.radians(k * lat_ts)
+    m_c = np.cos(phic) / np.sqrt(1 - pointing.WGS84_E2 * np.sin(phic) ** 2)
+    return k, phic, np.radians(k * lon0), pointing.WGS84_A_M * m_c / _t(np.array(phic))
+
+
+def polar_xy_m(
+    lat_deg: np.ndarray, lon_deg: np.ndarray, projection: str
+) -> tuple[np.ndarray, np.ndarray]:
+    """Polar stereographic (easting, northing) in metres of geodetic points."""
+    k, _, lam0, scale = _polar_setup(projection)
+    rho = scale * _t(np.radians(k * np.asarray(lat_deg)))
+    lam = np.radians(k * np.asarray(lon_deg)) - lam0
+    return k * rho * np.sin(lam), -k * rho * np.cos(lam)
+
+
+def polar_lat_lon_deg(
+    x_m: np.ndarray, y_m: np.ndarray, projection: str
+) -> tuple[np.ndarray, np.ndarray]:
+    """The inverse of `polar_xy_m` (Snyder's series: micrometres off)."""
+    k, _, lam0, scale = _polar_setup(projection)
+    x, y = k * np.asarray(x_m), k * np.asarray(y_m)
+    chi = np.pi / 2 - 2 * np.arctan(np.hypot(x, y) / scale)
+    e2 = pointing.WGS84_E2
+    e4, e6, e8 = e2**2, e2**3, e2**4
+    phi = (
+        chi
+        + (e2 / 2 + 5 * e4 / 24 + e6 / 12 + 13 * e8 / 360) * np.sin(2 * chi)
+        + (7 * e4 / 48 + 29 * e6 / 240 + 811 * e8 / 11520) * np.sin(4 * chi)
+        + (7 * e6 / 120 + 81 * e8 / 1120) * np.sin(6 * chi)
+        + (4279 * e8 / 161280) * np.sin(8 * chi)
+    )
+    lam = lam0 + np.arctan2(x, -y)
+    return k * np.degrees(phi), (k * np.degrees(lam) + 180) % 360 - 180
+
+
 def footprint_bounds(
-    camera: Camera, height_m: float
+    camera: Camera, height_m: float, projection: str = "mercator"
 ) -> tuple[float, float, float, float] | None:
-    """(south, west, north, east) of what the camera saw of the layer, its
-    longitudes kept continuous across the antimeridian (so east can be past
-    180); None if none of it is in view.
+    """(south, west, north, east) of what the camera saw of the layer, on
+    the `projection`'s map; None if none of it is in view (or, on a polar
+    map, if any of it is in the other hemisphere or none of it on the map).
+
+    Mercator's are in degrees, longitudes kept continuous across the
+    antimeridian (so east can be past 180); a polar map's are northings and
+    eastings in metres, cut to its square.
     """
     edge = np.arange(0, WIDTH_PX, 8.0)
     side = np.arange(0, HEIGHT_PX, 8.0)
@@ -204,6 +274,15 @@ def footprint_bounds(
     if len(points) == 0:
         return None
     lat, lon = _lat_lon_deg(points)
+    if projection in _POLAR:
+        north = _POLAR[projection][0] > 0
+        if np.any(lat <= 0) if north else np.any(lat >= 0):
+            return None
+        x, y = polar_xy_m(lat, lon, projection)
+        edge = POLAR_HALF_EXTENT_M
+        south, west = max(float(y.min()), -edge), max(float(x.min()), -edge)
+        north_m, east = min(float(y.max()), edge), min(float(x.max()), edge)
+        return (south, west, north_m, east) if south < north_m and west < east else None
     # Unwrapped around the middle of the frame.
     centre = _lat_lon_deg(points.mean(axis=0, keepdims=True))[1][0]
     lon = centre + (lon - centre + 180) % 360 - 180
@@ -215,25 +294,41 @@ def footprint_bounds(
     )
 
 
+def _map_grid(
+    bounds: tuple[float, float, float, float], projection: str
+) -> tuple[np.ndarray, np.ndarray]:
+    """(latitudes, longitudes) of an overlay's pixels: even on the
+    `projection`'s map across `bounds`, north row first."""
+    south, west, north, east = bounds
+    polar = projection in _POLAR
+    if polar:
+        y_south, y_north, span_x = south, north, east - west
+    else:
+        y_south, y_north = (float(y) for y in _mercator_y(np.array([south, north])))
+        span_x = float(np.radians(east - west))
+    span_y = y_north - y_south
+    scale = OVERLAY_MAX_PX / max(span_x, span_y)
+    width, height = max(int(span_x * scale), 1), max(int(span_y * scale), 1)
+    x_grid, y_grid = np.meshgrid(
+        np.linspace(west, east, width), np.linspace(y_north, y_south, height)
+    )
+    if polar:
+        return polar_lat_lon_deg(x_grid, y_grid, projection)
+    return np.degrees(2 * np.arctan(np.exp(y_grid)) - np.pi / 2), x_grid
+
+
 def reproject(
     image: bytes,
     camera: Camera,
     height_m: float,
     bounds: tuple[float, float, float, float],
+    projection: str = "mercator",
 ) -> bytes:
-    """`image` resampled onto `bounds` (see `footprint_bounds`), even in
-    longitude and Web Mercator y, as a PNG transparent where the camera
-    didn't see.
+    """`image` resampled onto `bounds` (see `footprint_bounds`) of the
+    `projection`'s map, as a PNG transparent where the camera didn't see.
     """
-    south, west, north, east = bounds
-    y_south, y_north = (float(y) for y in _mercator_y(np.array([south, north])))
-    span_x, span_y = np.radians(east - west), y_north - y_south
-    scale = OVERLAY_MAX_PX / max(span_x, span_y)
-    width, height = max(int(span_x * scale), 1), max(int(span_y * scale), 1)
-    lon = np.linspace(west, east, width)
-    y = np.linspace(y_north, y_south, height)
-    lat = np.degrees(2 * np.arctan(np.exp(y)) - np.pi / 2)
-    lon_grid, lat_grid = np.meshgrid(lon, lat)
+    lat_grid, lon_grid = _map_grid(bounds, projection)
+    height, width = lat_grid.shape
     target = pointing.geodetic_to_ecef_m(lat_grid, lon_grid, height_m)
     d = target - camera.position
     along_bore = d @ camera.bore
@@ -295,9 +390,12 @@ def _geometry(
     return camera, AURORA_HEIGHT_M if night else 0.0, rpy is None
 
 
-def load_map_images(data_dir: Path, images: pl.DataFrame) -> list[dict[str, Any]]:
+def load_map_images(
+    data_dir: Path, images: pl.DataFrame, projection: str = "mercator"
+) -> list[dict[str, Any]]:
     """Of `images` (`downlinked_files.load_gallery_images`' rows), those that
-    can be placed: each row with `bounds`, `height_m` and `assumed_nadir`."""
+    can be placed on the `projection`'s map: each row with `bounds`,
+    `height_m` and `assumed_nadir`."""
     tle_history = _load_tle_history(data_dir)
     placed: list[dict[str, Any]] = []
     for row in images.to_dicts():
@@ -310,7 +408,7 @@ def load_map_images(data_dir: Path, images: pl.DataFrame) -> list[dict[str, Any]
         if geometry is None:
             continue
         camera, height_m, assumed_nadir = geometry
-        bounds = footprint_bounds(camera, height_m)
+        bounds = footprint_bounds(camera, height_m, projection)
         if bounds is not None:
             placed.append(
                 row
@@ -323,18 +421,31 @@ def load_map_images(data_dir: Path, images: pl.DataFrame) -> list[dict[str, Any]
     return placed
 
 
-def image_map_overlay_url(file_key: str, *, enhance: bool = False) -> str:
-    query = {"key": file_key} | ({"enhance": "1"} if enhance else {})
+def image_map_overlay_url(
+    file_key: str, *, enhance: bool = False, projection: str = "mercator"
+) -> str:
+    query = {"key": file_key, "projection": projection} | (
+        {"enhance": "1"} if enhance else {}
+    )
     return f"{IMAGE_MAP_OVERLAY_PATH}?{urlencode(query)}"
 
 
 def register_image_map_routes(app: FastAPI, data_dir: Path) -> None:
-    """Register `GET {IMAGE_MAP_OVERLAY_PATH}?key=...[&enhance=1]`: an image
-    reprojected onto the map (see `reproject`), optionally after
-    `downlinked_files.enhance_night_image`.
+    """Register `GET {IMAGE_MAP_OVERLAY_PATH}?key=...&projection=...
+    [&enhance=1]`: an image reprojected onto one of the `PROJECTIONS`' maps
+    (see `reproject`), optionally after `downlinked_files.enhance_night_image`;
+    and `GET {POLAR_CRS_JS_PATH}`, the polar maps' Leaflet CRS.
     """
 
-    def overlay(key: str, enhance: bool = False) -> Response:  # noqa: FBT001, FBT002 -- a query parameter
+    def overlay(
+        key: str,
+        enhance: bool = False,  # noqa: FBT001, FBT002 -- a query parameter
+        projection: str = "mercator",
+    ) -> Response:
+        if projection not in PROJECTIONS:
+            raise HTTPException(
+                status_code=422, detail=f"No projection {projection!r}."
+            )
         path = data_dir / step_11_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
         if not path.exists():
             raise HTTPException(status_code=404, detail="Run step_11 first.")
@@ -359,14 +470,14 @@ def register_image_map_routes(app: FastAPI, data_dir: Path) -> None:
         geometry = _geometry(
             _load_tle_history(data_dir), time, row["file_metadata"], sun_elevation
         )
-        bounds = geometry and footprint_bounds(geometry[0], geometry[1])
+        bounds = geometry and footprint_bounds(geometry[0], geometry[1], projection)
         if geometry is None or bounds is None:
             raise HTTPException(status_code=404, detail="Can't place this image.")
         image = row["image"]
         try:
             if enhance:
                 image = downlinked_files.enhance_night_image(image)
-            png = reproject(image, geometry[0], geometry[1], bounds)
+            png = reproject(image, geometry[0], geometry[1], bounds, projection)
         except Exception as e:
             logger.debug(f"Can't reproject {key!r}: {type(e).__name__}: {e}")
             raise HTTPException(
@@ -382,3 +493,12 @@ def register_image_map_routes(app: FastAPI, data_dir: Path) -> None:
     # `add_api_route` rather than `@app.get(...)` -- see
     # `export_raw.register_raw_export_route`.
     app.add_api_route(IMAGE_MAP_OVERLAY_PATH, overlay, methods=["GET"])
+    app.add_api_route(
+        POLAR_CRS_JS_PATH,
+        lambda: Response(
+            _POLAR_CRS_JS,
+            media_type="text/javascript",
+            headers={"Cache-Control": "public, max-age=3600"},
+        ),
+        methods=["GET"],
+    )
