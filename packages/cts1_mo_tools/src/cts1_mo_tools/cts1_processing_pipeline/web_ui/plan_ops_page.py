@@ -20,8 +20,10 @@ import polars as pl
 from nicegui import app, run, ui
 
 from cts1_mo_tools import adcs_pointing as pointing
+from cts1_mo_tools import cts1_plan_mpi_ops as mpi_ops
 from cts1_mo_tools import cts1_tle_formatter
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import default_agenda_filename
+from cts1_mo_tools.time_str import duration_str
 
 from . import overpasses, plan_ops, plan_recipes
 from .layout import page_shell
@@ -836,9 +838,25 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 )
             with ui.tab_panel(windows_tab):
                 ui.label(
-                    "An Interval row per SatNOGS window (from step 13's "
-                    "schedule) in the time range, with only its times filled in."
+                    "An Interval row per ticked SatNOGS window in the time range, "
+                    "with only its times filled in."
                 ).classes("text-sm")
+                windows_table = ui.table(
+                    columns=[
+                        {"name": k, "label": label, "field": k, "sortable": True}
+                        for k, label in (
+                            ("stations", "Stations"),
+                            ("start", "Start (UTC)"),
+                            ("end", "End (UTC)"),
+                            ("duration", "Duration"),
+                        )
+                    ],
+                    rows=[],
+                    row_key="start",
+                    selection="multiple",
+                ).classes("w-full")
+                windows_table.props("dense virtual-scroll").style("height: 20rem")
+                windows_info = ui.label().classes("text-sm text-gray-600")
             with ui.tab_panel(downlink_tab):
                 ui.label(
                     "Downlinks one chunk over and over during every SatNOGS "
@@ -1130,8 +1148,13 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     max_repeats=int(max_repeats.value or 1),
                 )
             if _on(windows_tab):
+                ticked = {r["start"] for r in windows_table.selected}
                 return plan_ops.satnogs_window_rows(
-                    plan_ops.load_satnogs_windows(data_dir, start, end)
+                    [
+                        w
+                        for w in plan_ops.load_satnogs_windows(data_dir, start, end)
+                        if plan_ops.format_time(w[0]) in ticked
+                    ]
                 )
             if _on(downlink_tab):
                 if not chunk.value:
@@ -1176,7 +1199,15 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 return
             count.text = "Counting rows..."
             try:
-                text = f"Populate will add {len(await _build())} row(s)."
+                rows = await _build()
+                text = f"Populate will add {len(rows)} row(s)"
+                if _on(region_photo_tab) or _on(place_photo_tab):
+                    pics = sum(
+                        r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX)
+                        for r in rows
+                    )
+                    text += f", taking {pics} photo(s)"
+                text += "."
             except Exception as exc:  # noqa: BLE001 -- show any failure to the operator
                 text = f"Can't populate: {exc}"
             if mine == generation:
@@ -1197,8 +1228,39 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             ui.notify(f"Added {len(rows)} row(s).", type="positive")
             dialog.delete()
 
+        def _refresh_windows() -> None:
+            """The windows in From/To, all ticked (like the interval tool's
+            table: stations, start, end, duration)."""
+            try:
+                a, b = _time_range(range_from.value or "", range_to.value or "")
+                windows = plan_ops.load_satnogs_windows(data_dir, a, b)
+            except (ValueError, LookupError) as exc:
+                windows_info.text = str(exc)
+                windows = []
+            else:
+                total = sum((e - s for s, e, _ in windows), timedelta())
+                windows_info.text = (
+                    f"{len(windows)} window(s), {duration_str(total)} in all."
+                )
+            windows_table.rows = [
+                {
+                    "start": plan_ops.format_time(s),
+                    "end": plan_ops.format_time(e),
+                    # The note is "<n> station(s)".
+                    "stations": int(note.split()[0]),
+                    "duration": duration_str(e - s),
+                }
+                for s, e, note in windows
+            ]
+            windows_table.selected = list(windows_table.rows)
+            windows_table.update()
+
         _refresh_chunks()
         _refresh_recipes()
+        _refresh_windows()
+        range_from.on_value_change(_refresh_windows)
+        range_to.on_value_change(_refresh_windows)
+        windows_table.on_select(_count)
         chunk_bytes.on_value_change(_refresh_chunks)
         for element in (
             panels,
