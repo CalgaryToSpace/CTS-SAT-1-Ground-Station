@@ -175,6 +175,8 @@ def _build_planner(  # noqa: C901, PLR0915
 
     with ui.row().classes("w-full items-center gap-4"):
         ui.label("Rows with a selected cell:")
+        insert_above = ui.button("Insert above", icon="add").props("outline")
+        insert_below = ui.button("Insert below", icon="add").props("outline")
         move_to = ui.select(
             {_LATER: "Uplink later"}, label="Move to", value=_LATER
         ).classes("w-96")
@@ -280,6 +282,44 @@ def _build_planner(  # noqa: C901, PLR0915
             store.move(ids, None if move_to.value == _LATER else move_to.value, who)
 
     move.on_click(_move)
+
+    async def _insert(*, above: bool) -> None:
+        """A blank command next to the selection. Rows are ordered by uplink
+        pass and tsexec Start, so it takes a neighbour's: the row above's (or
+        none) to go above, the selected row's to go below.
+        """
+        if not (ids := await _selected_ids()) or (who := _who()) is None:
+            return
+        target = ids[0 if above else -1]
+        y = next((i for i, c in enumerate(shown) if c["id"] == target), None)
+        if y is None:  # Deleted by someone else meanwhile.
+            return
+        row = shown[y]
+        # shortcut: ties in tsexec Start sort by id, so a new row lands below
+        # every row sharing its start time; add a position column if that bites.
+        prev = shown[y - 1] if above and y > 0 else None
+        if above:
+            start = (
+                prev["tsexec_start"]
+                if prev and prev["uplink_aos"] == row["uplink_aos"]
+                else ""
+            )
+        else:
+            start = row["tsexec_start"]
+        store.add(
+            [
+                {
+                    "uplink_aos": row["uplink_aos"],
+                    "tsexec_start": start,
+                    "telecommand": "",
+                }
+            ],
+            who,
+        )
+        _reload()
+
+    insert_above.on_click(lambda: _insert(above=True))
+    insert_below.on_click(lambda: _insert(above=False))
 
     async def _delete() -> None:
         if not (ids := await _selected_ids()) or _who() is None:
