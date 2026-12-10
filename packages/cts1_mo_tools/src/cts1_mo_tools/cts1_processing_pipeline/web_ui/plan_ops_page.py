@@ -1232,11 +1232,16 @@ def _open_autopopulate(  # noqa: C901, PLR0915
         async def _populate() -> None:
             if (user := who()) is None:
                 return
+            # The photo planners take seconds: show it's working (and block a
+            # second click adding everything twice).
+            populate.props("loading")
             try:
                 rows = await _build()  # Afresh: the count shown may be stale.
             except Exception as exc:  # noqa: BLE001 -- show any failure to the operator
                 ui.notify(f"Couldn't populate: {exc}", type="negative", multi_line=True)
                 return
+            finally:
+                populate.props(remove="loading")
             if not rows:
                 ui.notify("Nothing to add.", type="warning")
                 return
@@ -1306,6 +1311,6 @@ def _open_autopopulate(  # noqa: C901, PLR0915
 
         with ui.row():
             ui.button("Cancel", on_click=dialog.delete).props("flat")
-            ui.button("Populate", on_click=_populate)
+            populate = ui.button("Populate", on_click=_populate)
     dialog.on("hide", dialog.delete)
     dialog.open()
