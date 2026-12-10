@@ -197,10 +197,14 @@ def _build_planner(  # noqa: C901, PLR0915
         insert_below = _tool("Below", "vertical_align_bottom", "Insert a row below")
         delete = _tool("Delete", "delete", "Delete the selected rows", color="negative")
         ui.separator().props("vertical")
-        # Its passes are filled in by `_reload`.
+        # Their passes are filled in by `_reload`.
         move_to = ui.dropdown_button("Move to", icon="move_down", auto_close=True)
         move_to.props("flat dense no-caps").tooltip(
             "Move the selected rows to another uplink pass"
+        )
+        copy_to = ui.dropdown_button("Copy to", icon="content_copy", auto_close=True)
+        copy_to.props("flat dense no-caps").tooltip(
+            "Copy the selected rows to an uplink pass (at the end, times unchanged)"
         )
         ui.separator().props("vertical")
         sort_rows = _tool("Sort", "sort", "By uplink pass, then tsexec Start")
@@ -248,12 +252,13 @@ def _build_planner(  # noqa: C901, PLR0915
         seen_revision = revision
         options = _options()
         view.set_options({_ALL: "All commands", _LATER: "Uplink later"} | options)
-        move_to.clear()
-        with move_to:
-            for key, label in ({_LATER: "Uplink later"} | options).items():
-                ui.menu_item(label, on_click=lambda _, key=key: _move(key)).on(
-                    "mousedown", js_handler=_KEEP_SELECTION
-                )
+        for menu, action in ((move_to, _move), (copy_to, _copy_to)):
+            menu.clear()
+            with menu:
+                for key, label in ({_LATER: "Uplink later"} | options).items():
+                    ui.menu_item(
+                        label, on_click=lambda _, key=key, action=action: action(key)
+                    ).on("mousedown", js_handler=_KEEP_SELECTION)
         shown[:] = [
             c
             | {
@@ -286,14 +291,24 @@ def _build_planner(  # noqa: C901, PLR0915
         """A typed, pasted or filled edit -- new rows (no id) become commands."""
         if (who := _who()) is None:
             return
+        uplinks = {c["id"]: c["uplink_aos"] for c in shown}
+
+        def _value(c: dict[str, Any]) -> str:
+            """Its value -- a tsexec like "LOS + 1m" as the time it means."""
+            if c["field"] not in {"tsexec_start", "tsexec_end"}:
+                return c["value"]
+            aos = _selected_aos() if c["id"] is None else uplinks.get(int(c["id"]))
+            p = passes.get(aos) if aos else None
+            return plan_ops.resolve_pass_time(c["value"], p and p.aos, p and p.los)
+
         new_rows: dict[int, dict[str, Any]] = {}
         updates: list[tuple[int, str, str]] = []
-        for c in e.args:
-            if c["id"] is None:
-                new_rows.setdefault(c["row"], {})[c["field"]] = c["value"]
-            else:
-                updates.append((int(c["id"]), c["field"], c["value"]))
         try:
+            for c in e.args:
+                if c["id"] is None:
+                    new_rows.setdefault(c["row"], {})[c["field"]] = _value(c)
+                else:
+                    updates.append((int(c["id"]), c["field"], _value(c)))
             if updates:
                 store.update_fields(updates, who)
             if new_rows:
@@ -317,6 +332,20 @@ def _build_planner(  # noqa: C901, PLR0915
         if not ids:
             ui.notify("Select a cell in each row first.")
         return ids
+
+    async def _copy_to(to: str) -> None:
+        if (ids := await _selected_ids()) and (who := _who()) is not None:
+            chosen = set(ids)
+            store.add(
+                [
+                    {f: c[f] for f in plan_ops.EDITABLE_FIELDS}
+                    | {"uplink_aos": None if to == _LATER else to}
+                    for c in shown
+                    if c["id"] in chosen
+                ],
+                who,
+            )
+            _reload()
 
     async def _move(to: str) -> None:
         if (ids := await _selected_ids()) and (who := _who()) is not None:

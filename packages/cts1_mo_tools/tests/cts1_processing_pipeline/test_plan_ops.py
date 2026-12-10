@@ -96,6 +96,26 @@ def test_store_orders_an_old_plan_by_time(tmp_path: Path) -> None:
     ]
 
 
+def test_resolve_pass_time() -> None:
+    aos = datetime(2026, 12, 10, 5, 47, 12, 400_000, tzinfo=UTC)
+    los = datetime(2026, 12, 10, 5, 57, 43, 600_000, tzinfo=UTC)
+    for text, want in [
+        ("LOS", "2026-12-10 05:57:44"),  # Rounded up: never before LOS.
+        ("los + 1m", "2026-12-10 05:58:44"),
+        ("LOS + 50 seconds", "2026-12-10 05:58:34"),
+        ("AOS - 30s", "2026-12-10 05:46:43"),
+        ("LOS + 2 min 30 s", "2026-12-10 06:00:14"),
+        ("LOS - 1h + 5 min", "2026-12-10 05:02:44"),
+        ("2026-12-10 08:00:00", "2026-12-10 08:00:00"),  # Not relative.
+        ("", ""),
+    ]:
+        assert plan_ops.resolve_pass_time(text, aos, los) == want, text
+    with pytest.raises(ValueError, match="unknown unit"):
+        plan_ops.resolve_pass_time("LOS + 5", aos, los)
+    with pytest.raises(ValueError, match="no predicted uplink pass"):
+        plan_ops.resolve_pass_time("LOS + 1m", None, None)
+
+
 def test_store_fills_in_missing_seconds(tmp_path: Path) -> None:
     store = PlanOpsStore(tmp_path / "ops.sqlite")
     store.add([{"tsexec_start": "2026-12-10 08:36", "notes": "12:30"}], "alice")

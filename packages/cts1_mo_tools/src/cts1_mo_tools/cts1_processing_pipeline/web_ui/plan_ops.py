@@ -151,6 +151,45 @@ def fill_seconds(field: str, value: str) -> str:
     return value
 
 
+# An offset's sign carries on to unsigned ones after it: "LOS + 2 min 30 s".
+_PASS_TIME = re.compile(
+    r"\s*(AOS|LOS)((?:\s*[+-]\s*\d+(?:\.\d+)?\s*[a-z]*(?:\s*\d+(?:\.\d+)?\s*[a-z]*)*)*)\s*",
+    re.IGNORECASE,
+)
+_OFFSET = re.compile(r"([+-]?)\s*(\d+(?:\.\d+)?)\s*([a-z]*)", re.IGNORECASE)
+_UNIT_SECONDS: Final = {
+    **dict.fromkeys(("s", "sec", "secs", "second", "seconds"), 1),
+    **dict.fromkeys(("m", "min", "mins", "minute", "minutes"), 60),
+    **dict.fromkeys(("h", "hr", "hrs", "hour", "hours"), 3600),
+}
+
+
+def resolve_pass_time(text: str, aos: datetime | None, los: datetime | None) -> str:
+    """A tsexec relative to the uplink pass ("LOS + 1m", "AOS - 30 seconds",
+    "LOS + 2 min 30 s") as a stored time, rounded up to a whole second (so
+    "LOS" is never before LOS); any other text as it is.
+
+    Raises:
+        ValueError: With no pass to take the AOS/LOS from, or an unknown unit.
+    """
+    if not (m := _PASS_TIME.fullmatch(text)):
+        return text
+    anchor_name = m[1].upper()
+    anchor = aos if anchor_name == "AOS" else los
+    if anchor is None:
+        msg = f"{text.strip()!r}: no predicted uplink pass to take {anchor_name} from."
+        raise ValueError(msg)
+    seconds = 0.0
+    sign = "+"
+    for term_sign, number, unit in _OFFSET.findall(m[2]):
+        sign = term_sign or sign
+        if unit.lower() not in _UNIT_SECONDS:
+            msg = f"{text.strip()!r}: unknown unit {unit!r} -- use s, min or h."
+            raise ValueError(msg)
+        seconds += float(f"{sign}{number}") * _UNIT_SECONDS[unit.lower()]
+    return format_time(_ceil_second(anchor + timedelta(seconds=seconds)))
+
+
 def sort_key(command: dict[str, Any]) -> tuple[str, str, float]:
     """A command's place in time order: by uplink pass ("later" first), then
     tsexec Start ("at once" first); ties keep their order.
