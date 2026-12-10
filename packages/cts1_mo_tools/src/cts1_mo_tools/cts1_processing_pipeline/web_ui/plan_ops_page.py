@@ -1,0 +1,1316 @@
+"""The Plan page: the shared, password-gated plan of telecommands,
+each assigned to an RAO uplink pass (or to "later"), editable by everyone
+signed in at once -- every open page reloads when anyone changes it -- and
+downloadable per pass as an agenda file. See `plan_ops` for the data layer.
+"""
+
+# pyright: standard
+# NiceGUI doesn't support pyright strict very well.
+
+from __future__ import annotations
+
+__all__ = ["PLAN_OPS_PATH", "build_plan_ops_page"]
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
+
+import polars as pl
+from nicegui import app, run, ui
+
+from cts1_mo_tools import adcs_pointing as pointing
+from cts1_mo_tools import cts1_plan_mpi_ops as mpi_ops
+from cts1_mo_tools import cts1_tle_formatter
+from cts1_mo_tools.cts1_spreadsheet_to_agenda import default_agenda_filename
+from cts1_mo_tools.time_str import duration_str
+
+from . import overpasses, plan_ops, plan_recipes
+from .layout import page_shell
+from .overpasses_page import DEFAULT_MIN_ELEVATION_DEG
+from .plan_sheet import PlanSheet
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from nicegui.events import GenericEventArguments
+
+PLAN_OPS_PATH = "/plan"
+
+_USER_KEY = "plan_ops_user"
+_TRAINING_KEY = "plan_ops_training"
+_ALL = "all"
+_LATER = "later"
+_POLL_SEC = 2.0
+_PASSES_BACK = timedelta(hours=12)
+_PASSES_AHEAD = timedelta(days=3)
+_PLAN_HORIZON = timedelta(days=1)  # Auto-populate's default From/To span.
+
+
+def _signed_in_user(users_file: Path) -> str | None:
+    """This browser's user, if still in the users file."""
+    user = app.storage.user.get(_USER_KEY)
+    return user if user in plan_ops.load_users(users_file) else None
+
+
+def build_plan_ops_page(data_dir: Path, users_file: Path) -> None:
+    with page_shell():
+        user = _signed_in_user(users_file)
+        if user is None:
+            _build_login(users_file)
+        else:
+            _build_planner(data_dir, users_file, user)
+
+
+def _build_login(users_file: Path) -> None:
+    with ui.card().classes("mx-auto w-80"):
+        ui.label("Plan sign-in").classes("text-lg font-bold")
+        name = ui.input("Name").props("autocomplete=username").classes("w-full")
+        password = (
+            ui.input("Password", password=True)
+            .props("autocomplete=current-password")
+            .classes("w-full")
+        )
+
+        async def _submit() -> None:
+            name_, password_ = name.value or "", password.value or ""
+            if plan_ops.check_login(users_file, name_, password_):
+                app.storage.user[_USER_KEY] = name_
+                ui.navigate.reload()
+                return
+            await asyncio.sleep(1)  # Slow down password guessing.
+            ui.notify("Wrong name or password.", type="negative")
+
+        password.on("keydown.enter", _submit)
+        ui.button("Sign in", on_click=_submit).classes("w-full")
+        if not plan_ops.load_users(users_file):
+            ui.label("No users are configured on the server yet.").classes(
+                "text-sm text-negative"
+            )
+
+
+_SHEET_COLUMNS: list[dict[str, Any]] = [
+    {"name": "id", "type": "hidden"},
+    {"name": "uplink", "title": "Uplink pass", "width": 130, "readOnly": True},
+    {
+        "name": "mode",
+        "title": "Mode",
+        "width": 110,
+        "type": "dropdown",
+        "source": ["Single", "Interval"],
+    },
+    {"name": "tsexec_start", "title": "tsexec Start (UTC)", "width": 180},
+    {
+        "name": "tsexec_end",
+        "title": "tsexec End (UTC)",
+        "width": 180,
+        "modes": ["Interval"],
+    },
+    {"name": "interval", "title": "Interval", "width": 100},
+    {"name": "telecommand", "title": "Telecommand", "width": 900, "minWidth": 520},
+    {"name": "resp_fname", "title": "resp_fname", "width": 200},
+    {"name": "repeat", "title": "Repeat", "width": 80},
+    {"name": "random", "title": "Random", "width": 80},
+    {"name": "notes", "title": "Notes", "width": 360},
+    {"name": "updated", "title": "Last edit", "width": 260, "readOnly": True},
+    {"name": "check", "title": "Check", "width": 260, "readOnly": True},
+]
+"""The sheet's columns (Jspreadsheet column options), by command field. Each
+`width` is the most the sheet sizes it to fit its contents, `minWidth` (default
+50) the least; `modes` makes a column read-only on rows of any other Mode (see
+`plan_sheet.js`)."""
+
+
+def _pass_label(p: overpasses.Overpass) -> str:
+    local = p.aos.astimezone(ZoneInfo(overpasses.RAO.timezone))
+    return (
+        f"{p.aos:%a %Y-%m-%d %H:%M}Z ({local:%H:%M} local), "
+        f"max {p.max_elevation_deg:.0f}°"
+    )
+
+
+def _pass_key(p: overpasses.Overpass) -> str:
+    # Whole minutes, so a fresher TLE nudging the AOS by seconds keeps the key.
+    return plan_ops.format_time(p.aos.replace(second=0, microsecond=0))
+
+
+_KEEP_SELECTION = "(e) => e.stopPropagation()"
+"""For a `mousedown` outside the sheet: don't let it reach the document, where
+Jspreadsheet would clear the sheet's selection (that the toolbar acts on)."""
+
+
+def _build_planner(  # noqa: C901, PLR0915
+    data_dir: Path, users_file: Path, user: str
+) -> None:
+    live_db = data_dir / plan_ops.DB_FILENAME
+    training_db = data_dir / plan_ops.TRAINING_DB_FILENAME
+    trainee = plan_ops.training_only(users_file, user)
+    training = trainee or bool(app.storage.user.get(_TRAINING_KEY))
+    if training and not training_db.exists():
+        plan_ops.reset_training_plan(live_db, training_db)
+    store = plan_ops.PlanOpsStore(training_db if training else live_db)
+    passes: dict[str, overpasses.Overpass] = {}
+    # Dialogs dim the plan lightly (Quasar's default 40% hides it), so it
+    # stays readable behind Auto-populate.
+    ui.add_css(".q-dialog__backdrop { background: rgba(0, 0, 0, 0.15); }")
+    seen_revision = -1
+
+    def _who() -> str | None:
+        """The user, if still allowed to edit."""
+        if _signed_in_user(users_file) is None:
+            ui.notify("You've been signed out -- reload the page.", type="negative")
+            return None
+        return user
+
+    if training:
+        with ui.row().classes(
+            "w-full items-center gap-3 no-wrap rounded px-3 py-1"
+            " bg-amber-300 text-black"
+        ):
+            ui.icon("school")
+            ui.label(
+                "TRAINING -- a shared practice copy of the plan. Changes here "
+                "don't affect the real plan; never uplink its agendas."
+            ).classes("font-bold")
+            ui.space()
+
+            async def _reset() -> None:
+                with ui.dialog() as dialog, ui.card():
+                    ui.label(
+                        "Replace the training plan with a copy of the real one, "
+                        "for everyone in training mode? It can't be undone."
+                    )
+                    with ui.row():
+                        ui.button("Cancel", on_click=dialog.close).props("flat")
+                        ui.button(
+                            "Reset", color="negative", on_click=lambda: dialog.submit(1)
+                        )
+                confirmed = await dialog == 1
+                dialog.delete()
+                if confirmed and _who() is not None:
+                    plan_ops.reset_training_plan(live_db, training_db)
+                    _reload()
+
+            ui.button(
+                "Reset from real plan", icon="restart_alt", on_click=_reset
+            ).props("flat dense no-caps").classes("text-black")
+
+    # Compact: two dense rows above the sheet, so it gets the height.
+    with ui.row().classes("w-full items-center gap-3 no-wrap"):
+        view = (
+            ui.select({_ALL: "All commands"}, label="Uplink pass", value=_ALL)
+            .props("dense")
+            .classes("w-80")
+        )
+        show_low = ui.checkbox(
+            f"Passes below {DEFAULT_MIN_ELEVATION_DEG:.0f}°",
+            on_change=lambda: _reload(force=True),
+        ).props("dense")
+        pass_window = ui.label().classes("text-gray-600")
+        ui.space()
+
+        def _toggle_training(e: Any) -> None:
+            app.storage.user[_TRAINING_KEY] = e.value
+            ui.navigate.reload()
+
+        ui.switch("Training", value=training, on_change=_toggle_training).props(
+            "dense color=amber"
+        ).tooltip(
+            "You can only use training mode"
+            if trainee
+            else "Practise on a shared copy of the plan"
+        ).set_enabled(not trainee)
+        ui.label(user).classes("text-gray-600")
+
+        def _sign_out() -> None:
+            app.storage.user.pop(_USER_KEY, None)
+            ui.navigate.reload()
+
+        ui.button(icon="logout", on_click=_sign_out).props("flat dense round").tooltip(
+            "Sign out"
+        )
+
+    def _tool(text: str, icon: str, tip: str = "", **kwargs: Any) -> ui.button:
+        button = ui.button(text, icon=icon, **kwargs).props("flat dense no-caps")
+        if tip:
+            button.tooltip(tip)
+        return button
+
+    with (
+        ui.row()
+        .classes("w-full items-center gap-1 no-wrap rounded px-1")
+        # Grey (light and dark mode); amber in training.
+        .style(
+            "background: "
+            + ("rgba(255, 193, 7, 0.25)" if training else "rgba(128, 128, 128, 0.12)")
+        )
+        .on("mousedown", js_handler=_KEEP_SELECTION)
+    ):
+        undo = _tool(
+            "Undo",
+            "undo",
+            "Your last change -- if nobody else has changed the plan since (Ctrl+Z)",
+        )
+        ui.separator().props("vertical")
+        insert_above = _tool("Above", "vertical_align_top", "Insert a row above")
+        insert_below = _tool("Below", "vertical_align_bottom", "Insert a row below")
+        delete = _tool("Delete", "delete", "Delete the selected rows", color="negative")
+        ui.separator().props("vertical")
+        # Their passes are filled in by `_reload`.
+        move_to = ui.dropdown_button("Move to", icon="move_down", auto_close=True)
+        move_to.props("flat dense no-caps").tooltip(
+            "Move the selected rows to another uplink pass"
+        )
+        copy_to = ui.dropdown_button("Copy to", icon="content_copy", auto_close=True)
+        copy_to.props("flat dense no-caps").tooltip(
+            "Copy the selected rows to an uplink pass (at the end, times unchanged)"
+        )
+        ui.separator().props("vertical")
+        sort_rows = _tool("Sort", "sort", "By uplink pass, then tsexec Start")
+        save_recipe = _tool(
+            "Save as recipe…",
+            "bookmark_add",
+            "Save the selected rows as a recipe, timed from their pass's LOS",
+        )
+        ui.space()
+        with ui.dropdown_button("Export", icon="download", auto_close=True).props(
+            "flat dense no-caps"
+        ):
+            download, copy, excel = (
+                ui.menu_item(text).on("mousedown", js_handler=_KEEP_SELECTION)
+                for text in ("Download agenda", "Copy table", "Download Excel")
+            )
+        autopop = _tool("Auto-populate…", "auto_fix_high")
+
+    sheet = PlanSheet(_SHEET_COLUMNS)
+    shown: list[dict[str, Any]] = []  # The commands in the sheet, in order.
+
+    def _options() -> dict[str, str]:
+        # Low passes are hidden unless asked for, or in use (by a command, or
+        # selected), so no command loses its pass.
+        keep = {c["uplink_aos"] for c in store.list_commands() if c["uplink_aos"]}
+        keep.add(view.value)
+        options = {
+            key: _pass_label(p)
+            for key, p in passes.items()
+            if show_low.value
+            or p.max_elevation_deg >= DEFAULT_MIN_ELEVATION_DEG
+            or key in keep
+        }
+        for aos in keep - options.keys() - {_ALL, _LATER, None}:
+            options[aos] = f"{aos}Z"  # Passes too old (or re-predicted).
+        return dict(sorted(options.items()))
+
+    def _uplink_los(aos: str | None) -> datetime | None:
+        """The pass's predicted LOS -- or its AOS, if it's no longer predicted."""
+        if aos is None:
+            return None
+        p = passes.get(aos)
+        return p.los if p else plan_ops.parse_stored_time(aos)
+
+    def _reload(*, force: bool = False) -> None:
+        nonlocal seen_revision
+        revision = store.revision()
+        if revision == seen_revision and not force:
+            return
+        seen_revision = revision
+        options = _options()
+        view.set_options({_ALL: "All commands", _LATER: "Uplink later"} | options)
+        for menu, action in ((move_to, _move), (copy_to, _copy_to)):
+            menu.clear()
+            with menu:
+                for key, label in ({_LATER: "Uplink later"} | options).items():
+                    ui.menu_item(
+                        label, on_click=lambda _, key=key, action=action: action(key)
+                    ).on("mousedown", js_handler=_KEEP_SELECTION)
+        shown[:] = [
+            c
+            | {
+                "uplink": f"{c['uplink_aos'][5:16]}Z" if c["uplink_aos"] else "Later",
+                "check": plan_ops.check_command(c, _uplink_los(c["uplink_aos"])),
+                "updated": f"{c['updated_by']} @ {c['updated_at']}",
+            }
+            for c in store.list_commands()
+            if view.value == _ALL or (c["uplink_aos"] or _LATER) == view.value
+        ]
+        sheet.set_rows([[c[col["name"]] for col in _SHEET_COLUMNS] for c in shown])
+        download.set_enabled(view.value not in {_ALL, _LATER})
+        sort_rows.set_enabled(shown != sorted(shown, key=plan_ops.sort_key))
+        undo.set_enabled(store.can_undo(user))
+        p = passes.get(view.value)
+        pass_window.set_text(
+            f"Uplink pass: AOS {plan_ops.format_time(p.aos)}Z -- "
+            f"LOS {plan_ops.format_time(p.los)}Z"
+            if p
+            else ""
+        )
+        pass_window.set_visibility(p is not None)
+
+    view.on_value_change(lambda: _reload(force=True))
+
+    def _selected_aos() -> str | None:
+        return None if view.value in {_ALL, _LATER} else view.value
+
+    def _on_cells_changed(e: GenericEventArguments) -> None:
+        """A typed, pasted or filled edit -- new rows (no id) become commands."""
+        if (who := _who()) is None:
+            return
+        uplinks = {c["id"]: c["uplink_aos"] for c in shown}
+
+        def _value(c: dict[str, Any]) -> str:
+            """Its value -- a tsexec like "LOS + 1m" as the time it means."""
+            if c["field"] not in {"tsexec_start", "tsexec_end"}:
+                return c["value"]
+            aos = _selected_aos() if c["id"] is None else uplinks.get(int(c["id"]))
+            p = passes.get(aos) if aos else None
+            return plan_ops.resolve_pass_time(c["value"], p and p.aos, p and p.los)
+
+        new_rows: dict[int, dict[str, Any]] = {}
+        updates: list[tuple[int, str, str]] = []
+        try:
+            for c in e.args:
+                if c["id"] is None:
+                    new_rows.setdefault(c["row"], {})[c["field"]] = _value(c)
+                else:
+                    updates.append((int(c["id"]), c["field"], _value(c)))
+            if updates:
+                store.update_fields(updates, who)
+            if new_rows:
+                store.add(
+                    [
+                        # Unpasted columns get defaults; read-only ones are ignored.
+                        {k: v for k, v in r.items() if k in plan_ops.EDITABLE_FIELDS}
+                        | {"uplink_aos": _selected_aos()}
+                        for _, r in sorted(new_rows.items())
+                    ],
+                    who,
+                )
+        except ValueError as exc:
+            ui.notify(str(exc), type="negative")
+        _reload(force=True)  # Also undoes edits to read-only columns.
+
+    sheet.on("cells_changed", _on_cells_changed)
+
+    async def _selected_ids() -> list[int]:
+        ids = await sheet.selected_ids()
+        if not ids:
+            ui.notify("Select a cell in each row first.")
+        return ids
+
+    def _recipe_row(c: dict[str, Any]) -> dict[str, str]:
+        """Command `c` as a recipe row: its times as "LOS + ..." of its pass."""
+        row = {f: c[f] for f in plan_ops.EDITABLE_FIELDS}
+        for field in ("tsexec_start", "tsexec_end"):
+            text = row[field].strip()
+            if text in {"", "0", "past"}:
+                continue
+            p = passes.get(c["uplink_aos"]) if c["uplink_aos"] else None
+            if p is None:
+                msg = (
+                    f"{c['telecommand'] or 'A row'}: its uplink pass has no "
+                    "predicted LOS to time it from."
+                )
+                raise ValueError(msg)
+            row[field] = plan_recipes.format_los_offset(
+                plan_ops.parse_stored_time(text), p.los
+            )
+        return row
+
+    async def _save_recipe() -> None:
+        if not (ids := await _selected_ids()) or (who := _who()) is None:
+            return
+        chosen = set(ids)
+        try:
+            rows = [_recipe_row(c) for c in shown if c["id"] in chosen]
+        except ValueError as exc:
+            ui.notify(f"Can't save it: {exc}", type="negative", multi_line=True)
+            return
+        saved = {r["name"]: r for r in store.list_recipes()}
+        builtin = {r["name"] for r in plan_recipes.BUILTIN_RECIPES}
+        with ui.dialog() as dialog, ui.card().classes("w-[32rem] max-w-full"):
+            ui.label(f"Save {len(rows)} row(s) as a recipe").classes("font-bold")
+            name = ui.input("Name").classes("w-full")
+            notes = ui.input("Notes (optional)").classes("w-full")
+            warning = ui.label().classes("text-sm text-orange-700")
+
+            def _check_name() -> None:
+                n = (name.value or "").strip()
+                warning.text = (
+                    "That's a built-in recipe's name -- pick another."
+                    if n in builtin
+                    else f"Replaces the one {saved[n]['updated_by']} saved."
+                    if n in saved
+                    else ""
+                )
+
+            name.on_value_change(_check_name)
+            with ui.row():
+                ui.button("Cancel", on_click=dialog.close).props("flat")
+                ui.button("Save", on_click=lambda: dialog.submit(1))
+        confirmed = await dialog == 1
+        recipe_name, recipe_notes = (name.value or "").strip(), notes.value or ""
+        dialog.delete()
+        if not confirmed:
+            return
+        if not recipe_name or recipe_name in builtin:
+            ui.notify("Give it a name that isn't a built-in one's.", type="negative")
+            return
+        store.save_recipe(recipe_name, recipe_notes, rows, who)
+        ui.notify(f"Saved the recipe {recipe_name!r}.", type="positive")
+
+    save_recipe.on_click(_save_recipe)
+
+    async def _copy_to(to: str) -> None:
+        if (ids := await _selected_ids()) and (who := _who()) is not None:
+            chosen = set(ids)
+            store.add(
+                [
+                    {f: c[f] for f in plan_ops.EDITABLE_FIELDS}
+                    | {"uplink_aos": None if to == _LATER else to}
+                    for c in shown
+                    if c["id"] in chosen
+                ],
+                who,
+            )
+            _reload()
+
+    async def _move(to: str) -> None:
+        if (ids := await _selected_ids()) and (who := _who()) is not None:
+            store.move(ids, None if to == _LATER else to, who)
+            _reload()
+
+    async def _insert(*, above: bool) -> None:
+        """A blank command just above or below the selection, at the selected
+        row's tsexec Start (so the rows stay sorted, if they were).
+        """
+        if not (ids := await _selected_ids()) or (who := _who()) is None:
+            return
+        target = ids[0 if above else -1]
+        y = next((i for i, c in enumerate(shown) if c["id"] == target), None)
+        if y is None:  # Deleted by someone else meanwhile.
+            return
+        row = shown[y]
+        y2 = y - 1 if above else y + 1
+        # Halfway to the neighbouring row (or 1 past the last).
+        # shortcut: float halving runs out after ~50 inserts in one gap (rows
+        # then tie, ordered by id); Sort rows renumbers them.
+        position = (
+            (row["position"] + shown[y2]["position"]) / 2
+            if 0 <= y2 < len(shown)
+            else row["position"] + (-1 if above else 1)
+        )
+        store.add(
+            [
+                {
+                    "position": position,
+                    "uplink_aos": row["uplink_aos"],
+                    "tsexec_start": row["tsexec_start"],
+                    "telecommand": "",
+                }
+            ],
+            who,
+        )
+        _reload()
+
+    def _sort() -> None:
+        if (who := _who()) is not None:
+            store.sort([c["id"] for c in shown], who)
+            _reload()
+
+    sort_rows.on_click(_sort)
+
+    def _undo() -> None:
+        if (who := _who()) is not None and (why := store.undo(who)):
+            ui.notify(why, type="warning")
+        _reload()
+
+    undo.on_click(_undo)
+    sheet.on("undo", _undo)  # Ctrl+Z
+    insert_above.on_click(lambda: _insert(above=True))
+    insert_below.on_click(lambda: _insert(above=False))
+
+    async def _delete() -> None:
+        if not (ids := await _selected_ids()) or (who := _who()) is None:
+            return
+        with ui.dialog() as dialog, ui.card():
+            ui.label(f"Delete {len(ids)} command(s) for everyone?")
+            with ui.row():
+                ui.button("Cancel", on_click=dialog.close).props("flat")
+                ui.button(
+                    "Delete", color="negative", on_click=lambda: dialog.submit("yes")
+                )
+        confirmed = await dialog == "yes"
+        dialog.delete()
+        if confirmed:
+            store.delete(ids, who)
+
+    delete.on_click(_delete)
+
+    def _download() -> None:
+        aos = view.value
+        commands = [c for c in store.list_commands() if c["uplink_aos"] == aos]
+        start = plan_ops.parse_stored_time(aos)
+        try:
+            text = plan_ops.build_pass_agenda(commands, start)
+        except ValueError as exc:
+            ui.notify(str(exc), type="negative", multi_line=True)
+            return
+        if training:
+            text = "# TRAINING PLAN -- NOT FOR UPLINK\n\n" + text
+        name = default_agenda_filename(start)
+        ui.download.content(text, f"TRAINING_{name}" if training else name)
+
+    download.on_click(_download)
+
+    def _table() -> list[list[str]]:
+        return plan_ops.table_rows(shown)
+
+    def _copy() -> None:
+        ui.clipboard.write(plan_ops.to_tsv(_table()))
+        ui.notify("Copied -- paste into Excel or Google Sheets.")
+
+    copy.on_click(_copy)
+
+    def _excel() -> None:
+        name = "all" if view.value == _ALL else view.value.replace(":", "")
+        ui.download.content(
+            plan_ops.to_xlsx(_table()),
+            f"{'TRAINING_' if training else ''}plan_ops_{name.replace(' ', '_')}.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+    excel.on_click(_excel)
+
+    autopop.on_click(
+        lambda: _open_autopopulate(data_dir, store, _who, _selected_aos(), passes)
+    )
+
+    async def _load_passes() -> None:
+        now = datetime.now(UTC)
+        try:
+            tle = overpasses.load_latest_tle(data_dir, overpasses.DEFAULT_NORAD_ID)
+            found = await run.io_bound(
+                overpasses.compute_overpasses,
+                tle,
+                overpasses.RAO,
+                now - _PASSES_BACK,
+                now + _PASSES_AHEAD,
+            )
+        except LookupError as exc:
+            ui.notify(f"No pass predictions: {exc}", type="warning")
+            found = []
+        passes.update({_pass_key(p): p for p in found or []})
+        _reload(force=True)
+        # Default to planning the next pass (setting it reloads the sheet).
+        upcoming = [
+            key
+            for key, p in sorted(passes.items())
+            if p.aos > now and p.max_elevation_deg >= DEFAULT_MIN_ELEVATION_DEG
+        ]
+        if upcoming and view.value == _ALL:
+            view.value = upcoming[0]
+
+    ui.timer(0, _load_passes, once=True)
+    ui.timer(_POLL_SEC, _reload)
+
+
+def _plan_window(
+    uplink_aos: str | None, passes: dict[str, overpasses.Overpass]
+) -> tuple[datetime, datetime]:
+    """Auto-populate's default From/To: from the uplink pass's LOS to 24 h
+    after its AOS (or the next 24 h, for "later").
+    """
+    if uplink_aos is None:
+        start = datetime.now(UTC)
+        return start, start + _PLAN_HORIZON
+    aos = plan_ops.parse_stored_time(uplink_aos)
+    p = passes.get(uplink_aos)
+    # From shows whole minutes: up, so it's after the pass, not in it.
+    return (_ceil_minute(p.los) if p else aos), aos + _PLAN_HORIZON
+
+
+def _ceil_minute(t: datetime) -> datetime:
+    return (t + timedelta(minutes=1) - timedelta(microseconds=1)).replace(
+        second=0, microsecond=0
+    )
+
+
+def _span(d: timedelta) -> str:
+    """Like "1 h 05 min" or "12 min"."""
+    minutes = round(abs(d).total_seconds() / 60)
+    if not minutes:
+        return "under 1 min"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes:02d} min" if hours else f"{minutes} min"
+
+
+def _uplink_passes(passes: dict[str, overpasses.Overpass]) -> list[overpasses.Overpass]:
+    """The passes high enough to uplink on, in time order."""
+    return sorted(
+        (
+            p
+            for p in passes.values()
+            if p.max_elevation_deg >= DEFAULT_MIN_ELEVATION_DEG
+        ),
+        key=lambda p: p.aos,
+    )
+
+
+def _near_pass(t: datetime, passes: dict[str, overpasses.Overpass]) -> str:
+    """Where `t` is relative to the nearest uplink pass."""
+    if not (candidates := _uplink_passes(passes)):
+        return "no uplink passes predicted"
+
+    def distance(p: overpasses.Overpass) -> timedelta:
+        return max(p.aos - t, t - p.los, timedelta(0))
+
+    p = min(candidates, key=distance)
+    name = (
+        f"the {p.aos:%a %H:%M}-{p.los:%H:%M}Z uplink pass "
+        f"(max {p.max_elevation_deg:.0f}°)"
+    )
+    if p.aos <= t <= p.los:
+        return f"During {name}"
+    if t < p.aos:
+        return f"{_span(p.aos - t)} before {name} starts"
+    return f"{_span(t - p.los)} after {name} ends"
+
+
+def _uplink_pass_aos(
+    passes: dict[str, overpasses.Overpass], t: datetime, *, forward: bool
+) -> datetime | None:
+    """The next (or previous) uplink pass's AOS from `t`, to the minute down --
+    so a range to it ends before the pass; None if there's none."""
+    aoses = [p.aos.replace(second=0, microsecond=0) for p in _uplink_passes(passes)]
+    if forward:  # Past one `t` was itself rounded down to.
+        return next((a for a in aoses if a > t + timedelta(minutes=1)), None)
+    return next((a for a in reversed(aoses) if a < t), None)
+
+
+def _uplink_pass_los(
+    passes: dict[str, overpasses.Overpass], t: datetime, *, forward: bool
+) -> datetime | None:
+    """The next (or previous) uplink pass's LOS from `t`, to the minute up --
+    so a range from it starts after the pass; None if there's none."""
+    loses = [_ceil_minute(p.los) for p in _uplink_passes(passes)]
+    if forward:
+        return next((x for x in loses if x > t), None)
+    return next((x for x in reversed(loses) if x < t), None)
+
+
+_MAX_RANGE = timedelta(days=7)
+"""Longest auto-populate time range -- the photo search samples every second."""
+
+
+def _time_range(start_text: str, end_text: str) -> tuple[datetime, datetime]:
+    """The auto-populate dialog's From/To, as UTC datetimes.
+
+    Raises:
+        ValueError: If either isn't a date and time, or they're out of order
+            or over `_MAX_RANGE` apart.
+    """
+    start, end = (datetime.fromisoformat(t.strip()) for t in (start_text, end_text))
+    # Naive means UTC; a typed offset is converted.
+    start, end = (
+        (t if t.tzinfo else t.replace(tzinfo=UTC)).astimezone(UTC) for t in (start, end)
+    )
+    if not start < end <= start + _MAX_RANGE:
+        msg = f"'To' must be after 'From', by at most {_MAX_RANGE.days} days."
+        raise ValueError(msg)
+    return start, end
+
+
+def _open_autopopulate(  # noqa: C901, PLR0915
+    data_dir: Path,
+    store: plan_ops.PlanOpsStore,
+    who: Callable[[], str | None],
+    uplink_aos: str | None,
+    passes: dict[str, overpasses.Overpass],
+) -> None:
+    start, end = _plan_window(uplink_aos, passes)
+    files = plan_ops.load_incomplete_files(data_dir)
+    scores: dict[int, float] | None = None  # Loaded when first needed.
+    generation = 0  # Of the row count shown, so a stale count can't land last.
+
+    # Inline, to beat Quasar's 560 px cap on dialog width.
+    with ui.dialog() as dialog, ui.card().style("width: 80rem; max-width: 95vw"):
+        ui.label(
+            f"Add commands to {uplink_aos + 'Z' if uplink_aos else 'Uplink later'}"
+        ).classes("font-bold")
+        # Defaults to the 24 h after the pass.
+        with ui.row().classes("w-full gap-4 no-wrap items-center"):
+            range_from = ui.input(
+                "From (UTC)", value=f"{start:%Y-%m-%d %H:%M}"
+            ).classes("flex-1")
+            from_back = ui.button("- pass").props("flat dense no-caps")
+            from_back.tooltip("From: back to the previous uplink pass's LOS")
+            from_on = ui.button("+ pass").props("flat dense no-caps")
+            from_on.tooltip("From: on to the next uplink pass's LOS")
+            range_span = ui.label().classes("text-sm text-gray-600 text-center w-28")
+            range_to = ui.input("To (UTC)", value=f"{end:%Y-%m-%d %H:%M}").classes(
+                "flex-1"
+            )
+            to_back = ui.button("- pass").props("flat dense no-caps")
+            to_back.tooltip("To: back to the previous uplink pass's AOS")
+            to_on = ui.button("+ pass").props("flat dense no-caps")
+            to_on.tooltip("To: on to the next uplink pass's AOS")
+
+        def _show_range() -> None:
+            """The span between From and To, and under each, where it falls
+            against the uplink passes."""
+            try:
+                a, b = _time_range(range_from.value or "", range_to.value or "")
+            except ValueError as exc:
+                range_span.text = str(exc)
+                hints = ("", "")
+            else:
+                range_span.text = f"← {_span(b - a)} →"
+                hints = (_near_pass(a, passes), _near_pass(b, passes))
+            for field, hint in zip((range_from, range_to), hints, strict=True):
+                field.props["hint"] = hint
+                field.update()
+
+        def _step(*, to: bool, forward: bool) -> None:
+            try:
+                a, b = _time_range(range_from.value or "", range_to.value or "")
+            except ValueError as exc:
+                ui.notify(str(exc), type="warning")
+                return
+            if to:
+                new = _uplink_pass_aos(passes, b, forward=forward)
+                ok = new is not None and new > a
+            else:
+                new = _uplink_pass_los(passes, a, forward=forward)
+                ok = new is not None and new < b
+            if new is None or not ok:
+                ui.notify(
+                    f"No uplink pass to move {'To' if to else 'From'} to"
+                    + (
+                        ""
+                        if new is None
+                        else f" without passing {'From' if to else 'To'}"
+                    )
+                    + ".",
+                    type="warning",
+                )
+                return
+            (range_to if to else range_from).value = f"{new:%Y-%m-%d %H:%M}"
+
+        from_back.on_click(lambda: _step(to=False, forward=False))
+        from_on.on_click(lambda: _step(to=False, forward=True))
+        to_back.on_click(lambda: _step(to=True, forward=False))
+        to_on.on_click(lambda: _step(to=True, forward=True))
+        range_from.on_value_change(_show_range)
+        range_to.on_value_change(_show_range)
+        _show_range()
+        with ui.tabs().props("no-caps") as tabs:
+            recipe_tab = ui.tab("Recipes")
+            windows_tab = ui.tab("SatNOGS windows")
+            downlink_tab = ui.tab("Downlink a missing chunk")
+            all_tab = ui.tab("Downlink all missing files")
+            region_photo_tab = ui.tab("Photos of Aurora/STEVE")
+            place_photo_tab = ui.tab("Photo of a place")
+        with ui.tab_panels(tabs, value=recipe_tab).classes("w-full") as panels:
+            with ui.tab_panel(recipe_tab):
+                ui.label(
+                    "A saved set of commands, timed from the uplink pass (e.g. "
+                    "LOS + 50s). Save your own from the sheet: select rows, then "
+                    "Save as recipe."
+                ).classes("text-sm")
+                with ui.row().classes("w-full gap-4 no-wrap items-center"):
+                    recipe = ui.select({}, label="Recipe").classes("flex-1")
+                    shift = ui.input(
+                        "Shift all times by", placeholder="e.g. 2h 30m or -5 min"
+                    ).classes("w-56")
+                    delete_recipe = (
+                        ui.button(icon="delete", color="negative")
+                        .props("flat dense round")
+                        .tooltip("Delete this saved recipe")
+                    )
+                recipe_notes = ui.label().classes("text-sm italic")
+                recipe_table = (
+                    ui.table(
+                        columns=[
+                            {"name": k, "label": label, "field": k, "align": "left"}
+                            for k, label in (
+                                ("mode", "Mode"),
+                                ("tsexec_start", "tsexec Start"),
+                                ("tsexec_end", "tsexec End"),
+                                ("interval", "Interval"),
+                                ("telecommand", "Telecommand"),
+                                ("notes", "Notes"),
+                            )
+                        ],
+                        rows=[],
+                    )
+                    .props("dense flat")
+                    .classes("w-full")
+                )
+            with ui.tab_panel(windows_tab):
+                ui.label(
+                    "An Interval row per ticked SatNOGS window in the time range, "
+                    "with only its times filled in."
+                ).classes("text-sm")
+                windows_table = ui.table(
+                    columns=[
+                        {"name": k, "label": label, "field": k, "sortable": True}
+                        for k, label in (
+                            ("stations", "Stations"),
+                            ("start", "Start (UTC)"),
+                            ("end", "End (UTC)"),
+                            ("duration", "Duration"),
+                            ("countries", "Countries"),
+                        )
+                    ],
+                    # Long country lists wrap, rather than widen it off-screen.
+                    column_defaults={"align": "left"},
+                    rows=[],
+                    row_key="start",
+                    selection="multiple",
+                ).classes("w-full")
+                windows_table.props("dense virtual-scroll wrap-cells").style(
+                    "height: 20rem"
+                )
+                windows_info = ui.label().classes("text-sm text-gray-600")
+            with ui.tab_panel(downlink_tab):
+                ui.label(
+                    "Downlinks one chunk over and over during every SatNOGS "
+                    "window in the time range, every chunk length / "
+                    f"{plan_ops.DOWNLINK_BYTES_PER_SEC} B/s."
+                ).classes("text-sm")
+                chunk_bytes = ui.number(
+                    "Chunk size (B)",
+                    value=plan_ops.DEFAULT_CHUNK_BYTES,
+                    min=1,
+                    step=1000,
+                    precision=0,
+                )
+                # Type part of a path to filter the list.
+                chunk = ui.select({}, label="Missing chunk", with_input=True).classes(
+                    "w-full"
+                )
+            with ui.tab_panel(all_tab):
+                ui.label(
+                    "Downlinks every matching file -- whole, unless it's "
+                    "over the chunk size: then just its missing chunks -- one "
+                    "after another, whenever enough SatNOGS stations are listening "
+                    "throughout, each repeated more the worse the stations "
+                    "listening are at hearing packets (see Station scores)."
+                ).classes("text-sm")
+                all_paths = ui.input(
+                    "Paths containing (blank = all)", value="camera/"
+                ).classes("w-full")
+                with ui.row().classes("w-full gap-4 no-wrap"):
+                    all_chunk_bytes = ui.number(
+                        "Chunk size (B)",
+                        value=plan_ops.DEFAULT_CHUNK_BYTES,
+                        min=1,
+                        step=1000,
+                        precision=0,
+                    ).classes("flex-1")
+                    min_stations = ui.number(
+                        "Min stations listening", value=5, min=1, precision=0
+                    ).classes("flex-1")
+                    gap_sec = ui.number(
+                        "Gap between files (s)", value=20, min=0, precision=0
+                    ).classes("flex-1")
+                with ui.row().classes("w-full gap-4 no-wrap"):
+                    min_repeats = ui.number(
+                        "Min repeats", value=3, min=1, precision=0
+                    ).classes("flex-1")
+                    max_repeats = ui.number(
+                        "Max repeats", value=10, min=1, precision=0
+                    ).classes("flex-1")
+                    min_image_bytes = ui.number(
+                        "Skip .img/.jpg under (B)",
+                        value=plan_ops.DEFAULT_MIN_IMAGE_BYTES,
+                        min=0,
+                        precision=0,
+                    ).classes("flex-1")
+                with ui.expansion("Station scores").classes("w-full"):
+                    ui.label(
+                        "Of the packets other stations heard during a "
+                        "station's observations in the last "
+                        f"{plan_ops.STATION_SCORE_HISTORY.days} days, the share "
+                        "it heard too. Unscored stations count as "
+                        f"{plan_ops.UNSCORED_STATION_SCORE}."
+                    ).classes("text-sm")
+                    score_table = ui.table(
+                        columns=[
+                            {"name": k, "label": label, "field": k, "sortable": True}
+                            for k, label in (
+                                ("station_name", "Station"),
+                                ("ground_station", "ID"),
+                                ("score", "Score"),
+                                ("observations", "Observations"),
+                                ("heard", "Packets others heard"),
+                                ("got", "It heard too"),
+                            )
+                        ],
+                        rows=[],
+                        row_key="ground_station",
+                    ).classes("w-full")
+                    score_table.props("dense virtual-scroll").style("height: 20rem")
+            with ui.tab_panel(region_photo_tab):
+                ui.label(
+                    "On each nighttime crossing of the regions (as the MPI ops "
+                    "planner defines them), tracks the Aurora/STEVE right under "
+                    "the satellite and takes a photo every so often: target, point "
+                    "tracking, then a camera setup before each capture, the next "
+                    "target 15 s after it, and sun tracking again once out of "
+                    "eclipse. Aims at "
+                    + ", ".join(
+                        f"{plan_ops.REGION_LABELS[name]} {km:g} km up"
+                        for name, km in pointing.EMISSION_HEIGHT_KM.items()
+                    )
+                    + "."
+                ).classes("text-sm")
+                with ui.row().classes("w-full gap-4 no-wrap"):
+                    photo_regions = ui.select(
+                        plan_ops.REGION_LABELS,
+                        value=list(plan_ops.AURORA_REGIONS),
+                        multiple=True,
+                        label="Regions",
+                    ).classes("flex-1")
+                    photo_hemispheres = ui.select(
+                        ["north", "south"],
+                        value=["north", "south"],
+                        multiple=True,
+                        label="Hemispheres",
+                    ).classes("flex-1")
+                    photo_every = ui.number(
+                        "Photo every (s)", value=60, min=1, precision=0
+                    ).classes("flex-1")
+                    photo_setup_lead = (
+                        ui.number("Setup to capture (s)", value=30, min=0, precision=0)
+                        .classes("flex-1")
+                        .tooltip(
+                            "camera_setup this long before each capture. Photo "
+                            "every must be at least this + 20 s (the next target "
+                            "15 s after a capture, then 5 s)."
+                        )
+                    )
+                    night_sun = ui.number(
+                        "Night: Sun below (deg)", value=-12, max=0
+                    ).classes("flex-1")
+            with ui.tab_panel(place_photo_tab):
+                ui.label(
+                    "One tracked photo of a place, on the first pass in the time "
+                    "range that sees it at about the look angle (else the "
+                    "closest). Its notes say the angle it gets."
+                ).classes("text-sm")
+                with ui.row().classes("w-full gap-4 no-wrap"):
+                    place_lat = (
+                        ui.number(
+                            "Geodetic latitude (deg)", value=53.5, min=-90, max=90
+                        )
+                        .classes("flex-1")
+                        .tooltip(
+                            "WGS84, as on maps and GPS -- converted to the geocentric "
+                            "latitude the command takes"
+                        )
+                    )
+                    place_lon = ui.number(
+                        "Geodetic longitude (deg)", value=-113.5, min=-180, max=180
+                    ).classes("flex-1")
+                    place_height = (
+                        ui.number("Height above WGS84 ellipsoid (m)", value=0)
+                        .classes("flex-1")
+                        .tooltip(
+                            "Not sea level: the ellipsoid is within about 100 m "
+                            "of it (sea level at Edmonton is ~16 m below it). "
+                            "E.g. 110000 for green aurora."
+                        )
+                    )
+                with ui.row().classes("w-full gap-4 no-wrap items-center"):
+                    ui.label("Look angle (deg)").classes("text-sm")
+                    look_angle = (
+                        ui.slider(min=0, max=70, step=1, value=0)
+                        .classes("w-48")
+                        .props("label-always")
+                    )
+                    ui.label(
+                        "off straight down: 0 = overhead, "
+                        f"~{pointing.horizon_off_nadir_deg(500):.0f} = the horizon "
+                        "(Earth's curve and space behind)"
+                    ).classes("text-sm")
+        count = ui.label().classes("text-sm")
+
+        def _on(tab: ui.tab) -> bool:
+            return panels.value in {tab, tab.props["name"]}
+
+        recipes: dict[str, dict[str, Any]] = {}
+
+        def _refresh_recipes() -> None:
+            recipes.clear()
+            for r in plan_recipes.BUILTIN_RECIPES:
+                recipes[f"builtin:{r['name']}"] = r
+            for r in store.list_recipes():
+                recipes[f"saved:{r['name']}"] = r
+            recipe.set_options(
+                {
+                    key: r["name"]
+                    if key.startswith("builtin:")
+                    else f"{r['name']} (saved by {r['updated_by']})"
+                    for key, r in recipes.items()
+                }
+            )
+            if recipe.value not in recipes:
+                recipe.value = next(iter(recipes), None)
+            _show_recipe()
+
+        def _show_recipe() -> None:
+            r = recipes.get(recipe.value or "")
+            recipe_notes.text = r["notes"] if r else ""
+            recipe_table.rows = [
+                {"id": i} | row for i, row in enumerate(r["rows"] if r else [])
+            ]
+            delete_recipe.set_visibility(bool(r) and recipe.value.startswith("saved:"))
+
+        async def _delete_recipe() -> None:
+            r = recipes.get(recipe.value or "")
+            if r is None or who() is None:
+                return
+            with ui.dialog() as confirm, ui.card():
+                ui.label(f"Delete the recipe {r['name']!r} for everyone?")
+                with ui.row():
+                    ui.button("Cancel", on_click=confirm.close).props("flat")
+                    ui.button(
+                        "Delete", color="negative", on_click=lambda: confirm.submit(1)
+                    )
+            confirmed = await confirm == 1
+            confirm.delete()
+            if confirmed:
+                store.delete_recipe(r["name"])
+                _refresh_recipes()
+
+        delete_recipe.on_click(_delete_recipe)
+        recipe.on_value_change(_show_recipe)
+
+        def _tle_params() -> str:
+            """The latest TLE, as `adcs_set_sgp4_orbit_params`' arguments."""
+            tle = overpasses.load_latest_tle(data_dir, overpasses.DEFAULT_NORAD_ID)
+            line1, line2 = tle.lines()
+            params = cts1_tle_formatter.extract_orbit_parameters(
+                cts1_tle_formatter.Tle(name=tle.name, line1=line1, line2=line2)
+            )
+            return ",".join(params.to_args_list())
+
+        def _refresh_chunks() -> None:
+            """The chunk options for the chunk size, most recent file first."""
+            try:
+                targets = plan_ops.missing_chunk_targets(
+                    files, int(chunk_bytes.value or 0)
+                )
+            except ValueError:
+                targets = []
+            options = {}
+            for t in targets:
+                path, offset, length = t.rsplit(";", 2)
+                options[t] = f"{path}, bytes {int(offset):,} + {int(length):,}"
+            chunk.set_options(options)
+            if chunk.value not in options:
+                chunk.value = next(iter(options), None)
+
+        async def _scores() -> dict[int, float]:
+            nonlocal scores
+            if scores is None:
+                table = await run.io_bound(plan_ops.station_scores, data_dir)
+                if table is None:  # Shutting down.
+                    return {}
+                score_table.rows = table.with_columns(
+                    pl.col("score").round(3)
+                ).to_dicts()
+                scores = {
+                    r["ground_station"]: r["score"]
+                    for r in score_table.rows
+                    if r["score"] is not None
+                }
+            return scores
+
+        async def _build() -> list[dict[str, Any]]:  # noqa: PLR0911 -- one per tab
+            """The rows Populate adds, for the current tab and inputs."""
+            if _on(recipe_tab):
+                if (r := recipes.get(recipe.value or "")) is None:
+                    return []
+                p = passes.get(uplink_aos) if uplink_aos else None
+                return plan_recipes.recipe_rows(
+                    r,
+                    p and p.aos,
+                    p and p.los,
+                    shift_sec=plan_ops.offset_seconds(shift.value or ""),
+                    tle_params=_tle_params,
+                )
+            start, end = _time_range(range_from.value or "", range_to.value or "")
+            if _on(all_tab):
+                return plan_ops.downlink_all_rows(
+                    plan_ops.load_satnogs_schedule(data_dir),
+                    await _scores(),
+                    [
+                        (target, length)
+                        for target, length in plan_ops.downlink_targets(
+                            files,
+                            int(all_chunk_bytes.value or 0),
+                            int(min_image_bytes.value or 0),
+                        )
+                        if (all_paths.value or "") in target.split(";", 1)[0]
+                    ],
+                    start,
+                    end,
+                    min_stations=int(min_stations.value or 1),
+                    gap_sec=int(gap_sec.value or 0),
+                    min_repeats=int(min_repeats.value or 1),
+                    max_repeats=int(max_repeats.value or 1),
+                )
+            if _on(windows_tab):
+                ticked = {r["start"] for r in windows_table.selected}
+                return plan_ops.satnogs_window_rows(
+                    [
+                        w
+                        for w in plan_ops.load_satnogs_windows(data_dir, start, end)
+                        if plan_ops.format_time(w[0]) in ticked
+                    ]
+                )
+            if _on(downlink_tab):
+                if not chunk.value:
+                    return []
+                return plan_ops.satnogs_downlink_rows(
+                    plan_ops.load_satnogs_windows(data_dir, start, end), chunk.value
+                )
+            tle = overpasses.load_latest_tle(
+                data_dir, overpasses.DEFAULT_NORAD_ID
+            ).to_satkit()
+            if _on(region_photo_tab):
+                rows = await run.io_bound(
+                    plan_ops.region_photo_rows,
+                    tle,
+                    start,
+                    end,
+                    regions=tuple(photo_regions.value or ()),
+                    hemispheres=tuple(photo_hemispheres.value or ()),
+                    every_sec=float(photo_every.value or 60),
+                    night_sun_elevation_deg=float(night_sun.value or 0),
+                    setup_lead_sec=float(photo_setup_lead.value or 0),
+                )
+            else:
+                rows = await run.io_bound(
+                    plan_ops.place_photo_rows,
+                    tle,
+                    start,
+                    end,
+                    latitude_deg=float(place_lat.value or 0),
+                    longitude_deg=float(place_lon.value or 0),
+                    height_m=float(place_height.value or 0),
+                    look_angle_deg=float(look_angle.value or 0),
+                )
+            return rows or []
+
+        async def _count() -> None:
+            nonlocal generation
+            generation += 1
+            mine = generation
+            await asyncio.sleep(0.3)  # Wait out a burst of keystrokes.
+            if mine != generation:
+                return
+            count.text = "Counting rows..."
+            try:
+                rows = await _build()
+                text = f"Populate will add {len(rows)} row(s)"
+                if _on(region_photo_tab) or _on(place_photo_tab):
+                    pics = sum(
+                        r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX)
+                        for r in rows
+                    )
+                    text += f", taking {pics} photo(s)"
+                text += "."
+            except Exception as exc:  # noqa: BLE001 -- show any failure to the operator
+                text = f"Can't populate: {exc}"
+            if mine == generation:
+                count.text = text
+
+        async def _populate() -> None:
+            if (user := who()) is None:
+                return
+            # The photo planners take seconds: show it's working (and block a
+            # second click adding everything twice).
+            populate.props("loading")
+            try:
+                rows = await _build()  # Afresh: the count shown may be stale.
+            except Exception as exc:  # noqa: BLE001 -- show any failure to the operator
+                ui.notify(f"Couldn't populate: {exc}", type="negative", multi_line=True)
+                return
+            finally:
+                populate.props(remove="loading")
+            if not rows:
+                ui.notify("Nothing to add.", type="warning")
+                return
+            store.add([r | {"uplink_aos": uplink_aos} for r in rows], user)
+            ui.notify(f"Added {len(rows)} row(s).", type="positive")
+            dialog.delete()
+
+        def _refresh_windows() -> None:
+            """The windows in From/To, all ticked (like the interval tool's
+            table: stations, start, end, duration)."""
+            try:
+                a, b = _time_range(range_from.value or "", range_to.value or "")
+                windows_table.rows = plan_ops.satnogs_window_table(data_dir, a, b)
+            except (ValueError, LookupError) as exc:
+                windows_info.text = str(exc)
+                windows_table.rows = []
+            else:
+                total = sum(
+                    (
+                        plan_ops.parse_stored_time(r["end"])
+                        - plan_ops.parse_stored_time(r["start"])
+                        for r in windows_table.rows
+                    ),
+                    timedelta(),
+                )
+                windows_info.text = (
+                    f"{len(windows_table.rows)} window(s), "
+                    f"{duration_str(total)} in all."
+                )
+            windows_table.selected = list(windows_table.rows)
+            windows_table.update()
+
+        _refresh_chunks()
+        _refresh_recipes()
+        _refresh_windows()
+        range_from.on_value_change(_refresh_windows)
+        range_to.on_value_change(_refresh_windows)
+        windows_table.on_select(_count)
+        chunk_bytes.on_value_change(_refresh_chunks)
+        for element in (
+            panels,
+            recipe,
+            shift,
+            range_from,
+            range_to,
+            chunk_bytes,
+            chunk,
+            all_paths,
+            all_chunk_bytes,
+            min_image_bytes,
+            min_stations,
+            gap_sec,
+            min_repeats,
+            max_repeats,
+            photo_regions,
+            photo_hemispheres,
+            photo_every,
+            photo_setup_lead,
+            night_sun,
+            place_lat,
+            place_lon,
+            place_height,
+            look_angle,
+        ):
+            element.on_value_change(_count)
+        ui.timer(0, _count, once=True)
+
+        with ui.row():
+            ui.button("Cancel", on_click=dialog.delete).props("flat")
+            populate = ui.button("Populate", on_click=_populate)
+    dialog.on("hide", dialog.delete)
+    dialog.open()

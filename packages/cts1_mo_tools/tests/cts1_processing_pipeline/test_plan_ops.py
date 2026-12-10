@@ -1,0 +1,626 @@
+import io
+import json
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import ANY
+
+import openpyxl
+import polars as pl
+import pytest
+from cts1_mo_tools.cts1_processing_pipeline.step_13_fetch_satnogs_schedule import (
+    pipeline as step_13_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.web_ui import plan_ops
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses import Overpass
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import (
+    PlanOpsStore,
+    build_pass_agenda,
+    check_login,
+    downlink_all_rows,
+    downlink_ranges,
+    downlink_targets,
+    format_time,
+    missing_chunk_targets,
+    parse_stored_time,
+    place_photo_rows,
+    region_photo_rows,
+    repeats_needed,
+    satnogs_downlink_rows,
+    satnogs_window_rows,
+    table_rows,
+    to_tsv,
+    to_xlsx,
+)
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops_page import (
+    _near_pass,  # pyright: ignore[reportPrivateUsage]
+    _time_range,  # pyright: ignore[reportPrivateUsage]
+    _uplink_pass_aos,  # pyright: ignore[reportPrivateUsage]
+    _uplink_pass_los,  # pyright: ignore[reportPrivateUsage]
+)
+from cts1_mo_tools.cts1_spreadsheet_to_agenda import FIRST_TCMD
+
+from .test_overpasses import TLE, TLE_EPOCH
+
+AOS = datetime(2026, 10, 25, 17, 10, tzinfo=UTC)
+
+
+def test_store_undoes_your_last_changes_only(tmp_path: Path) -> None:
+    store = PlanOpsStore(tmp_path / "ops.sqlite")
+    assert store.undo("alice") == "Nothing to undo."
+    store.add([{"notes": "a"}, {"notes": "b"}], "alice")
+    a, b = store.list_commands()
+    store.update_fields([(a["id"], "notes", "A")], "alice")
+    store.delete([b["id"]], "alice")
+    assert store.can_undo("alice")
+    assert not store.can_undo("bob")
+
+    rev = store.revision()
+    assert store.undo("alice") is None  # The delete...
+    assert store.revision() > rev  # (open pages reload)
+    assert store.list_commands() == [a | {"notes": "A", "updated_at": ANY}, b]
+    assert store.undo("alice") is None  # ...and the edit, row for row.
+    assert store.list_commands() == [a, b]
+
+    store.update_fields([(a["id"], "notes", "mine")], "alice")
+    store.update_fields([(b["id"], "notes", "theirs")], "bob")
+    assert not store.can_undo("alice")
+    assert store.undo("alice") == "bob has changed the plan since -- not undoing."
+    assert [c["notes"] for c in store.list_commands()] == ["mine", "theirs"]
+
+
+def test_store_keeps_row_order_until_sorted(tmp_path: Path) -> None:
+    store = PlanOpsStore(tmp_path / "ops.sqlite")
+    t = "2026-12-10 08:00:00"
+    store.add([{"notes": "b", "tsexec_start": t}, {"notes": "a"}], "alice")
+    _, a = store.list_commands()
+    store.add([{"notes": "between", "position": 1.5, "tsexec_start": t}], "alice")
+    store.update_fields([(a["id"], "tsexec_start", "2026-12-10 07:00:00")], "bob")
+    # Neither an insert nor an edit reorders anything.
+    assert [c["notes"] for c in store.list_commands()] == ["b", "between", "a"]
+
+    store.sort([c["id"] for c in store.list_commands()], "bob")
+    commands = store.list_commands()
+    assert [c["notes"] for c in commands] == ["a", "b", "between"]  # Ties kept.
+    assert [c["position"] for c in commands] == [1, 2, 3]
+
+
+def test_store_orders_an_old_plan_by_time(tmp_path: Path) -> None:
+    path = tmp_path / "ops.sqlite"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(
+            "CREATE TABLE commands (id INTEGER PRIMARY KEY, uplink_aos TEXT,"
+            " tsexec_start TEXT, notes TEXT);"
+            "INSERT INTO commands VALUES (1, 'p', '09:00', 'late'),"
+            " (2, 'p', '08:00', 'early');"
+        )
+    commands = PlanOpsStore(path).list_commands()
+    assert [(c["notes"], c["position"]) for c in commands] == [
+        ("early", 1),
+        ("late", 2),
+    ]
+
+
+def test_resolve_pass_time() -> None:
+    aos = datetime(2026, 12, 10, 5, 47, 12, 400_000, tzinfo=UTC)
+    los = datetime(2026, 12, 10, 5, 57, 43, 600_000, tzinfo=UTC)
+    for text, want in [
+        ("LOS", "2026-12-10 05:57:44"),  # Rounded up: never before LOS.
+        ("los + 1m", "2026-12-10 05:58:44"),
+        ("LOS + 50 seconds", "2026-12-10 05:58:34"),
+        ("AOS - 30s", "2026-12-10 05:46:43"),
+        ("LOS + 2 min 30 s", "2026-12-10 06:00:14"),
+        ("LOS - 1h + 5 min", "2026-12-10 05:02:44"),
+        ("2026-12-10 08:00:00", "2026-12-10 08:00:00"),  # Not relative.
+        ("", ""),
+    ]:
+        assert plan_ops.resolve_pass_time(text, aos, los) == want, text
+    with pytest.raises(ValueError, match="unknown unit"):
+        plan_ops.resolve_pass_time("LOS + 5", aos, los)
+    with pytest.raises(ValueError, match="no predicted uplink pass"):
+        plan_ops.resolve_pass_time("LOS + 1m", None, None)
+
+
+def test_store_fills_in_missing_seconds(tmp_path: Path) -> None:
+    store = PlanOpsStore(tmp_path / "ops.sqlite")
+    store.add([{"tsexec_start": "2026-12-10 08:36", "notes": "12:30"}], "alice")
+    (cid,) = [c["id"] for c in store.list_commands()]
+    store.update_fields([(cid, "tsexec_end", " 2026-12-10 9:05 ")], "bob")
+    (c,) = store.list_commands()
+    assert c["tsexec_start"] == "2026-12-10 08:36:00"
+    assert c["tsexec_end"] == "2026-12-10 9:05:00"
+    assert c["notes"] == "12:30"  # Only tsexec columns.
+
+
+def test_store_round_trip(tmp_path: Path) -> None:
+    store = PlanOpsStore(tmp_path / "ops.sqlite")
+    rev = store.revision()
+    store.add([{"telecommand": "CTS1+hello_world()!"}, {}], "alice")
+    assert store.revision() == rev + 1
+    a, b = store.list_commands()
+    assert (a["uplink_aos"], a["repeat"], a["random"]) == (None, "1", "5")
+
+    store.update_fields(
+        [(a["id"], "notes", "hi"), (a["id"], "mode", "Interval")], "bob"
+    )
+    store.move([a["id"]], "2026-10-25 17:10:00", "bob")
+    store.delete([b["id"]], "bob")
+    (a,) = PlanOpsStore(tmp_path / "ops.sqlite").list_commands()
+    assert (a["notes"], a["mode"], a["uplink_aos"], a["updated_by"]) == (
+        "hi",
+        "Interval",
+        "2026-10-25 17:10:00",
+        "bob",
+    )
+    with pytest.raises(ValueError, match="editable"):
+        store.update_fields([(a["id"], "id = 0; --", "x")], "eve")
+
+
+def test_check_login(tmp_path: Path) -> None:
+    users = tmp_path / "users.json"
+    assert not check_login(users, "alice", "")
+    users.write_text(json.dumps({"alice": "s3cret"}))
+    assert check_login(users, "alice", "s3cret")
+    assert not check_login(users, "alice", "wrong")
+    assert not check_login(users, "bob", "s3cret")
+
+
+def test_training_users_and_plan(tmp_path: Path) -> None:
+    users = tmp_path / "users.json"
+    users.write_text(
+        json.dumps({"alice": "pw1", "tim": {"password": "pw2", "training": True}})
+    )
+    assert check_login(users, "tim", "pw2")
+    assert (
+        plan_ops.training_only(users, "alice"),
+        plan_ops.training_only(users, "tim"),
+    ) == (False, True)
+    users.write_text(json.dumps({"tim": {"training": True}}))  # No password.
+    with pytest.raises(ValueError, match="password"):
+        plan_ops.load_users(users)
+
+    live, training = tmp_path / "live.sqlite", tmp_path / "training.sqlite"
+    PlanOpsStore(live).add([{"notes": "real"}], "alice")
+    plan_ops.reset_training_plan(live, training)
+    practice = PlanOpsStore(training)
+    practice.add([{"notes": "practice"}], "tim")
+    assert [c["notes"] for c in PlanOpsStore(live).list_commands()] == ["real"]
+    assert [c["notes"] for c in practice.list_commands()] == ["real", "practice"]
+
+    rev = practice.revision()
+    plan_ops.reset_training_plan(live, training)
+    assert practice.revision() > rev  # Open training pages reload.
+    assert [c["notes"] for c in practice.list_commands()] == ["real"]
+    assert practice.undo("alice") == "Nothing to undo."  # Not the live history.
+
+
+def test_build_pass_agenda() -> None:
+    commands = [
+        dict(plan_ops.FIELD_DEFAULTS, telecommand="CTS1+a()!", random="0"),
+        dict(
+            plan_ops.FIELD_DEFAULTS,
+            mode="Interval",
+            tsexec_start="2026-10-26 00:50:00",  # past midnight UTC
+            tsexec_end="2026-10-26 00:54:00",
+            interval="2 min",
+            telecommand="CTS1+b()!",
+        ),
+    ]
+    lines = [
+        line
+        for line in build_pass_agenda(commands, AOS).splitlines()
+        # Leave out the require-unique-tssent copies every agenda gets.
+        if line.startswith("CTS1+") and not line.startswith(FIRST_TCMD.rstrip("!"))
+    ]
+    exec_ms = int(datetime(2026, 10, 26, 0, 50, tzinfo=UTC).timestamp() * 1000)
+    assert lines[0].startswith("CTS1+a()@tssent=")
+    for i, line in enumerate(lines[1:]):
+        assert f"@tsexec={exec_ms + i * 120_000}!" in line
+    assert len(lines) == 4
+
+    # Days after the pass is fine; before it isn't.
+    commands[0]["tsexec_start"] = "2026-10-28 03:00:00"
+    late_ms = int(datetime(2026, 10, 28, 3, tzinfo=UTC).timestamp() * 1000)
+    assert f"@tsexec={late_ms}!" in build_pass_agenda(commands, AOS)
+    commands[0]["tsexec_start"] = "2026-10-20 00:00:00"
+    with pytest.raises(ValueError, match="before the uplink pass's AOS"):
+        build_pass_agenda(commands, AOS)
+
+
+def test_downlink_ranges() -> None:
+    size, chunk = 100_000, 30_000
+    # Small gaps close together share one chunk.
+    assert downlink_ranges([(0, 10), (20, 40)], size, chunk) == [(0, 30_000)]
+    # A big gap is split into chunks; one near the end is pulled back inside.
+    assert downlink_ranges([(1000, 50_000), (99_990, 100_000)], size, chunk) == [
+        (1000, 30_000),
+        (31_000, 30_000),
+        (70_000, 30_000),
+    ]
+    # A gap starting inside the previous chunk continues after it.
+    assert downlink_ranges([(0, 10), (29_999, 40_000)], size, chunk) == [
+        (0, 30_000),
+        (30_000, 30_000),
+    ]
+    # A file under one chunk goes down whole; a reconfigured chunk size is used.
+    assert downlink_ranges([(5, 6)], 1000, chunk) == [(0, 1000)]
+    assert downlink_ranges([(0, 25)], size, 10) == [(0, 10), (10, 10), (20, 10)]
+    # A gap past the file's end (bad data) can't loop forever.
+    assert downlink_ranges([(990, 2000)], 1000, 100) == [(900, 100)]
+    with pytest.raises(ValueError, match="positive"):
+        downlink_ranges([(0, 1)], size, 0)
+
+
+def test_missing_chunk_targets() -> None:
+    files = pl.DataFrame(
+        {
+            "file_path": ["a.img", "b.img"],
+            "byte_length": [100_000, 10],
+            "missing_bytes": [30, 0],
+            "segments": [
+                '[[0,10,"M",0,0],[10,20,"G",1,1],[20,40,"M",0,0]]',
+                '[[0,10,"G",1,1]]',
+            ],
+        }
+    )
+    assert missing_chunk_targets(files, 30_000) == ["a.img;0;30000"]
+    assert missing_chunk_targets(files, 20) == ["a.img;0;20", "a.img;20;20"]
+    never = pl.DataFrame(
+        {
+            "file_path": ["c"],
+            "byte_length": [50],
+            "missing_bytes": [50],
+            "segments": [None],
+        },
+        schema_overrides={"segments": pl.String},
+    )
+    assert missing_chunk_targets(never, 20) == ["c;0;20", "c;20;20", "c;30;20"]
+
+
+def test_downlink_targets() -> None:
+    files = pl.DataFrame(
+        {
+            "file_path": ["small.jpg", "big.mpi", "unsized.img"],
+            "file_size": [9000, 100_000, None],
+            "byte_length": [9000, 100_000, 500],
+            "missing_bytes": [10, 30, 500],
+            "segments": [
+                '[[0,10,"M",0,0],[10,9000,"G",1,1]]',
+                '[[0,99970,"G",1,1],[99970,100000,"M",0,0]]',
+                None,
+            ],
+        }
+    )
+    # Small files go down whole; a big one, just its missing chunks.
+    assert downlink_targets(files, 30_000) == [
+        ("small.jpg;0;0", 9000),
+        ("big.mpi;70000;30000", 30_000),
+        ("unsized.img;0;0", 500),
+    ]
+    # Small images can be skipped; small other files can't.
+    tiny = files.with_columns(pl.lit(700).alias("file_size"))
+    assert [t for t, _ in downlink_targets(tiny, 30_000, 800)] == ["big.mpi;0;0"]
+
+
+def test_repeats_needed() -> None:
+    # Many good stations: the minimum. Few or poor ones: more, up to the max.
+    assert repeats_needed([0.5] * 20, 150, 3, 10) == 3
+    assert repeats_needed([0.5] * 3, 150, 3, 10) == 4
+    assert repeats_needed([0.1], 150, 3, 10) == 10
+    assert repeats_needed([], 150, 3, 10) == 10  # Nobody listening.
+    assert repeats_needed([1.0], 150, 3, 10) == 3
+
+
+def test_downlink_all_rows() -> None:
+    def at(minutes: float) -> datetime:
+        return AOS + timedelta(minutes=minutes)
+
+    # Two stations listen 0-10 min, a third joins 2-10 min.
+    schedule = [(1, at(0), at(10)), (2, at(0), at(10)), (3, at(2), at(10))]
+    scores = {1: 0.9, 2: 0.9, 3: 0.9}
+    targets = [("a;0;0", 7500), ("big;0;30000", 30_000), ("b;0;0", 750)]
+    rows = downlink_all_rows(
+        schedule,
+        scores,
+        targets,
+        at(-5),
+        at(9),
+        min_stations=3,
+        gap_sec=20,
+    )
+    assert [
+        (
+            r["tsexec_start"],
+            r["tsexec_end"],
+            r["interval"],
+            r["telecommand"].rsplit(",", 1)[1],
+        )
+        for r in rows
+    ] == [
+        # Waits for the 3rd station; 3 repeats of 10 + 5 s, then a 20 s gap.
+        ("2026-10-25 17:12:00", "2026-10-25 17:12:30", "15 sec", "a;0;0)"),
+        ("2026-10-25 17:13:05", "2026-10-25 17:14:35", "45 sec", "big;0;30000)"),
+        ("2026-10-25 17:15:40", "2026-10-25 17:15:52", "6 sec", "b;0;0)"),
+    ]
+    # "big" (3 x 40 s) no longer fits before 9 min, so "b" goes first.
+    late = downlink_all_rows(
+        schedule, scores, targets, at(7), at(9), min_stations=3, gap_sec=20
+    )
+    assert [r["telecommand"].rsplit(",", 1)[1] for r in late] == [
+        "a;0;0)",
+        "b;0;0)",
+    ]
+    # Poor stations get more repeats; too few stations, no rows.
+    (poor, *_) = downlink_all_rows(
+        schedule, {}, targets, at(0), at(10), min_stations=2, gap_sec=20
+    )
+    assert (poor["tsexec_start"], poor["tsexec_end"]) == (  # 10 x 15 s
+        "2026-10-25 17:10:00",
+        "2026-10-25 17:12:15",
+    )
+    assert "notes" not in poor
+    assert not downlink_all_rows(
+        schedule, scores, targets, at(0), at(10), min_stations=4, gap_sec=20
+    )
+
+
+def test_station_scores(tmp_path: Path) -> None:
+    pl.DataFrame(
+        {
+            "id": [1, 2, 3],
+            "ground_station": [10, 20, 30],
+            "station_name": ["a", "b", "c"],
+            "start": [AOS, AOS, AOS + timedelta(hours=1)],
+            "end": [AOS + timedelta(minutes=10)] * 2 + [AOS + timedelta(hours=2)],
+        }
+    ).write_parquet(tmp_path / "raw_observations.parquet")
+    # 200 packets heard by both 1 and 2, 200 more by 1 alone; 3 is alone.
+    ids = ["[1,2]"] * 200 + ["[1]"] * 200 + ["[3]"] * 500
+    pl.DataFrame(
+        {
+            "received_at": [AOS + timedelta(seconds=1)] * 400
+            + [AOS + timedelta(hours=1, seconds=1)] * 500,
+            "observation_ids": ids,
+            "csp_crc_valid": [True] * 900,
+        }
+    ).write_parquet(tmp_path / "everything_decoded.parquet")
+    scores = plan_ops.station_scores(tmp_path, since=AOS - timedelta(days=1))
+    assert scores.select("ground_station", "score").rows() == [
+        (10, 1.0),  # Heard all 200 that 2 did; its solo ones don't count.
+        (20, 0.5),  # Heard 200 of the 400 that 1 did.
+        (30, None),  # Alone: no way to tell.
+    ]
+
+
+def test_satnogs_rows() -> None:
+    windows = [
+        (AOS + timedelta(hours=i), AOS + timedelta(hours=i, minutes=9), "2 station(s)")
+        for i in range(2)
+    ]
+    times_only = satnogs_window_rows(windows)
+    assert [(r["mode"], r["tsexec_start"], r["tsexec_end"]) for r in times_only] == [
+        ("Interval", "2026-10-25 17:10:00", "2026-10-25 17:19:00"),
+        ("Interval", "2026-10-25 18:10:00", "2026-10-25 18:19:00"),
+    ]
+    assert all("telecommand" not in r for r in times_only)
+
+    rows = satnogs_downlink_rows(windows, "x.mpi;468000;30000")
+    assert {r["telecommand"] for r in rows} == {
+        "CTS1+exec_blob_from_fs(blobs/bulk_downlink_start_v3.blob,0,x.mpi;468000;30000)"
+    }
+    assert {r["interval"] for r in rows} == {"45 sec"}  # 30000 B / 750 B/s + 5 s
+    assert satnogs_downlink_rows(windows, "x;0;1000")[0]["interval"] == "7 sec"
+
+
+def test_load_satnogs_windows(tmp_path: Path) -> None:
+    with pytest.raises(LookupError, match="step 13"):
+        plan_ops.load_satnogs_windows(tmp_path, AOS, AOS + timedelta(days=1))
+    pl.DataFrame(
+        {
+            "observation_id": [1, 2, 3],
+            "ground_station_id": [10, 11, 12],
+            "start": [AOS, AOS + timedelta(minutes=5), AOS + timedelta(hours=2)],
+            "end": [
+                AOS + timedelta(minutes=10),
+                AOS + timedelta(minutes=12),
+                AOS + timedelta(hours=2, minutes=10),
+            ],
+            "fetched_at": [AOS] * 3,
+            # Edmonton, Ottawa, Paris.
+            "station_lat": [53.5, 45.4, 48.9],
+            "station_lng": [-113.5, -75.7, 2.35],
+        },
+        schema=step_13_pipeline.SCHEDULE_SCHEMA,
+    ).write_parquet(tmp_path / step_13_pipeline.OUTPUT_FILENAME)
+    windows = plan_ops.load_satnogs_windows(
+        tmp_path, AOS + timedelta(minutes=1), AOS + timedelta(hours=2, minutes=5)
+    )
+    assert windows == [
+        (
+            AOS + timedelta(minutes=1),
+            AOS + timedelta(minutes=12),
+            "2 station(s)",
+        ),
+        (
+            AOS + timedelta(hours=2),
+            AOS + timedelta(hours=2, minutes=5),
+            "1 station(s)",
+        ),
+    ]
+    table = plan_ops.satnogs_window_table(
+        tmp_path, AOS + timedelta(minutes=1), AOS + timedelta(hours=2, minutes=5)
+    )
+    assert [(r["stations"], r["duration"], r["countries"]) for r in table] == [
+        (2, "11m 0s", "Canada (2)"),
+        (1, "5m 0s", "France (1)"),
+    ]
+    assert table[0]["start"] == plan_ops.format_time(AOS + timedelta(minutes=1))
+
+
+def _checked_tracking_rows(rows: list[dict[str, str]]) -> None:
+    """Every capture has its setup 30 s before; mode 7 and 6 alternate."""
+    by_time = {r["tsexec_start"]: r["telecommand"] for r in rows}
+    captures = [r for r in rows if "camera_capture" in r["telecommand"]]
+    assert captures
+    for c in captures:
+        setup_at = parse_stored_time(c["tsexec_start"]) - timedelta(seconds=30)
+        assert by_time[format_time(setup_at)] == "CTS1+camera_setup()"
+    modes = [r["telecommand"][-4] for r in rows if "control_mode" in r["telecommand"]]
+    assert modes == ["7", "6"] * (len(modes) // 2)
+
+
+def test_region_photo_rows() -> None:
+    start = TLE_EPOCH
+    rows = region_photo_rows(TLE.to_satkit(), start, start + timedelta(hours=12))
+    _checked_tracking_rows(rows)
+    assert all(r["tsexec_start"] >= format_time(start) for r in rows)
+    targets = [r["telecommand"] for r in rows if "target_reference" in r["telecommand"]]
+    assert targets
+    for t in targets:  # Altitude field: the layer's height above the equator.
+        alt = int(t.rstrip(")").rsplit(",", 1)[1])
+        assert 80_000 < alt < 100_000 or 175_000 < alt < 195_000, t
+    assert any(r["notes"].startswith("Aim at STEVE") for r in rows) or any(
+        r["notes"].startswith("Aim at Aurora") for r in rows
+    )
+    with pytest.raises(ValueError, match="at least 65 s with a 45 s setup"):
+        region_photo_rows(
+            TLE.to_satkit(), start, start, every_sec=60, setup_lead_sec=45
+        )
+
+
+def test_place_photo_rows() -> None:
+    start = TLE_EPOCH
+    rows = place_photo_rows(
+        TLE.to_satkit(),
+        start,
+        start + timedelta(days=1),
+        latitude_deg=53.5,
+        longitude_deg=-113.5,
+        look_angle_deg=60,
+    )
+    _checked_tracking_rows(rows)
+    assert len(rows) == 5  # Target, mode 7, setup, capture, mode 6.
+    assert rows[0]["telecommand"].startswith(
+        "CTS1+adcs_set_tracking_controller_target_reference(-113.50,53.32,"
+    )
+    with pytest.raises(ValueError, match="never sees"):
+        place_photo_rows(
+            TLE.to_satkit(),
+            start,
+            start + timedelta(minutes=5),
+            latitude_deg=-53.5,
+            longitude_deg=66.5,
+        )
+
+
+def test_table_exports() -> None:
+    rows = table_rows([{"uplink": "p", "telecommand": "CTS1+a(x;y)", "notes": "a\tb"}])
+    assert rows[0][0] == "Uplink pass"
+    tsv = to_tsv(rows)
+    assert tsv.splitlines()[1].startswith("p\t\t")
+    assert '"a\tb"' in tsv  # Quoted, so a tab in a cell doesn't split it.
+    sheet = openpyxl.load_workbook(io.BytesIO(to_xlsx(rows))).active
+    assert sheet is not None
+    assert sheet["F2"].value == "CTS1+a(x;y)"
+    assert sheet["F2"].font.name == "Consolas"
+    assert sheet["A1"].font.bold
+
+
+def test_load_incomplete_files(tmp_path: Path) -> None:
+    assert plan_ops.load_incomplete_files(tmp_path).is_empty()
+    pl.DataFrame(
+        {
+            # Only the .jpg of an image with both; an .img with a deleted one.
+            "file_path": [
+                *("a", "b", "never", "empty", "deleted"),
+                *("c/x.img", "c/x.jpg", "c/y.img", "c/y.jpg"),
+            ],
+            "file_size": [1, 1, 9, 0, 9, 9, 8, 9, 8],
+            "byte_length": [1, 1] + [None] * 7,
+            "missing_bytes": [1, 0] + [None] * 7,
+            "segments": ['[[0,1,"M",0,0]]', "[]"] + [None] * 7,
+            "listing_status": [
+                *(None, None, "listed", "listed", "not_in_latest_listing"),
+                *("listed", "listed", "listed", "not_in_latest_listing"),
+            ],
+            "last_downlinked_at": [AOS, AOS] + [None] * 7,
+            "data": [b"", b""] + [None] * 7,
+        }
+    ).write_parquet(tmp_path / "downlinked_files.parquet")
+    files = plan_ops.load_incomplete_files(tmp_path)
+    assert files["file_path"].to_list() == ["a", "never", "c/x.jpg", "c/y.img"]
+
+
+def test_autopopulate_time_range() -> None:
+    assert _time_range("2026-10-25 17:10", "2026-10-25T19:10+01:00") == (
+        AOS,
+        AOS + timedelta(hours=1),  # An offset is converted, naive is UTC.
+    )
+    for start, end in [
+        ("2026-10-25 17:10", "2026-10-25 17:10"),  # Not after.
+        ("2026-10-25 17:10", "2026-11-25 17:10"),  # Over 7 days.
+    ]:
+        with pytest.raises(ValueError, match="after"):
+            _time_range(start, end)
+    with pytest.raises(ValueError, match="isoformat"):
+        _time_range("soon", "2026-10-25 17:10")
+
+
+def test_check_command() -> None:
+    los = AOS + timedelta(minutes=10)
+
+    def check(tsexec: str, uplink_los: datetime | None = los) -> str:
+        return plan_ops.check_command({"tsexec_start": tsexec}, uplink_los)
+
+    assert check("2026-10-25 17:19:59") == "⚠ runs before LOS (17:20:00Z)"
+    assert check("2026-10-25 17:20:00") == ""  # Right at LOS is fine.
+    assert check("") == check("0") == ""  # "Run at once" is deliberate.
+    assert check("2026-10-25 17:00:00", None) == ""  # Not on a pass yet.
+    assert check("tomorrow-ish", None) == "⚠ unreadable tsexec start"
+
+
+def _pass(aos: str, minutes: int, elevation: float) -> Overpass:
+    start = parse_stored_time(aos)
+    return Overpass(
+        aos=start,
+        los=start + timedelta(minutes=minutes),
+        max_elevation_at=start + timedelta(minutes=minutes / 2),
+        max_elevation_deg=elevation,
+        aos_azimuth_deg=0,
+        los_azimuth_deg=180,
+    )
+
+
+def test_range_near_passes() -> None:
+    passes = {
+        "a": _pass("2026-12-10 05:47:30", 10, 60),
+        "low": _pass("2026-12-10 07:20:00", 5, 2),  # Too low to uplink on.
+        "b": _pass("2026-12-10 16:10:20", 8, 40),
+    }
+    t = parse_stored_time
+    assert _near_pass(t("2026-12-10 06:00:00"), passes) == (
+        "2 min after the Thu 05:47-05:57Z uplink pass (max 60°) ends"
+    )
+    assert _near_pass(t("2026-12-10 05:50:00"), passes).startswith("During the Thu")
+    assert _near_pass(t("2026-12-10 14:00:00"), passes) == (
+        "2 h 10 min before the Thu 16:10-16:18Z uplink pass (max 40°) starts"
+    )
+    assert _near_pass(t("2026-12-10 14:00:00"), {}) == "no uplink passes predicted"
+    assert _near_pass(t("2026-12-10 16:10:00"), passes).startswith(
+        "under 1 min before the Thu 16:10"
+    )
+    # + pass: on to the next uplink pass's AOS (minute down), then the next.
+    to = _uplink_pass_aos(passes, t("2026-12-10 06:00:00"), forward=True)
+    assert to is not None
+    assert to == t("2026-12-10 16:10:00")
+    assert _uplink_pass_aos(passes, to, forward=True) is None
+    # - pass: back past it.
+    assert _uplink_pass_aos(passes, to, forward=False) == t("2026-12-10 05:47:00")
+    # From's buttons: to an uplink pass's LOS (minute up), skipping the low one.
+    frm = _uplink_pass_los(passes, t("2026-12-10 05:00:00"), forward=True)
+    assert frm is not None
+    assert frm == t("2026-12-10 05:58:00")
+    frm = _uplink_pass_los(passes, frm, forward=True)
+    assert frm is not None
+    assert frm == t("2026-12-10 16:19:00")
+    assert _uplink_pass_los(passes, frm, forward=False) == t("2026-12-10 05:58:00")

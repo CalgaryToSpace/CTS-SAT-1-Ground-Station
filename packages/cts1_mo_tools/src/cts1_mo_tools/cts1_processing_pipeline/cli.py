@@ -52,6 +52,8 @@ from dotenv import load_dotenv
 from loguru import logger
 from tyro.conf import OmitSubcommandPrefixes
 
+from cts1_mo_tools.satkit_data import ensure_iers_tables
+
 from . import daemon, idle_backfill
 from .step_0_list_observations import pipeline as step_0_list_observations
 from .step_1_download_and_demodulate import pipeline as step_1_download_and_demodulate
@@ -374,6 +376,7 @@ def main() -> None:
     )
     logger.info(f"  argv: {shlex.join(sys.argv[1:]) or '(none)'}")
     logger.info("=" * 72)
+    ensure_iers_tables()
 
     try:
         if isinstance(args.command, Step0Args):

@@ -112,13 +112,16 @@ def parse_tle(text: str) -> Tle:
 def extract_orbit_parameters(tle: Tle) -> TelecommandParams:
     """Extract the orbital parameters required by the CTS telecommand."""
 
+    # From the end: a blank international designator (as satkit writes it)
+    # is one field fewer before them.
     line1 = tle.line1.split()
     line2 = tle.line2.split()
+    epoch, drag = line1[-6], line1[-3]
 
-    # Convert TLE drag term (e.g. 36581-3 -> 0.00036581)
-    initial_drag_term = Decimal("0." + line1[6][:5]) * (
-        Decimal(10) ** int(line1[6][5:])
-    )
+    # Convert TLE drag term (e.g. 36581-3 -> 0.00036581, -36581-3 -> -0.00036581)
+    sign = "-" if drag.startswith("-") else ""
+    drag = drag.lstrip("+-")
+    initial_drag_term = Decimal(sign + "0." + drag[:5]) * (Decimal(10) ** int(drag[5:]))
 
     return TelecommandParams(
         inclination=line2[2],
@@ -128,7 +131,7 @@ def extract_orbit_parameters(tle: Tle) -> TelecommandParams:
         drag_term=str(initial_drag_term.normalize()),
         mean_motion=line2[7],
         mean_anomaly=line2[6],
-        epoch=line1[3],
+        epoch=epoch,
     )
 
 

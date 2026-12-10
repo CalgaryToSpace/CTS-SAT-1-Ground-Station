@@ -318,7 +318,7 @@ def _divider(char: str = "─") -> str:
     return char * _COL_WIDTH
 
 
-def _window_countries(windows: list[CoverageWindow]) -> list[str]:
+def window_countries(windows: list[CoverageWindow]) -> list[str]:
     """Station count per country for each window, most first.
 
     E.g. ``"United States (20); Canada (5)"``. Unlocated stations are skipped.
@@ -394,7 +394,7 @@ def format_summary(
         return "(no coverage windows match the filter criteria)"
 
     rows: list[dict[str, str | int]] = []
-    for w, countries in zip(filtered, _window_countries(filtered), strict=True):
+    for w, countries in zip(filtered, window_countries(filtered), strict=True):
         row: dict[str, str | int] = {
             "Stations": w.station_count,
             "Start (UTC)": w.format_start(),
@@ -505,7 +505,7 @@ def export_tsv(
             "duration": w.duration_str,
             "countries": countries,
         }
-        for w, countries in zip(filtered, _window_countries(filtered), strict=True)
+        for w, countries in zip(filtered, window_countries(filtered), strict=True)
     ]
 
     df = pl.DataFrame(rows)
