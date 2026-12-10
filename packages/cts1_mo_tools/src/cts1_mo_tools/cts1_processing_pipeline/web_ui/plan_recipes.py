@@ -95,47 +95,50 @@ BUILTIN_RECIPES: Final[list[dict[str, Any]]] = [
     },
     {
         "name": "After EPS reboot: ADCS back to controlled (part 1)",
-        "notes": "Detumbles for 6 h, then Y-Thomson, then Y-Momentum control.",
+        "notes": (
+            "Detumbles for 6 h, then Y-Thomson, then Y-Momentum control. Starts "
+            "at LOS + 5m 50s, after the OBC reboot recipe's commands."
+        ),
         "rows": [
-            _single("LOS + 50s", "adcs_set_run_mode(1)", "Enable ADCS usage"),
+            _single("LOS + 5m 50s", "adcs_set_run_mode(1)", "Enable ADCS usage"),
             _single(
-                "LOS + 1m 50s",
+                "LOS + 6m 50s",
                 "adcs_set_power_control(1,1,0,0,0,1,1,1,0,0)",
                 "Main power + 3 reaction wheels",
             ),
             _single(
-                "LOS + 2m 50s",
+                "LOS + 7m 50s",
                 "adcs_synchronize_unix_time()",
                 "Set the ADCS time (important for orbit propagation)",
             ),
             _single(
-                "LOS + 3m 50s",
+                "LOS + 8m 50s",
                 "adcs_set_sgp4_orbit_params({tle_params})",
                 "Set TLE (the latest, filled in when added)",
             ),
             _single(
-                "LOS + 4m 50s",
+                "LOS + 9m 50s",
                 "adcs_attitude_estimation_mode(2)",
                 "Magnetometer rate filter",
             ),
             _single(
-                "LOS + 5m 50s",
+                "LOS + 10m 50s",
                 "adcs_attitude_control_mode(1,0)",
                 "Indefinite detumbling control (6h)",
             ),
             _single(
-                "LOS + 6h 6m 50s",
+                "LOS + 6h 11m 50s",
                 "adcs_attitude_control_mode(2,0)",
                 "Indefinite Y-Thomson control",
             ),
             _single(
-                "LOS + 6h 36m 50s",
+                "LOS + 6h 41m 50s",
                 "adcs_attitude_estimation_mode(6)",
                 "MEMS + EKF full-attitude estimation (prep for full control in "
                 "next pass)",
             ),
             _single(
-                "LOS + 9h 36m 50s",
+                "LOS + 9h 41m 50s",
                 "adcs_attitude_control_mode(3,0)",
                 "Indefinite initial Y-Momentum control (which transitions "
                 "naturally into Mode 4)",
