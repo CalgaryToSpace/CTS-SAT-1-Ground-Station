@@ -116,7 +116,8 @@ CREATE TABLE IF NOT EXISTS commands (
     random TEXT NOT NULL DEFAULT '5',
     notes TEXT NOT NULL DEFAULT '',
     updated_by TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL DEFAULT ''
+    updated_at TEXT NOT NULL DEFAULT '',
+    position REAL  -- the sheet's row order, set by the user (`sort` tidies it)
 );
 -- Bumped by every write, so each open page can tell when to reload.
 CREATE TABLE IF NOT EXISTS revision (n INTEGER NOT NULL);
@@ -142,6 +143,17 @@ def fill_seconds(field: str, value: str) -> str:
     return value
 
 
+def sort_key(command: dict[str, Any]) -> tuple[str, str, float]:
+    """A command's place in time order: by uplink pass ("later" first), then
+    tsexec Start ("at once" first); ties keep their order.
+    """
+    return (
+        command["uplink_aos"] or "",
+        command["tsexec_start"],
+        command["position"] or 0,
+    )
+
+
 def parse_stored_time(text: str) -> datetime:
     return datetime.strptime(text.strip(), TIME_FORMAT).replace(tzinfo=UTC)
 
@@ -153,6 +165,16 @@ class PlanOpsStore:
         self._path = path
         with closing(self._connect()) as conn, conn:
             conn.executescript(_SCHEMA)
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(commands)")}
+            if "position" not in columns:  # A plan from before rows had an order.
+                conn.execute("ALTER TABLE commands ADD COLUMN position REAL")
+                ids = conn.execute(
+                    "SELECT id FROM commands ORDER BY uplink_aos, tsexec_start, id"
+                )
+                conn.executemany(
+                    "UPDATE commands SET position = ? WHERE id = ?",
+                    list(enumerate((i for (i,) in ids.fetchall()), 1)),
+                )
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._path, timeout=10)
@@ -170,18 +192,35 @@ class PlanOpsStore:
 
     def list_commands(self) -> list[dict[str, Any]]:
         with closing(self._connect()) as conn:
-            rows = conn.execute(
-                "SELECT * FROM commands ORDER BY uplink_aos, tsexec_start, id"
-            )
+            rows = conn.execute("SELECT * FROM commands ORDER BY position, id")
             return [dict(r) for r in rows]
 
+    def sort(self, ids: list[int]) -> None:
+        """Put the `ids` commands in `sort_key` order, in the rows they hold
+        between them; then renumber every row's position 1, 2, ...
+        """
+        commands = self.list_commands()
+        chosen = set(ids)
+        slots = [y for y, c in enumerate(commands) if c["id"] in chosen]
+        ordered = sorted((commands[y] for y in slots), key=sort_key)
+        for y, c in zip(slots, ordered, strict=True):
+            commands[y] = c
+        self._write(
+            "UPDATE commands SET position = ? WHERE id = ?",
+            ((n, c["id"]) for n, c in enumerate(commands, 1)),
+        )
+
     def add(self, rows: list[dict[str, Any]], user: str) -> None:
+        """Add `rows`, each at its `position` if it has one, else at the end."""
         now = _now()
         self._write(
-            f"INSERT INTO commands (uplink_aos, {', '.join(EDITABLE_FIELDS)}, "  # noqa: S608
-            f"updated_by, updated_at) VALUES ({', '.join('?' * 12)})",
+            "INSERT INTO commands (position, uplink_aos, "  # noqa: S608
+            f"{', '.join(EDITABLE_FIELDS)}, updated_by, updated_at) VALUES ("
+            "COALESCE(?, (SELECT COALESCE(MAX(position), 0) + 1 FROM commands)), "
+            f"{', '.join('?' * 12)})",
             (
                 (
+                    row.get("position"),
                     row.get("uplink_aos"),
                     *(
                         fill_seconds(f, str(row.get(f, d)))

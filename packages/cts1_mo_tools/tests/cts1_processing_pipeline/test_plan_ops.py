@@ -1,6 +1,7 @@
 import io
 import json
 import re
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -36,6 +37,38 @@ from cts1_mo_tools.cts1_spreadsheet_to_agenda import FIRST_TCMD
 from .test_overpasses import TLE, TLE_EPOCH
 
 AOS = datetime(2026, 10, 25, 17, 10, tzinfo=UTC)
+
+
+def test_store_keeps_row_order_until_sorted(tmp_path: Path) -> None:
+    store = PlanOpsStore(tmp_path / "ops.sqlite")
+    t = "2026-12-10 08:00:00"
+    store.add([{"notes": "b", "tsexec_start": t}, {"notes": "a"}], "alice")
+    _, a = store.list_commands()
+    store.add([{"notes": "between", "position": 1.5, "tsexec_start": t}], "alice")
+    store.update_fields([(a["id"], "tsexec_start", "2026-12-10 07:00:00")], "bob")
+    # Neither an insert nor an edit reorders anything.
+    assert [c["notes"] for c in store.list_commands()] == ["b", "between", "a"]
+
+    store.sort([c["id"] for c in store.list_commands()])
+    commands = store.list_commands()
+    assert [c["notes"] for c in commands] == ["a", "b", "between"]  # Ties kept.
+    assert [c["position"] for c in commands] == [1, 2, 3]
+
+
+def test_store_orders_an_old_plan_by_time(tmp_path: Path) -> None:
+    path = tmp_path / "ops.sqlite"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(
+            "CREATE TABLE commands (id INTEGER PRIMARY KEY, uplink_aos TEXT,"
+            " tsexec_start TEXT, notes TEXT);"
+            "INSERT INTO commands VALUES (1, 'p', '09:00', 'late'),"
+            " (2, 'p', '08:00', 'early');"
+        )
+    commands = PlanOpsStore(path).list_commands()
+    assert [(c["notes"], c["position"]) for c in commands] == [
+        ("early", 1),
+        ("late", 2),
+    ]
 
 
 def test_store_fills_in_missing_seconds(tmp_path: Path) -> None:

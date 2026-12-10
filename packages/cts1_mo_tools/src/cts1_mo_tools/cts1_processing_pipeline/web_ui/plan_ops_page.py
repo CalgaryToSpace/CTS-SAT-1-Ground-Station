@@ -169,6 +169,8 @@ def _build_planner(  # noqa: C901, PLR0915
         download = ui.button("Download agenda", icon="download")
         copy = ui.button("Copy table", icon="content_copy").props("outline")
         excel = ui.button("Download Excel", icon="grid_on").props("outline")
+        sort_rows = ui.button("Sort rows", icon="sort").props("outline")
+        sort_rows.tooltip("By uplink pass, then tsexec Start")
         ui.space()
         autopop = ui.button("Auto-populate…", icon="auto_fix_high")
 
@@ -230,6 +232,7 @@ def _build_planner(  # noqa: C901, PLR0915
         ]
         sheet.set_rows([[c[col["name"]] for col in _SHEET_COLUMNS] for c in shown])
         download.set_enabled(view.value not in {_ALL, _LATER})
+        sort_rows.set_enabled(shown != sorted(shown, key=plan_ops.sort_key))
         p = passes.get(view.value)
         pass_window.set_text(
             f"Uplink pass: AOS {plan_ops.format_time(p.aos)}Z -- "
@@ -287,9 +290,8 @@ def _build_planner(  # noqa: C901, PLR0915
     move.on_click(_move)
 
     async def _insert(*, above: bool) -> None:
-        """A blank command next to the selection. Rows are ordered by uplink
-        pass and tsexec Start, so it takes a neighbour's: the row above's (or
-        none) to go above, the selected row's to go below.
+        """A blank command just above or below the selection, at the selected
+        row's tsexec Start (so the rows stay sorted, if they were).
         """
         if not (ids := await _selected_ids()) or (who := _who()) is None:
             return
@@ -298,22 +300,21 @@ def _build_planner(  # noqa: C901, PLR0915
         if y is None:  # Deleted by someone else meanwhile.
             return
         row = shown[y]
-        # shortcut: ties in tsexec Start sort by id, so a new row lands below
-        # every row sharing its start time; add a position column if that bites.
-        prev = shown[y - 1] if above and y > 0 else None
-        if above:
-            start = (
-                prev["tsexec_start"]
-                if prev and prev["uplink_aos"] == row["uplink_aos"]
-                else ""
-            )
-        else:
-            start = row["tsexec_start"]
+        y2 = y - 1 if above else y + 1
+        # Halfway to the neighbouring row (or 1 past the last).
+        # shortcut: float halving runs out after ~50 inserts in one gap (rows
+        # then tie, ordered by id); Sort rows renumbers them.
+        position = (
+            (row["position"] + shown[y2]["position"]) / 2
+            if 0 <= y2 < len(shown)
+            else row["position"] + (-1 if above else 1)
+        )
         store.add(
             [
                 {
+                    "position": position,
                     "uplink_aos": row["uplink_aos"],
-                    "tsexec_start": start,
+                    "tsexec_start": row["tsexec_start"],
                     "telecommand": "",
                 }
             ],
@@ -321,6 +322,12 @@ def _build_planner(  # noqa: C901, PLR0915
         )
         _reload()
 
+    def _sort() -> None:
+        if _who() is not None:
+            store.sort([c["id"] for c in shown])
+            _reload()
+
+    sort_rows.on_click(_sort)
     insert_above.on_click(lambda: _insert(above=True))
     insert_below.on_click(lambda: _insert(above=False))
 
