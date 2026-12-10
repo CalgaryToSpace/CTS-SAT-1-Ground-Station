@@ -9,6 +9,14 @@
 
 import jspreadsheet from "https://cdn.jsdelivr.net/npm/jspreadsheet-ce@5.0.4/+esm";
 
+// A stored tsexec ("2026-12-10 08:36:00", seconds optional) <-> epoch ms (UTC).
+const TIME = /^\s*(\d{4})-(\d{2})-(\d{2}) (\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/;
+const parseTime = (text) => {
+  const m = TIME.exec(String(text ?? ""));
+  return m && Date.UTC(m[1], m[2] - 1, m[3], m[4], m[5], m[6] ?? 0);
+};
+const formatTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
+
 // Copies `rows`, never empty: Jspreadsheet's `minSpareRows` crashes on no data.
 const sheetData = (rows, width) =>
   rows.length ? rows.map((r) => [...r]) : [Array(width).fill("")];
@@ -53,6 +61,8 @@ export default {
       // Apply any server update held back while this cell was being edited
       // -- after the edit's own change event, once its editor's gone.
       oneditionend: () => setTimeout(() => this.applyPending()),
+      // Returning a value replaces the one being set (undefined: keep it).
+      onbeforechange: (ws, td, x, y) => this.fillTime(Number(x), Number(y)),
       // Its default menu inserts/deletes rows behind the server's back.
       contextMenu: () => false,
       // Per cell, mid-paste/fill too: a row pasted in as Interval gets its
@@ -73,6 +83,17 @@ export default {
         if (out.length) this.$emit("cells_changed", out);
       },
     })[0];
+    // Grabbing the fill handle: remember what's being filled from, until the
+    // fill (run in Jspreadsheet's own mouseup) is done.
+    this.$el.addEventListener(
+      "mousedown",
+      (e) => {
+        if (e.target.classList.contains("jss_corner")) this.fillFrom = [...this.ws.selectedContainer];
+      },
+      true,
+    );
+    this.endFill = () => setTimeout(() => (this.fillFrom = null));
+    document.addEventListener("mouseup", this.endFill);
     this.widths = [];
     this.lockRows();
     this.autosize();
@@ -87,6 +108,7 @@ export default {
   unmounted() {
     this.resizeObserver.disconnect();
     window.removeEventListener("resize", this.fit);
+    document.removeEventListener("mouseup", this.endFill);
     jspreadsheet.destroy(this.$el);
   },
 
@@ -99,6 +121,21 @@ export default {
   },
 
   methods: {
+    // Jspreadsheet's fill repeats a multi-row selection (A, B, A, B). In a
+    // column of datetimes, continue their step instead (08:00, 08:05 ->
+    // 08:10, 08:15...): the value for (x, y) mid-fill, else undefined.
+    fillTime(x, y) {
+      if (!this.fillFrom) return undefined;
+      const [ax, ay, bx, by] = this.fillFrom;
+      const [y1, y2] = [Math.min(ay, by), Math.max(ay, by)];
+      if (y2 === y1 || x < Math.min(ax, bx) || x > Math.max(ax, bx)) return undefined;
+      const times = [];
+      for (let r = y1; r <= y2; r++) times.push(parseTime(this.ws.options.data[r][x]));
+      if (times.some((t) => t === null)) return undefined;
+      const step = (times[times.length - 1] - times[0]) / (y2 - y1);
+      return formatTime(times[0] + Math.round((y - y1) * step / 1000) * 1000);
+    },
+
     // Cap the sheet's height at what the window has left once everything
     // above and below it (in its column, with its padding) is in.
     fitHeight() {
