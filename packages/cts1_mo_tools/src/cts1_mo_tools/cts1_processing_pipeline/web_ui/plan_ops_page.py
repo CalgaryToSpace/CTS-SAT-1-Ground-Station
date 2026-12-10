@@ -169,6 +169,7 @@ def _build_planner(  # noqa: C901, PLR0915
         ui.space()
         autopop = ui.button("Auto-populate…", icon="auto_fix_high")
 
+    pass_window = ui.label().classes("text-gray-600")
     sheet = PlanSheet(_SHEET_COLUMNS)
     shown: list[dict[str, Any]] = []  # The commands in the sheet, in order.
 
@@ -224,6 +225,14 @@ def _build_planner(  # noqa: C901, PLR0915
         ]
         sheet.set_rows([[c[col["name"]] for col in _SHEET_COLUMNS] for c in shown])
         download.set_enabled(view.value not in {_ALL, _LATER})
+        p = passes.get(view.value)
+        pass_window.set_text(
+            f"Uplink pass: AOS {plan_ops.format_time(p.aos)}Z -- "
+            f"LOS {plan_ops.format_time(p.los)}Z"
+            if p
+            else ""
+        )
+        pass_window.set_visibility(p is not None)
 
     view.on_value_change(lambda: _reload(force=True))
 
