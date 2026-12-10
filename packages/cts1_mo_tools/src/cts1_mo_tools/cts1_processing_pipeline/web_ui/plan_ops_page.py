@@ -147,56 +147,74 @@ def _build_planner(  # noqa: C901, PLR0915
             return None
         return user
 
-    with ui.row().classes("w-full items-center"):
-        ui.label("Plan").classes("text-2xl font-bold")
+    # Compact: two dense rows above the sheet, so it gets the height.
+    with ui.row().classes("w-full items-center gap-3 no-wrap"):
+        view = (
+            ui.select({_ALL: "All commands"}, label="Show", value=_ALL)
+            .props("dense")
+            .classes("w-80")
+        )
+        show_low = ui.checkbox(
+            f"Passes below {DEFAULT_MIN_ELEVATION_DEG:.0f}°",
+            on_change=lambda: _reload(force=True),
+        ).props("dense")
+        pass_window = ui.label().classes("text-gray-600")
         ui.space()
-        ui.label(f"Signed in as {user}")
+        ui.label(user).classes("text-gray-600")
 
         def _sign_out() -> None:
             app.storage.user.pop(_USER_KEY, None)
             ui.navigate.reload()
 
-        ui.button("Sign out", on_click=_sign_out).props("flat")
+        ui.button(icon="logout", on_click=_sign_out).props("flat dense round").tooltip(
+            "Sign out"
+        )
 
-    with ui.row().classes("w-full items-center gap-4"):
-        view = ui.select({_ALL: "All commands"}, label="Show", value=_ALL).classes(
-            "w-96"
+    def _tool(text: str, icon: str, tip: str = "", **kwargs: Any) -> ui.button:
+        button = ui.button(text, icon=icon, **kwargs).props("flat dense no-caps")
+        if tip:
+            button.tooltip(tip)
+        return button
+
+    with (
+        ui.row()
+        .classes("w-full items-center gap-1 no-wrap rounded px-1")
+        .style("background: rgba(128, 128, 128, 0.12)")  # Light and dark mode.
+    ):
+        undo = _tool(
+            "Undo",
+            "undo",
+            "Your last change -- if nobody else has changed the plan since (Ctrl+Z)",
         )
-        show_low = ui.checkbox(
-            f"Passes below {DEFAULT_MIN_ELEVATION_DEG:.0f}°",
-            on_change=lambda: _reload(force=True),
+        ui.separator().props("vertical")
+        insert_above = _tool("Above", "vertical_align_top", "Insert a row above")
+        insert_below = _tool("Below", "vertical_align_bottom", "Insert a row below")
+        delete = _tool("Delete", "delete", "Delete the selected rows", color="negative")
+        ui.separator().props("vertical")
+        # Its passes are filled in by `_reload`.
+        move_to = ui.dropdown_button("Move to", icon="move_down", auto_close=True)
+        move_to.props("flat dense no-caps").tooltip(
+            "Move the selected rows to another uplink pass"
         )
-        download = ui.button("Download agenda", icon="download")
-        copy = ui.button("Copy table", icon="content_copy").props("outline")
-        excel = ui.button("Download Excel", icon="grid_on").props("outline")
-        sort_rows = ui.button("Sort rows", icon="sort").props("outline")
-        undo = ui.button("Undo", icon="undo").props("outline")
-        undo.tooltip(
-            "Your last change -- if nobody else has changed the plan since (Ctrl+Z)"
-        )
-        sort_rows.tooltip("By uplink pass, then tsexec Start")
+        ui.separator().props("vertical")
+        sort_rows = _tool("Sort", "sort", "By uplink pass, then tsexec Start")
         ui.space()
-        autopop = ui.button("Auto-populate…", icon="auto_fix_high")
+        with ui.dropdown_button("Export", icon="download", auto_close=True).props(
+            "flat dense no-caps"
+        ):
+            download = ui.menu_item("Download agenda")
+            copy = ui.menu_item("Copy table")
+            excel = ui.menu_item("Download Excel")
+        autopop = _tool("Auto-populate…", "auto_fix_high")
 
-    pass_window = ui.label().classes("text-gray-600")
     sheet = PlanSheet(_SHEET_COLUMNS)
     shown: list[dict[str, Any]] = []  # The commands in the sheet, in order.
-
-    with ui.row().classes("w-full items-center gap-4"):
-        ui.label("Rows with a selected cell:")
-        insert_above = ui.button("Insert above", icon="add").props("outline")
-        insert_below = ui.button("Insert below", icon="add").props("outline")
-        move_to = ui.select(
-            {_LATER: "Uplink later"}, label="Move to", value=_LATER
-        ).classes("w-96")
-        move = ui.button("Move", icon="move_down")
-        delete = ui.button("Delete", icon="delete", color="negative")
 
     def _options() -> dict[str, str]:
         # Low passes are hidden unless asked for, or in use (by a command, or
         # selected), so no command loses its pass.
         keep = {c["uplink_aos"] for c in store.list_commands() if c["uplink_aos"]}
-        keep |= {view.value, move_to.value}
+        keep.add(view.value)
         options = {
             key: _pass_label(p)
             for key, p in passes.items()
@@ -223,7 +241,10 @@ def _build_planner(  # noqa: C901, PLR0915
         seen_revision = revision
         options = _options()
         view.set_options({_ALL: "All commands", _LATER: "Uplink later"} | options)
-        move_to.set_options({_LATER: "Uplink later"} | options)
+        move_to.clear()
+        with move_to:
+            for key, label in ({_LATER: "Uplink later"} | options).items():
+                ui.menu_item(label, on_click=lambda _, key=key: _move(key))
         shown[:] = [
             c
             | {
@@ -288,11 +309,10 @@ def _build_planner(  # noqa: C901, PLR0915
             ui.notify("Select a cell in each row first.")
         return ids
 
-    async def _move() -> None:
+    async def _move(to: str) -> None:
         if (ids := await _selected_ids()) and (who := _who()) is not None:
-            store.move(ids, None if move_to.value == _LATER else move_to.value, who)
-
-    move.on_click(_move)
+            store.move(ids, None if to == _LATER else to, who)
+            _reload()
 
     async def _insert(*, above: bool) -> None:
         """A blank command just above or below the selection, at the selected
