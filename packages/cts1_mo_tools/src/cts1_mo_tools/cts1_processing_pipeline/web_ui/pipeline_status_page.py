@@ -287,7 +287,7 @@ def _table_freshness_table(
     with ui.card().classes("w-full"):
         ui.label("Table Freshness").classes("text-lg font-bold")
         ui.label(
-            '"Last Ran" is when the step last wrote the table; "Last New Data" '
+            '"Last Ran" is when the step last wrote the table; "Latest Data" '
             'is the newest value of its time column; "Last Runtime" is how '
             "long the step took on the daemon's last completed run."
         ).classes("text-caption text-grey")
@@ -307,9 +307,9 @@ def _table_freshness_table(
                 "align": "left",
             },
             {
-                "name": "last_new_data",
-                "label": "Last New Data",
-                "field": "last_new_data",
+                "name": "latest_data",
+                "label": "Latest Data",
+                "field": "latest_data",
                 "align": "left",
             },
             {
@@ -334,7 +334,7 @@ def _table_freshness_table(
             for key, value, flag in (
                 ("last_ran", t.last_written_at, True),
                 (
-                    "last_new_data",
+                    "latest_data",
                     t.latest_row_at,
                     t.filename in _FLAG_LATEST_ROW_FILENAMES,
                 ),
@@ -346,7 +346,7 @@ def _table_freshness_table(
         table = ui.table(columns=columns, rows=rows, row_key="table").classes("w-full")
         table.props("dense flat")
         table.add_slot("body-cell-last_ran", _STALENESS_CELL_SLOT)
-        table.add_slot("body-cell-last_new_data", _STALENESS_CELL_SLOT)
+        table.add_slot("body-cell-latest_data", _STALENESS_CELL_SLOT)
 
 
 def _daemon_state_display(
