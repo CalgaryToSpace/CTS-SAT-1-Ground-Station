@@ -657,12 +657,15 @@ def _near_pass(t: datetime, passes: dict[str, overpasses.Overpass]) -> str:
         return max(p.aos - t, t - p.los, timedelta(0))
 
     p = min(candidates, key=distance)
-    name = f"the {p.aos:%a %H:%M}Z pass ({p.max_elevation_deg:.0f}°)"
+    name = (
+        f"the {p.aos:%a %H:%M}-{p.los:%H:%M}Z uplink pass "
+        f"(max {p.max_elevation_deg:.0f}°)"
+    )
     if p.aos <= t <= p.los:
-        return f"during {name}"
+        return f"During {name}"
     if t < p.aos:
-        return f"{_span(p.aos - t)} before {name}'s AOS"
-    return f"{_span(t - p.los)} after {name}'s LOS"
+        return f"{_span(p.aos - t)} before {name} starts"
+    return f"{_span(t - p.los)} after {name} ends"
 
 
 def _uplink_pass_aos(
@@ -740,6 +743,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             from_back.tooltip("From: back to the previous uplink pass's LOS")
             from_on = ui.button("+ pass").props("flat dense no-caps")
             from_on.tooltip("From: on to the next uplink pass's LOS")
+            range_span = ui.label().classes("text-sm text-gray-600 text-center w-28")
             range_to = ui.input("To (UTC)", value=f"{end:%Y-%m-%d %H:%M}").classes(
                 "flex-1"
             )
@@ -747,18 +751,21 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             to_back.tooltip("To: back to the previous uplink pass's AOS")
             to_on = ui.button("+ pass").props("flat dense no-caps")
             to_on.tooltip("To: on to the next uplink pass's AOS")
-        range_info = ui.label().classes("text-sm text-gray-600")
 
         def _show_range() -> None:
+            """The span between From and To, and under each, where it falls
+            against the uplink passes."""
             try:
                 a, b = _time_range(range_from.value or "", range_to.value or "")
             except ValueError as exc:
-                range_info.text = str(exc)
-                return
-            range_info.text = (
-                f"{(b - a).total_seconds() / 3600:.1f} h apart. "
-                f"From: {_near_pass(a, passes)}. To: {_near_pass(b, passes)}."
-            )
+                range_span.text = str(exc)
+                hints = ("", "")
+            else:
+                range_span.text = f"← {_span(b - a)} →"
+                hints = (_near_pass(a, passes), _near_pass(b, passes))
+            for field, hint in zip((range_from, range_to), hints, strict=True):
+                field.props["hint"] = hint
+                field.update()
 
         def _step(*, to: bool, forward: bool) -> None:
             try:
