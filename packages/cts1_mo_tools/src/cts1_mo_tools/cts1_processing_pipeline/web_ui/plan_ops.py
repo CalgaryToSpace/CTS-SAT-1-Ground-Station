@@ -42,6 +42,7 @@ import hmac
 import io
 import json
 import math
+import re
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -131,6 +132,16 @@ def format_time(dt: datetime) -> str:
     return dt.astimezone(UTC).strftime(TIME_FORMAT)
 
 
+_NO_SECONDS = re.compile(r"\s*\d{4}-\d{2}-\d{2} \d{1,2}:\d{2}\s*")
+
+
+def fill_seconds(field: str, value: str) -> str:
+    """A tsexec typed without seconds ("2026-12-10 08:36") gets ":00"."""
+    if field in {"tsexec_start", "tsexec_end"} and _NO_SECONDS.fullmatch(value):
+        return f"{value.strip()}:00"
+    return value
+
+
 def parse_stored_time(text: str) -> datetime:
     return datetime.strptime(text.strip(), TIME_FORMAT).replace(tzinfo=UTC)
 
@@ -172,7 +183,10 @@ class PlanOpsStore:
             (
                 (
                     row.get("uplink_aos"),
-                    *(str(row.get(f, d)) for f, d in FIELD_DEFAULTS.items()),
+                    *(
+                        fill_seconds(f, str(row.get(f, d)))
+                        for f, d in FIELD_DEFAULTS.items()
+                    ),
                     user,
                     now,
                 )
@@ -192,7 +206,7 @@ class PlanOpsStore:
                 conn.execute(
                     f"UPDATE commands SET {field} = ?, updated_by = ?, "  # noqa: S608
                     "updated_at = ? WHERE id = ?",
-                    (value, user, now, command_id),
+                    (fill_seconds(field, value), user, now, command_id),
                 )
             conn.execute("UPDATE revision SET n = n + 1")
 

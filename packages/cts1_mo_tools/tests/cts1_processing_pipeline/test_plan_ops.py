@@ -38,6 +38,17 @@ from .test_overpasses import TLE, TLE_EPOCH
 AOS = datetime(2026, 10, 25, 17, 10, tzinfo=UTC)
 
 
+def test_store_fills_in_missing_seconds(tmp_path: Path) -> None:
+    store = PlanOpsStore(tmp_path / "ops.sqlite")
+    store.add([{"tsexec_start": "2026-12-10 08:36", "notes": "12:30"}], "alice")
+    (cid,) = [c["id"] for c in store.list_commands()]
+    store.update_fields([(cid, "tsexec_end", " 2026-12-10 9:05 ")], "bob")
+    (c,) = store.list_commands()
+    assert c["tsexec_start"] == "2026-12-10 08:36:00"
+    assert c["tsexec_end"] == "2026-12-10 9:05:00"
+    assert c["notes"] == "12:30"  # Only tsexec columns.
+
+
 def test_store_round_trip(tmp_path: Path) -> None:
     store = PlanOpsStore(tmp_path / "ops.sqlite")
     rev = store.revision()
