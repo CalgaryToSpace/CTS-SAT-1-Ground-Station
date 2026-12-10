@@ -660,7 +660,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
     scores: dict[int, float] | None = None  # Loaded when first needed.
     generation = 0  # Of the row count shown, so a stale count can't land last.
 
-    with ui.dialog() as dialog, ui.card().classes("w-[48rem] max-w-full"):
+    # Inline, to beat Quasar's 560 px cap on dialog width.
+    with ui.dialog() as dialog, ui.card().style("width: 80rem; max-width: 95vw"):
         ui.label(
             f"Add commands to {uplink_aos + 'Z' if uplink_aos else 'Uplink later'}"
         ).classes("font-bold")
@@ -756,7 +757,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         precision=0,
                     ).classes("flex-1")
                     min_stations = ui.number(
-                        "Min stations listening", value=20, min=1, precision=0
+                        "Min stations listening", value=5, min=1, precision=0
                     ).classes("flex-1")
                     gap_sec = ui.number(
                         "Gap between files (s)", value=20, min=0, precision=0
