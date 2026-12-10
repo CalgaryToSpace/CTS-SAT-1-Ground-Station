@@ -171,7 +171,9 @@ def _build_planner(  # noqa: C901, PLR0915
         excel = ui.button("Download Excel", icon="grid_on").props("outline")
         sort_rows = ui.button("Sort rows", icon="sort").props("outline")
         undo = ui.button("Undo", icon="undo").props("outline")
-        undo.tooltip("Your last change -- if nobody else has changed the plan since")
+        undo.tooltip(
+            "Your last change -- if nobody else has changed the plan since (Ctrl+Z)"
+        )
         sort_rows.tooltip("By uplink pass, then tsexec Start")
         ui.space()
         autopop = ui.button("Auto-populate…", icon="auto_fix_high")
@@ -338,6 +340,7 @@ def _build_planner(  # noqa: C901, PLR0915
         _reload()
 
     undo.on_click(_undo)
+    sheet.on("undo", _undo)  # Ctrl+Z
     insert_above.on_click(lambda: _insert(above=True))
     insert_below.on_click(lambda: _insert(above=False))
 

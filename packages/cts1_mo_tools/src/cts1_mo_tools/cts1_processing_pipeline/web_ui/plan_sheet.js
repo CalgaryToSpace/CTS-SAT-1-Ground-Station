@@ -94,6 +94,19 @@ export default {
     );
     this.endFill = () => setTimeout(() => (this.fillFrom = null));
     document.addEventListener("mouseup", this.endFill);
+    // Ctrl+Z is the page's Undo (it saves); Jspreadsheet's own undo/redo
+    // (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z) would only change this screen. Text
+    // fields (the cell editor, dialogs') keep their own.
+    this.onKey = (e) => {
+      const key = e.key.toLowerCase();
+      if (!(e.ctrlKey || e.metaKey) || !["z", "y"].includes(key)) return;
+      if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+      if (document.querySelector(".q-dialog")) return;
+      e.preventDefault();
+      e.stopImmediatePropagation(); // Before Jspreadsheet's (on document).
+      if (key === "z" && !e.shiftKey) this.$emit("undo");
+    };
+    window.addEventListener("keydown", this.onKey, true);
     this.widths = [];
     this.lockRows();
     this.autosize();
@@ -109,6 +122,7 @@ export default {
     this.resizeObserver.disconnect();
     window.removeEventListener("resize", this.fit);
     document.removeEventListener("mouseup", this.endFill);
+    window.removeEventListener("keydown", this.onKey, true);
     jspreadsheet.destroy(this.$el);
   },
 
