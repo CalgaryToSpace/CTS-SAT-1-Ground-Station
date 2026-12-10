@@ -99,6 +99,11 @@ export default {
     // (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z) would only change this screen. Text
     // fields (the cell editor, dialogs') keep their own.
     this.onKey = (e) => {
+      if (this.pickOption(e)) {
+        e.preventDefault();
+        e.stopImmediatePropagation(); // Else Jspreadsheet opens the editor.
+        return;
+      }
       const key = e.key.toLowerCase();
       if (!(e.ctrlKey || e.metaKey) || !["z", "y"].includes(key)) return;
       if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
@@ -136,6 +141,34 @@ export default {
   },
 
   methods: {
+    // A letter typed on selected dropdown cells (Mode) picks the option it
+    // starts ("i" -> Interval), the next such option on a repeat; all the
+    // selected cells in one change. True if it did.
+    pickOption(e) {
+      const key = e.key.toLowerCase();
+      if (e.ctrlKey || e.metaKey || e.altKey || !/^[a-z]$/.test(key)) return false;
+      const ws = this.ws;
+      if (ws.edition || !ws.selectedCell || document.querySelector(".q-dialog")) return false;
+      const field = e.target.closest?.("input, textarea, select, [contenteditable]");
+      if (field && !this.$el.contains(field)) return false; // Typing elsewhere.
+      const [ax, ay, bx, by] = ws.selectedCell.map(Number);
+      const xs = [];
+      for (let x = Math.min(ax, bx); x <= Math.max(ax, bx); x++) xs.push(x);
+      if (!xs.every((x) => this.columns[x].type === "dropdown")) return false;
+      const changes = [];
+      for (const x of xs) {
+        const options = this.columns[x].source.filter((o) => String(o).toLowerCase().startsWith(key));
+        if (!options.length) continue;
+        for (let y = Math.min(ay, by); y <= Math.max(ay, by); y++) {
+          if (ws.records[y]?.[x]?.element.classList.contains("readonly")) continue;
+          const value = options[(options.indexOf(ws.options.data[y][x]) + 1) % options.length];
+          changes.push({ x, y, value });
+        }
+      }
+      if (changes.length) ws.setValue(changes);
+      return true; // Even with no option for it: don't open an editor on a dropdown.
+    },
+
     // Jspreadsheet's fill repeats a multi-row selection (A, B, A, B). In a
     // column of datetimes, continue their step instead (08:00, 08:05 ->
     // 08:10, 08:15...): the value for (x, y) mid-fill, else undefined.
@@ -182,6 +215,9 @@ export default {
     lockRow(y) {
       const modeX = this.columns.findIndex((c) => c.name === "mode");
       const mode = String(this.ws.options.data[y]?.[modeX] ?? "").trim().toLowerCase();
+      // Also: tint the whole row if it has a Check warning.
+      const checkX = this.columns.findIndex((c) => c.name === "check");
+      this.ws.rows[y]?.element.classList.toggle("plan-issue", !!this.ws.options.data[y]?.[checkX]);
       this.columns.forEach((col, x) => {
         const td = col.modes && this.ws.records[y]?.[x]?.element;
         if (td) this.ws.setReadOnly(td, !!mode && !col.modes.some((m) => m.toLowerCase() === mode));

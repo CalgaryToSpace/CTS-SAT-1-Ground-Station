@@ -88,7 +88,6 @@ def _build_login(users_file: Path) -> None:
 _SHEET_COLUMNS: list[dict[str, Any]] = [
     {"name": "id", "type": "hidden"},
     {"name": "uplink", "title": "Uplink pass", "width": 130, "readOnly": True},
-    {"name": "check", "title": "Check", "width": 260, "readOnly": True},
     {
         "name": "mode",
         "title": "Mode",
@@ -110,6 +109,7 @@ _SHEET_COLUMNS: list[dict[str, Any]] = [
     {"name": "random", "title": "Random", "width": 80},
     {"name": "notes", "title": "Notes", "width": 360},
     {"name": "updated", "title": "Last edit", "width": 260, "readOnly": True},
+    {"name": "check", "title": "Check", "width": 260, "readOnly": True},
 ]
 """The sheet's columns (Jspreadsheet column options), by command field. Each
 `width` is the most the sheet sizes it to fit its contents, `minWidth` (default
@@ -155,7 +155,7 @@ def _build_planner(  # noqa: C901, PLR0915
     # Compact: two dense rows above the sheet, so it gets the height.
     with ui.row().classes("w-full items-center gap-3 no-wrap"):
         view = (
-            ui.select({_ALL: "All commands"}, label="Show", value=_ALL)
+            ui.select({_ALL: "All commands"}, label="Uplink pass", value=_ALL)
             .props("dense")
             .classes("w-80")
         )

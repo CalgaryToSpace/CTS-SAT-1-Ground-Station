@@ -31,6 +31,13 @@ _CSS = """
 .body--dark .plan-sheet .jss_worksheet td.readonly { color: #999; }
 .plan-sheet .jss_worksheet td.plan-check { color: #c62828; font-weight: 600; }
 .body--dark .plan-sheet .jss_worksheet td.plan-check { color: #ef9a9a; }
+/* A row with a Check warning, all along (but its selected cells). */
+.plan-sheet .jss_worksheet tr.plan-issue > td:not(.highlight) {
+    background-color: rgba(198, 40, 40, 0.12);
+}
+.body--dark .plan-sheet .jss_worksheet tr.plan-issue > td:not(.highlight) {
+    background-color: rgba(239, 154, 154, 0.16);
+}
 .body--dark .plan-sheet {
     --border_color: #555;
     --header_background: #2a2a2a;
