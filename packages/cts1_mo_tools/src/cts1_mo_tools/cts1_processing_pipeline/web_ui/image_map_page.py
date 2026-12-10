@@ -116,7 +116,8 @@ def _new_map(box: ui.element, projection: str) -> ui.leaflet:
 def _label(row: dict[str, Any]) -> str:
     when = row["file_timestamp"].astimezone(UTC)
     layer = "aurora layer" if row["height_m"] else "ground"
-    return f"{when:%Y-%m-%d %H:%M:%S} UTC -- {row['file_path']} ({layer})"
+    name = row["file_path"].rsplit("/", 1)[-1]
+    return f"{when:%Y-%m-%d %H:%M:%S} UTC -- {name} ({layer})"
 
 
 def _bounds(row: dict[str, Any]) -> list[list[float]]:
@@ -129,8 +130,8 @@ def _fit(leaflet: ui.leaflet, bounds: list[list[float]]) -> None:
 
 
 @ui.refreshable
-def _image_list(placed: list[dict[str, Any]] | None, leaflet: ui.leaflet) -> None:
-    if placed is None:
+def _image_list(placed: list[dict[str, Any]] | None, page: _ImageMap | None) -> None:
+    if placed is None or page is None:
         ui.spinner()
         return
     ui.label(f"{len(placed):,} image(s) placed.").classes("text-caption text-grey")
@@ -141,14 +142,19 @@ def _image_list(placed: list[dict[str, Any]] | None, leaflet: ui.leaflet) -> Non
         ).classes("text-sm")
     with ui.column().classes("w-full gap-1 max-h-[70vh] overflow-auto"):
         for row in reversed(placed):  # newest first
+            key = row["file_key"]
             with ui.row().classes("w-full items-center gap-1 no-wrap"):
+                ui.checkbox(
+                    value=key not in page.hidden,
+                    on_change=lambda e, key=key: page.show(key, shown=bool(e.value)),
+                ).props("dense").tooltip("Show it on the map")
                 ui.button(
                     icon="center_focus_strong",
-                    on_click=partial(_fit, leaflet, _bounds(row)),
+                    on_click=partial(_fit, page.leaflet, _bounds(row)),
                 ).props("flat round dense").tooltip("Zoom to it")
-                ui.link(_label(row), file_page_url(row["file_key"])).classes(
+                ui.link(_label(row), file_page_url(key)).classes(
                     "text-xs break-all"
-                )
+                ).tooltip(row["file_path"])
                 if row["assumed_nadir"]:
                     ui.icon("help_outline", size="xs").tooltip(
                         "No ADCS attitude in its metadata: assumed straight down."
@@ -168,7 +174,13 @@ class _ImageMap:
     enhance: ui.switch
     opacity: ui.slider
     images: pl.DataFrame | None = None
-    overlays: list[Layer] = field(default_factory=list["Layer"])
+    overlays: dict[str, Layer] = field(default_factory=dict[str, "Layer"])
+    # Unchecked in the list: kept on the map (so the stacking order holds)
+    # but transparent, through redraws and projection changes.
+    hidden: set[str] = field(default_factory=set[str])
+
+    def _opacity(self, key: str) -> float:
+        return 0.0 if key in self.hidden else float(self.opacity.value or 0)
 
     def _placed(self) -> list[dict[str, Any]]:
         if self.images is None or self.images.is_empty():
@@ -183,26 +195,26 @@ class _ImageMap:
 
     async def redraw(self) -> None:
         placed = await run.io_bound(self._placed) or []
-        for layer in self.overlays:
+        for layer in self.overlays.values():
             self.leaflet.remove_layer(layer)
         # Oldest first, so the newest is drawn on top.
-        self.overlays = [
-            self.leaflet.image_overlay(
+        self.overlays = {
+            row["file_key"]: self.leaflet.image_overlay(
                 url=image_map.image_map_overlay_url(
                     row["file_key"],
                     enhance=bool(self.enhance.value),
                     projection=self.projection.value,
                 ),
                 bounds=_bounds(row),
-                options={"opacity": self.opacity.value},
+                options={"opacity": self._opacity(row["file_key"])},
             )
             for row in placed
-        ]
-        _image_list.refresh(placed, self.leaflet)
+        }
+        _image_list.refresh(placed, self)
 
     async def change_projection(self) -> None:
         self.leaflet = _new_map(self.map_box, self.projection.value)
-        self.overlays = []  # went with the old map
+        self.overlays = {}  # went with the old map
         await self.redraw()
 
     async def reload(self) -> None:
@@ -212,8 +224,13 @@ class _ImageMap:
         await self.redraw()
 
     def set_opacity(self) -> None:
-        for layer in self.overlays:
-            layer.run_method("setOpacity", self.opacity.value)
+        for key, layer in self.overlays.items():
+            layer.run_method("setOpacity", self._opacity(key))
+
+    def show(self, key: str, *, shown: bool) -> None:
+        (self.hidden.discard if shown else self.hidden.add)(key)
+        if layer := self.overlays.get(key):
+            layer.run_method("setOpacity", self._opacity(key))
 
 
 def build_image_map_page(data_dir: Path) -> None:
@@ -247,7 +264,7 @@ def build_image_map_page(data_dir: Path) -> None:
             leaflet = _new_map(map_box, projection.value)
             with ui.card().classes("w-96 shrink-0"):
                 ui.label("Images").classes("font-bold")
-                _image_list(None, leaflet)
+                _image_list(None, None)
 
     page = _ImageMap(
         data_dir,
