@@ -19,9 +19,10 @@ from zoneinfo import ZoneInfo
 import polars as pl
 from nicegui import app, run, ui
 
+from cts1_mo_tools import cts1_tle_formatter
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import default_agenda_filename
 
-from . import overpasses, plan_ops
+from . import overpasses, plan_ops, plan_recipes
 from .layout import page_shell
 from .overpasses_page import DEFAULT_MIN_ELEVATION_DEG
 from .plan_sheet import PlanSheet
@@ -264,6 +265,11 @@ def _build_planner(  # noqa: C901, PLR0915
         )
         ui.separator().props("vertical")
         sort_rows = _tool("Sort", "sort", "By uplink pass, then tsexec Start")
+        save_recipe = _tool(
+            "Save as recipe…",
+            "bookmark_add",
+            "Save the selected rows as a recipe, timed from their pass's LOS",
+        )
         ui.space()
         with ui.dropdown_button("Export", icon="download", auto_close=True).props(
             "flat dense no-caps"
@@ -388,6 +394,69 @@ def _build_planner(  # noqa: C901, PLR0915
         if not ids:
             ui.notify("Select a cell in each row first.")
         return ids
+
+    def _recipe_row(c: dict[str, Any]) -> dict[str, str]:
+        """Command `c` as a recipe row: its times as "LOS + ..." of its pass."""
+        row = {f: c[f] for f in plan_ops.EDITABLE_FIELDS}
+        for field in ("tsexec_start", "tsexec_end"):
+            text = row[field].strip()
+            if text in {"", "0", "past"}:
+                continue
+            p = passes.get(c["uplink_aos"]) if c["uplink_aos"] else None
+            if p is None:
+                msg = (
+                    f"{c['telecommand'] or 'A row'}: its uplink pass has no "
+                    "predicted LOS to time it from."
+                )
+                raise ValueError(msg)
+            row[field] = plan_recipes.format_los_offset(
+                plan_ops.parse_stored_time(text), p.los
+            )
+        return row
+
+    async def _save_recipe() -> None:
+        if not (ids := await _selected_ids()) or (who := _who()) is None:
+            return
+        chosen = set(ids)
+        try:
+            rows = [_recipe_row(c) for c in shown if c["id"] in chosen]
+        except ValueError as exc:
+            ui.notify(f"Can't save it: {exc}", type="negative", multi_line=True)
+            return
+        saved = {r["name"]: r for r in store.list_recipes()}
+        builtin = {r["name"] for r in plan_recipes.BUILTIN_RECIPES}
+        with ui.dialog() as dialog, ui.card().classes("w-[32rem] max-w-full"):
+            ui.label(f"Save {len(rows)} row(s) as a recipe").classes("font-bold")
+            name = ui.input("Name").classes("w-full")
+            notes = ui.input("Notes (optional)").classes("w-full")
+            warning = ui.label().classes("text-sm text-orange-700")
+
+            def _check_name() -> None:
+                n = (name.value or "").strip()
+                warning.text = (
+                    "That's a built-in recipe's name -- pick another."
+                    if n in builtin
+                    else f"Replaces the one {saved[n]['updated_by']} saved."
+                    if n in saved
+                    else ""
+                )
+
+            name.on_value_change(_check_name)
+            with ui.row():
+                ui.button("Cancel", on_click=dialog.close).props("flat")
+                ui.button("Save", on_click=lambda: dialog.submit(1))
+        confirmed = await dialog == 1
+        recipe_name, recipe_notes = (name.value or "").strip(), notes.value or ""
+        dialog.delete()
+        if not confirmed:
+            return
+        if not recipe_name or recipe_name in builtin:
+            ui.notify("Give it a name that isn't a built-in one's.", type="negative")
+            return
+        store.save_recipe(recipe_name, recipe_notes, rows, who)
+        ui.notify(f"Saved the recipe {recipe_name!r}.", type="positive")
+
+    save_recipe.on_click(_save_recipe)
 
     async def _copy_to(to: str) -> None:
         if (ids := await _selected_ids()) and (who := _who()) is not None:
@@ -604,11 +673,47 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 "flex-1"
             )
         with ui.tabs().props("no-caps") as tabs:
+            recipe_tab = ui.tab("Recipes")
             windows_tab = ui.tab("SatNOGS windows")
             downlink_tab = ui.tab("Downlink a missing chunk")
             all_tab = ui.tab("Downlink all missing files")
             photo_tab = ui.tab("Photos over dark region")
-        with ui.tab_panels(tabs, value=windows_tab).classes("w-full") as panels:
+        with ui.tab_panels(tabs, value=recipe_tab).classes("w-full") as panels:
+            with ui.tab_panel(recipe_tab):
+                ui.label(
+                    "A saved set of commands, timed from the uplink pass (e.g. "
+                    "LOS + 50s). Save your own from the sheet: select rows, then "
+                    "Save as recipe."
+                ).classes("text-sm")
+                with ui.row().classes("w-full gap-4 no-wrap items-center"):
+                    recipe = ui.select({}, label="Recipe").classes("flex-1")
+                    shift = ui.input(
+                        "Shift all times by", placeholder="e.g. 2h 30m or -5 min"
+                    ).classes("w-56")
+                    delete_recipe = (
+                        ui.button(icon="delete", color="negative")
+                        .props("flat dense round")
+                        .tooltip("Delete this saved recipe")
+                    )
+                recipe_notes = ui.label().classes("text-sm italic")
+                recipe_table = (
+                    ui.table(
+                        columns=[
+                            {"name": k, "label": label, "field": k, "align": "left"}
+                            for k, label in (
+                                ("mode", "Mode"),
+                                ("tsexec_start", "tsexec Start"),
+                                ("tsexec_end", "tsexec End"),
+                                ("interval", "Interval"),
+                                ("telecommand", "Telecommand"),
+                                ("notes", "Notes"),
+                            )
+                        ],
+                        rows=[],
+                    )
+                    .props("dense flat")
+                    .classes("w-full")
+                )
             with ui.tab_panel(windows_tab):
                 ui.label(
                     "An Interval row per SatNOGS window (from step 13's "
@@ -710,6 +815,63 @@ def _open_autopopulate(  # noqa: C901, PLR0915
         def _on(tab: ui.tab) -> bool:
             return panels.value in {tab, tab.props["name"]}
 
+        recipes: dict[str, dict[str, Any]] = {}
+
+        def _refresh_recipes() -> None:
+            recipes.clear()
+            for r in plan_recipes.BUILTIN_RECIPES:
+                recipes[f"builtin:{r['name']}"] = r
+            for r in store.list_recipes():
+                recipes[f"saved:{r['name']}"] = r
+            recipe.set_options(
+                {
+                    key: r["name"]
+                    if key.startswith("builtin:")
+                    else f"{r['name']} (saved by {r['updated_by']})"
+                    for key, r in recipes.items()
+                }
+            )
+            if recipe.value not in recipes:
+                recipe.value = next(iter(recipes), None)
+            _show_recipe()
+
+        def _show_recipe() -> None:
+            r = recipes.get(recipe.value or "")
+            recipe_notes.text = r["notes"] if r else ""
+            recipe_table.rows = [
+                {"id": i} | row for i, row in enumerate(r["rows"] if r else [])
+            ]
+            delete_recipe.set_visibility(bool(r) and recipe.value.startswith("saved:"))
+
+        async def _delete_recipe() -> None:
+            r = recipes.get(recipe.value or "")
+            if r is None or who() is None:
+                return
+            with ui.dialog() as confirm, ui.card():
+                ui.label(f"Delete the recipe {r['name']!r} for everyone?")
+                with ui.row():
+                    ui.button("Cancel", on_click=confirm.close).props("flat")
+                    ui.button(
+                        "Delete", color="negative", on_click=lambda: confirm.submit(1)
+                    )
+            confirmed = await confirm == 1
+            confirm.delete()
+            if confirmed:
+                store.delete_recipe(r["name"])
+                _refresh_recipes()
+
+        delete_recipe.on_click(_delete_recipe)
+        recipe.on_value_change(_show_recipe)
+
+        def _tle_params() -> str:
+            """The latest TLE, as `adcs_set_sgp4_orbit_params`' arguments."""
+            tle = overpasses.load_latest_tle(data_dir, overpasses.DEFAULT_NORAD_ID)
+            line1, line2 = tle.lines()
+            params = cts1_tle_formatter.extract_orbit_parameters(
+                cts1_tle_formatter.Tle(name=tle.name, line1=line1, line2=line2)
+            )
+            return ",".join(params.to_args_list())
+
         def _refresh_chunks() -> None:
             """The chunk options for the chunk size, most recent file first."""
             try:
@@ -742,8 +904,19 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 }
             return scores
 
-        async def _build() -> list[dict[str, Any]]:
+        async def _build() -> list[dict[str, Any]]:  # noqa: PLR0911 -- one per tab
             """The rows Populate adds, for the current tab and inputs."""
+            if _on(recipe_tab):
+                if (r := recipes.get(recipe.value or "")) is None:
+                    return []
+                p = passes.get(uplink_aos) if uplink_aos else None
+                return plan_recipes.recipe_rows(
+                    r,
+                    p and p.aos,
+                    p and p.los,
+                    shift_sec=plan_ops.offset_seconds(shift.value or ""),
+                    tle_params=_tle_params,
+                )
             start, end = _time_range(range_from.value or "", range_to.value or "")
             if _on(all_tab):
                 return plan_ops.downlink_all_rows(
@@ -819,9 +992,12 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             dialog.delete()
 
         _refresh_chunks()
+        _refresh_recipes()
         chunk_bytes.on_value_change(_refresh_chunks)
         for element in (
             panels,
+            recipe,
+            shift,
             range_from,
             range_to,
             chunk_bytes,

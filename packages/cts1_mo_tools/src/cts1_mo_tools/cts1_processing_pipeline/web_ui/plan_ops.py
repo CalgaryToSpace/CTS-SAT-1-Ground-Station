@@ -133,6 +133,14 @@ CREATE TABLE IF NOT EXISTS undo (
     user TEXT NOT NULL,  -- who wrote
     commands TEXT NOT NULL  -- JSON: every row of commands
 );
+-- Operators' recipes (see plan_recipes); not undoable, nor in `revision`.
+CREATE TABLE IF NOT EXISTS recipes (
+    name TEXT PRIMARY KEY,
+    notes TEXT NOT NULL DEFAULT '',
+    rows TEXT NOT NULL,  -- JSON: a list of {field: value}
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 UNDO_DEPTH: Final = 20
@@ -157,10 +165,8 @@ def fill_seconds(field: str, value: str) -> str:
 
 
 # An offset's sign carries on to unsigned ones after it: "LOS + 2 min 30 s".
-_PASS_TIME = re.compile(
-    r"\s*(AOS|LOS)((?:\s*[+-]\s*\d+(?:\.\d+)?\s*[a-z]*(?:\s*\d+(?:\.\d+)?\s*[a-z]*)*)*)\s*",
-    re.IGNORECASE,
-)
+_OFFSETS = r"(?:\s*[+-]?\s*\d+(?:\.\d+)?\s*[a-z]*)*\s*"
+_PASS_TIME = re.compile(rf"\s*(AOS|LOS)(\s*[+-]{_OFFSETS}|\s*)", re.IGNORECASE)
 _OFFSET = re.compile(r"([+-]?)\s*(\d+(?:\.\d+)?)\s*([a-z]*)", re.IGNORECASE)
 _UNIT_SECONDS: Final = {
     **dict.fromkeys(("s", "sec", "secs", "second", "seconds"), 1),
@@ -184,15 +190,30 @@ def resolve_pass_time(text: str, aos: datetime | None, los: datetime | None) -> 
     if anchor is None:
         msg = f"{text.strip()!r}: no predicted uplink pass to take {anchor_name} from."
         raise ValueError(msg)
+    seconds = offset_seconds(m[2], text)
+    return format_time(_ceil_second(anchor + timedelta(seconds=seconds)))
+
+
+def offset_seconds(text: str, context: str | None = None) -> float:
+    """The seconds in an offset like "2h 30m", "- 5 min", "+ 1m 30s" or ""
+    (0), each part's sign carrying on to unsigned ones after it.
+
+    Raises:
+        ValueError: If it isn't one (`context` is what to say it was in).
+    """
+    where = repr((context if context is not None else text).strip())
+    if not re.fullmatch(_OFFSETS, text, re.IGNORECASE):
+        msg = f"{where} isn't an offset like + 2h 30m or - 5 min."
+        raise ValueError(msg)
     seconds = 0.0
     sign = "+"
-    for term_sign, number, unit in _OFFSET.findall(m[2]):
+    for term_sign, number, unit in _OFFSET.findall(text):
         sign = term_sign or sign
         if unit.lower() not in _UNIT_SECONDS:
-            msg = f"{text.strip()!r}: unknown unit {unit!r} -- use s, min or h."
+            msg = f"{where}: unknown unit {unit!r} -- use s, min or h."
             raise ValueError(msg)
         seconds += float(f"{sign}{number}") * _UNIT_SECONDS[unit.lower()]
-    return format_time(_ceil_second(anchor + timedelta(seconds=seconds)))
+    return seconds
 
 
 def sort_key(command: dict[str, Any]) -> tuple[str, str, float]:
@@ -292,6 +313,28 @@ class PlanOpsStore:
         with closing(self._connect()) as conn:
             rows = conn.execute("SELECT * FROM commands ORDER BY position, id")
             return [dict(r) for r in rows]
+
+    def list_recipes(self) -> list[dict[str, Any]]:
+        """The saved recipes, by name: each `{name, notes, rows, updated_by,
+        updated_at}`.
+        """
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT * FROM recipes ORDER BY name COLLATE NOCASE")
+            return [dict(r) | {"rows": json.loads(r["rows"])} for r in rows]
+
+    def save_recipe(
+        self, name: str, notes: str, rows: list[dict[str, str]], user: str
+    ) -> None:
+        """Save (or replace) the recipe called `name`."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO recipes VALUES (?, ?, ?, ?, ?)",
+                (name, notes, json.dumps(rows), user, _now()),
+            )
+
+    def delete_recipe(self, name: str) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM recipes WHERE name = ?", (name,))
 
     def sort(self, ids: list[int], user: str) -> None:
         """Put the `ids` commands in `sort_key` order, in the rows they hold
