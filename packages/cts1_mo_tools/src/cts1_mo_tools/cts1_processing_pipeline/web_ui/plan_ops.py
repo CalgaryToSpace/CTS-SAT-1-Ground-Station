@@ -77,11 +77,16 @@ from cts1_mo_tools.cts1_processing_pipeline.step_11_reassemble_downlinked_files 
 from cts1_mo_tools.cts1_processing_pipeline.step_13_fetch_satnogs_schedule import (
     pipeline as step_13_pipeline,
 )
-from cts1_mo_tools.cts1_satnogs_interval import build_coverage_windows
+from cts1_mo_tools.cts1_satnogs_interval import (
+    CoverageWindow,
+    build_coverage_windows,
+    window_countries,
+)
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import (
     build_agenda,
     build_summary_comment,
 )
+from cts1_mo_tools.time_str import duration_str
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable
@@ -782,20 +787,58 @@ def load_satnogs_windows(
     Raises:
         LookupError: If step 13 hasn't fetched the schedule yet.
     """
+    return [
+        (max(w.start, start), min(w.end, end), f"{w.station_count} station(s)")
+        for w in _satnogs_coverage(data_dir, start, end)
+    ]
+
+
+def _satnogs_coverage(
+    data_dir: Path, start: datetime, end: datetime
+) -> list[CoverageWindow]:
+    """Step 13's schedule's coverage windows overlapping `start`-`end`."""
     observations = [
         {
             "start": r["start"].isoformat(),
             "end": r["end"].isoformat(),
             "ground_station": r["ground_station_id"],
             "id": r["observation_id"],
+            # Not in a schedule fetched before step 13 kept them.
+            "station_lat": r.get("station_lat"),
+            "station_lng": r.get("station_lng"),
         }
         for r in _read_satnogs_schedule(data_dir).iter_rows(named=True)
     ]
     return [
-        (max(w.start, start), min(w.end, end), f"{w.station_count} station(s)")
+        w
         for w in build_coverage_windows(observations)
         if w.end > start and w.start < end
     ]
+
+
+def satnogs_window_table(
+    data_dir: Path, start: datetime, end: datetime
+) -> list[dict[str, Any]]:
+    """`load_satnogs_windows` as table rows, as `cts1_satnogs_interval` shows
+    them: stations, start, end, duration and the stations' countries.
+
+    Raises:
+        LookupError: If step 13 hasn't fetched the schedule yet.
+    """
+    windows = _satnogs_coverage(data_dir, start, end)
+    rows: list[dict[str, Any]] = []
+    for w, countries in zip(windows, window_countries(windows), strict=True):
+        a, b = max(w.start, start), min(w.end, end)
+        rows.append(
+            {
+                "stations": w.station_count,
+                "start": format_time(a),
+                "end": format_time(b),
+                "duration": duration_str(b - a),
+                "countries": countries,
+            }
+        )
+    return rows
 
 
 def satnogs_window_rows(

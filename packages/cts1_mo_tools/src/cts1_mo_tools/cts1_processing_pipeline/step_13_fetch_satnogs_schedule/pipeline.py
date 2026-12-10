@@ -47,6 +47,8 @@ SCHEDULE_SCHEMA = {
     "start": pl.Datetime("us", "UTC"),
     "end": pl.Datetime("us", "UTC"),
     "fetched_at": pl.Datetime("us", "UTC"),
+    "station_lat": pl.Float64,
+    "station_lng": pl.Float64,
 }
 
 
@@ -66,6 +68,8 @@ def fetch_schedule(norad_id: str, now: datetime) -> pl.DataFrame:
                     "start": datetime.fromisoformat(o["start"]),
                     "end": datetime.fromisoformat(o["end"]),
                     "fetched_at": now,
+                    "station_lat": o.get("station_lat"),
+                    "station_lng": o.get("station_lng"),
                 }
                 for o in observations
             ],

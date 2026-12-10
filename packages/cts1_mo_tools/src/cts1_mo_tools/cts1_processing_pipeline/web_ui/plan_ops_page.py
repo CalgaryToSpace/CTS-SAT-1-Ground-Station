@@ -849,6 +849,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                             ("start", "Start (UTC)"),
                             ("end", "End (UTC)"),
                             ("duration", "Duration"),
+                            ("countries", "Countries"),
                         )
                     ],
                     rows=[],
@@ -1233,25 +1234,23 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             table: stations, start, end, duration)."""
             try:
                 a, b = _time_range(range_from.value or "", range_to.value or "")
-                windows = plan_ops.load_satnogs_windows(data_dir, a, b)
+                windows_table.rows = plan_ops.satnogs_window_table(data_dir, a, b)
             except (ValueError, LookupError) as exc:
                 windows_info.text = str(exc)
-                windows = []
+                windows_table.rows = []
             else:
-                total = sum((e - s for s, e, _ in windows), timedelta())
-                windows_info.text = (
-                    f"{len(windows)} window(s), {duration_str(total)} in all."
+                total = sum(
+                    (
+                        plan_ops.parse_stored_time(r["end"])
+                        - plan_ops.parse_stored_time(r["start"])
+                        for r in windows_table.rows
+                    ),
+                    timedelta(),
                 )
-            windows_table.rows = [
-                {
-                    "start": plan_ops.format_time(s),
-                    "end": plan_ops.format_time(e),
-                    # The note is "<n> station(s)".
-                    "stations": int(note.split()[0]),
-                    "duration": duration_str(e - s),
-                }
-                for s, e, note in windows
-            ]
+                windows_info.text = (
+                    f"{len(windows_table.rows)} window(s), "
+                    f"{duration_str(total)} in all."
+                )
             windows_table.selected = list(windows_table.rows)
             windows_table.update()
 

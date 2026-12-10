@@ -422,6 +422,9 @@ def test_load_satnogs_windows(tmp_path: Path) -> None:
                 AOS + timedelta(hours=2, minutes=10),
             ],
             "fetched_at": [AOS] * 3,
+            # Edmonton, Ottawa, Paris.
+            "station_lat": [53.5, 45.4, 48.9],
+            "station_lng": [-113.5, -75.7, 2.35],
         },
         schema=step_13_pipeline.SCHEDULE_SCHEMA,
     ).write_parquet(tmp_path / step_13_pipeline.OUTPUT_FILENAME)
@@ -440,6 +443,14 @@ def test_load_satnogs_windows(tmp_path: Path) -> None:
             "1 station(s)",
         ),
     ]
+    table = plan_ops.satnogs_window_table(
+        tmp_path, AOS + timedelta(minutes=1), AOS + timedelta(hours=2, minutes=5)
+    )
+    assert [(r["stations"], r["duration"], r["countries"]) for r in table] == [
+        (2, "11m 0s", "Canada (2)"),
+        (1, "5m 0s", "France (1)"),
+    ]
+    assert table[0]["start"] == plan_ops.format_time(AOS + timedelta(minutes=1))
 
 
 def _checked_tracking_rows(rows: list[dict[str, str]]) -> None:
