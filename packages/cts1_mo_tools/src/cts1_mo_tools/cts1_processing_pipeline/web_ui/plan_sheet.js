@@ -134,7 +134,11 @@ export default {
           rows.length === current.length &&
           rows.every((r, y) => String(r[0]) === String(current[y][0]));
         if (!sameRows) {
-          this.selectedRows = null; // Its rows may have moved.
+          // Its rows may have moved: follow them by id, so a button (Insert
+          // above/below) can be clicked again on the same selection.
+          const ids = new Set(this.selectedIds().map(String));
+          const ys = rows.flatMap((r, y) => (ids.has(String(r[0])) ? [y] : []));
+          this.selectedRows = ys.length ? [Math.min(...ys), Math.max(...ys)] : null;
           ws.setData(sheetData(rows, this.columns.length));
           return;
         }
