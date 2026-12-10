@@ -44,7 +44,7 @@ import json
 import math
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -76,7 +76,7 @@ from cts1_mo_tools.cts1_spreadsheet_to_agenda import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Generator, Iterable
     from pathlib import Path
 
     import satkit as sk
@@ -122,7 +122,15 @@ CREATE TABLE IF NOT EXISTS commands (
 -- Bumped by every write, so each open page can tell when to reload.
 CREATE TABLE IF NOT EXISTS revision (n INTEGER NOT NULL);
 INSERT INTO revision SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM revision);
+-- The commands as they were before each of the last UNDO_DEPTH writes.
+CREATE TABLE IF NOT EXISTS undo (
+    id INTEGER PRIMARY KEY,
+    user TEXT NOT NULL,  -- who wrote
+    commands TEXT NOT NULL  -- JSON: every row of commands
+);
 """
+
+UNDO_DEPTH: Final = 20
 
 
 def _now() -> str:
@@ -181,10 +189,56 @@ class PlanOpsStore:
         conn.row_factory = sqlite3.Row
         return conn
 
-    def _write(self, sql: str, params: Iterable[Any]) -> None:
+    @contextmanager
+    def _changing(self, user: str) -> Generator[sqlite3.Connection]:
+        """A write by `user`, undoable: the commands are saved first."""
         with closing(self._connect()) as conn, conn:
-            conn.executemany(sql, params)
+            conn.execute("BEGIN IMMEDIATE")  # No other write between save and ours.
+            before = [dict(r) for r in conn.execute("SELECT * FROM commands")]
+            yield conn
+            conn.execute(
+                "INSERT INTO undo (user, commands) VALUES (?, ?)",
+                (user, json.dumps(before)),
+            )
+            conn.execute(
+                "DELETE FROM undo WHERE id <= (SELECT MAX(id) FROM undo) - ?",
+                (UNDO_DEPTH,),
+            )
             conn.execute("UPDATE revision SET n = n + 1")
+
+    def _write(self, sql: str, params: Iterable[Any], user: str) -> None:
+        with self._changing(user) as conn:
+            conn.executemany(sql, params)
+
+    def can_undo(self, user: str) -> bool:
+        """Whether the plan's last write is `user`'s (and still undoable)."""
+        with closing(self._connect()) as conn:
+            last = conn.execute("SELECT user FROM undo ORDER BY id DESC LIMIT 1")
+            return (row := last.fetchone()) is not None and row[0] == user
+
+    def undo(self, user: str) -> str | None:
+        """Put the commands back as they were before `user`'s last write --
+        unless someone else has written since. Returns why not, if it can't.
+        """
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            last = conn.execute(
+                "SELECT id, user, commands FROM undo ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if last is None:
+                return "Nothing to undo."
+            if last["user"] != user:
+                return f"{last['user']} has changed the plan since -- not undoing."
+            conn.execute("DELETE FROM commands")
+            for row in json.loads(last["commands"]):
+                conn.execute(
+                    f"INSERT INTO commands ({', '.join(row)}) "  # noqa: S608 -- our own columns
+                    f"VALUES ({', '.join('?' * len(row))})",
+                    tuple(row.values()),
+                )
+            conn.execute("DELETE FROM undo WHERE id = ?", (last["id"],))
+            conn.execute("UPDATE revision SET n = n + 1")
+        return None
 
     def revision(self) -> int:
         with closing(self._connect()) as conn:
@@ -195,7 +249,7 @@ class PlanOpsStore:
             rows = conn.execute("SELECT * FROM commands ORDER BY position, id")
             return [dict(r) for r in rows]
 
-    def sort(self, ids: list[int]) -> None:
+    def sort(self, ids: list[int], user: str) -> None:
         """Put the `ids` commands in `sort_key` order, in the rows they hold
         between them; then renumber every row's position 1, 2, ...
         """
@@ -208,6 +262,7 @@ class PlanOpsStore:
         self._write(
             "UPDATE commands SET position = ? WHERE id = ?",
             ((n, c["id"]) for n, c in enumerate(commands, 1)),
+            user,
         )
 
     def add(self, rows: list[dict[str, Any]], user: str) -> None:
@@ -231,6 +286,7 @@ class PlanOpsStore:
                 )
                 for row in rows
             ),
+            user,
         )
 
     def update_fields(self, changes: list[tuple[int, str, str]], user: str) -> None:
@@ -240,14 +296,13 @@ class PlanOpsStore:
             msg = f"Not editable field(s): {sorted(bad)!r}"
             raise ValueError(msg)
         now = _now()
-        with closing(self._connect()) as conn, conn:
+        with self._changing(user) as conn:
             for command_id, field, value in changes:
                 conn.execute(
                     f"UPDATE commands SET {field} = ?, updated_by = ?, "  # noqa: S608
                     "updated_at = ? WHERE id = ?",
                     (fill_seconds(field, value), user, now, command_id),
                 )
-            conn.execute("UPDATE revision SET n = n + 1")
 
     def move(self, ids: list[int], uplink_aos: str | None, user: str) -> None:
         now = _now()
@@ -255,10 +310,11 @@ class PlanOpsStore:
             "UPDATE commands SET uplink_aos = ?, updated_by = ?, updated_at = ? "
             "WHERE id = ?",
             ((uplink_aos, user, now, i) for i in ids),
+            user,
         )
 
-    def delete(self, ids: list[int]) -> None:
-        self._write("DELETE FROM commands WHERE id = ?", ((i,) for i in ids))
+    def delete(self, ids: list[int], user: str) -> None:
+        self._write("DELETE FROM commands WHERE id = ?", ((i,) for i in ids), user)
 
 
 # ---------------------------------------------------------------------

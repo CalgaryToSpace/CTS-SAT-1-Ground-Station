@@ -170,6 +170,8 @@ def _build_planner(  # noqa: C901, PLR0915
         copy = ui.button("Copy table", icon="content_copy").props("outline")
         excel = ui.button("Download Excel", icon="grid_on").props("outline")
         sort_rows = ui.button("Sort rows", icon="sort").props("outline")
+        undo = ui.button("Undo", icon="undo").props("outline")
+        undo.tooltip("Your last change -- if nobody else has changed the plan since")
         sort_rows.tooltip("By uplink pass, then tsexec Start")
         ui.space()
         autopop = ui.button("Auto-populate…", icon="auto_fix_high")
@@ -233,6 +235,7 @@ def _build_planner(  # noqa: C901, PLR0915
         sheet.set_rows([[c[col["name"]] for col in _SHEET_COLUMNS] for c in shown])
         download.set_enabled(view.value not in {_ALL, _LATER})
         sort_rows.set_enabled(shown != sorted(shown, key=plan_ops.sort_key))
+        undo.set_enabled(store.can_undo(user))
         p = passes.get(view.value)
         pass_window.set_text(
             f"Uplink pass: AOS {plan_ops.format_time(p.aos)}Z -- "
@@ -323,16 +326,23 @@ def _build_planner(  # noqa: C901, PLR0915
         _reload()
 
     def _sort() -> None:
-        if _who() is not None:
-            store.sort([c["id"] for c in shown])
+        if (who := _who()) is not None:
+            store.sort([c["id"] for c in shown], who)
             _reload()
 
     sort_rows.on_click(_sort)
+
+    def _undo() -> None:
+        if (who := _who()) is not None and (why := store.undo(who)):
+            ui.notify(why, type="warning")
+        _reload()
+
+    undo.on_click(_undo)
     insert_above.on_click(lambda: _insert(above=True))
     insert_below.on_click(lambda: _insert(above=False))
 
     async def _delete() -> None:
-        if not (ids := await _selected_ids()) or _who() is None:
+        if not (ids := await _selected_ids()) or (who := _who()) is None:
             return
         with ui.dialog() as dialog, ui.card():
             ui.label(f"Delete {len(ids)} command(s) for everyone?")
@@ -344,7 +354,7 @@ def _build_planner(  # noqa: C901, PLR0915
         confirmed = await dialog == "yes"
         dialog.delete()
         if confirmed:
-            store.delete(ids)
+            store.delete(ids, who)
 
     delete.on_click(_delete)
 

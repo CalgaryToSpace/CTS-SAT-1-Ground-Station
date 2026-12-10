@@ -4,6 +4,7 @@ import re
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import ANY
 
 import openpyxl
 import polars as pl
@@ -39,6 +40,30 @@ from .test_overpasses import TLE, TLE_EPOCH
 AOS = datetime(2026, 10, 25, 17, 10, tzinfo=UTC)
 
 
+def test_store_undoes_your_last_changes_only(tmp_path: Path) -> None:
+    store = PlanOpsStore(tmp_path / "ops.sqlite")
+    assert store.undo("alice") == "Nothing to undo."
+    store.add([{"notes": "a"}, {"notes": "b"}], "alice")
+    a, b = store.list_commands()
+    store.update_fields([(a["id"], "notes", "A")], "alice")
+    store.delete([b["id"]], "alice")
+    assert store.can_undo("alice")
+    assert not store.can_undo("bob")
+
+    rev = store.revision()
+    assert store.undo("alice") is None  # The delete...
+    assert store.revision() > rev  # (open pages reload)
+    assert store.list_commands() == [a | {"notes": "A", "updated_at": ANY}, b]
+    assert store.undo("alice") is None  # ...and the edit, row for row.
+    assert store.list_commands() == [a, b]
+
+    store.update_fields([(a["id"], "notes", "mine")], "alice")
+    store.update_fields([(b["id"], "notes", "theirs")], "bob")
+    assert not store.can_undo("alice")
+    assert store.undo("alice") == "bob has changed the plan since -- not undoing."
+    assert [c["notes"] for c in store.list_commands()] == ["mine", "theirs"]
+
+
 def test_store_keeps_row_order_until_sorted(tmp_path: Path) -> None:
     store = PlanOpsStore(tmp_path / "ops.sqlite")
     t = "2026-12-10 08:00:00"
@@ -49,7 +74,7 @@ def test_store_keeps_row_order_until_sorted(tmp_path: Path) -> None:
     # Neither an insert nor an edit reorders anything.
     assert [c["notes"] for c in store.list_commands()] == ["b", "between", "a"]
 
-    store.sort([c["id"] for c in store.list_commands()])
+    store.sort([c["id"] for c in store.list_commands()], "bob")
     commands = store.list_commands()
     assert [c["notes"] for c in commands] == ["a", "b", "between"]  # Ties kept.
     assert [c["position"] for c in commands] == [1, 2, 3]
@@ -94,7 +119,7 @@ def test_store_round_trip(tmp_path: Path) -> None:
         [(a["id"], "notes", "hi"), (a["id"], "mode", "Interval")], "bob"
     )
     store.move([a["id"]], "2026-10-25 17:10:00", "bob")
-    store.delete([b["id"]])
+    store.delete([b["id"]], "bob")
     (a,) = PlanOpsStore(tmp_path / "ops.sqlite").list_commands()
     assert (a["notes"], a["mode"], a["uplink_aos"], a["updated_by"]) == (
         "hi",
