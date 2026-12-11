@@ -1425,6 +1425,10 @@ def decode_bulk_file_downlink_packet(
         crc_valid, _computed, _received = verify_csp_packet_crc32c(full_payload)
     if crc_valid:
         data_bytes = data_bytes[:-4]
+    # The firmware never sends more than this: anything past it is junk a
+    # SatNOGS frame arrived with (seen in flight, under a CRC step 2 computed),
+    # which would otherwise overwrite the next chunk's real bytes.
+    data_bytes = data_bytes[:BULK_DOWNLINK_MAX_DATA]
 
     return {
         "packet_type": "BULK_FILE_DOWNLINK",

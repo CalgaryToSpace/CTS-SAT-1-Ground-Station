@@ -1085,6 +1085,13 @@ class TestDecodeBulkFileDownlink:
         assert result["bulk_data_len"] == 0
         assert result["bulk_data_hex"] == ""
 
+    def test_trailing_junk_past_max_data_dropped(self) -> None:
+        data = bytes(range(195))
+        payload = _make_bulk_payload(data=data + b"\xe0\x02")
+        result = decode_bulk_file_downlink_packet(payload, payload, crc_valid=False)
+        assert result["bulk_data_len"] == 195
+        assert result["bulk_data_hex"] == data.hex()
+
     def test_too_short_raises(self) -> None:
         with pytest.raises(ValueError, match="Too short"):
             decode_bulk_file_downlink_packet(b"\x10", b"\x10")
