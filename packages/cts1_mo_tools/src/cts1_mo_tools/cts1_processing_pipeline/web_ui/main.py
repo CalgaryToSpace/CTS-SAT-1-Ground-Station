@@ -277,11 +277,12 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
         build_export_page(args.data_dir)
 
     @ui.page(PLAN_OPS_PATH, title=_page_title(PLAN_OPS_PATH))
-    def plan_ops_page() -> None:
+    def plan_ops_page(aos: str | None = None) -> None:
         _nav()
         build_plan_ops_page(
             args.data_dir,
             args.plan_ops_users_file or args.data_dir / USERS_FILENAME,
+            aos,
         )
 
     register_raw_export_route(app, args.data_dir)

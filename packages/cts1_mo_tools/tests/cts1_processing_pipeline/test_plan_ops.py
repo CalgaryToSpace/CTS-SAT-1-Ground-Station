@@ -624,3 +624,21 @@ def test_range_near_passes() -> None:
     assert frm is not None
     assert frm == t("2026-12-10 16:19:00")
     assert _uplink_pass_los(passes, frm, forward=False) == t("2026-12-10 05:58:00")
+
+
+def test_store_pass_notes(tmp_path: Path) -> None:
+    store = PlanOpsStore(tmp_path / "plan.sqlite")
+    revision = store.revision()
+    aos = plan_ops.pass_key(datetime(2026, 12, 10, 8, 36, 42, tzinfo=UTC))
+    assert aos == "2026-12-10 08:36:00"
+    store.set_pass_note(aos, "planner", "ana", "ana")
+    store.set_pass_note(aos, "summary", "Beacon check", "bo")
+    notes = store.list_pass_notes()[aos]
+    assert (notes["planner"], notes["summary"], notes["updated_by"]) == (
+        "ana",
+        "Beacon check",
+        "bo",
+    )
+    assert store.revision() == revision + 2  # Open pages reload.
+    with pytest.raises(ValueError, match="Not a pass note field"):
+        store.set_pass_note(aos, "updated_by; DROP TABLE commands", "x", "ana")

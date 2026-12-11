@@ -15,6 +15,8 @@ from __future__ import annotations
 
 __all__ = [
     "DB_FILENAME",
+    "PASS_NOTE_FIELDS",
+    "PLAN_OPS_PATH",
     "TRAINING_DB_FILENAME",
     "USERS_FILENAME",
     "PlanOpsStore",
@@ -28,6 +30,7 @@ __all__ = [
     "load_satnogs_windows",
     "load_users",
     "missing_chunk_targets",
+    "pass_key",
     "place_photo_rows",
     "region_photo_rows",
     "repeats_needed",
@@ -94,6 +97,9 @@ if TYPE_CHECKING:
 
     import satkit as sk
 
+PLAN_OPS_PATH: Final = "/plan"
+"""The Plan page's URL path; `?aos=<pass_key>` opens it at that pass."""
+
 DB_FILENAME: Final = "plan_ops.sqlite"
 TRAINING_DB_FILENAME: Final = "plan_ops_training.sqlite"
 """Training mode's plan: one shared copy, never uplinked."""
@@ -116,6 +122,15 @@ FIELD_DEFAULTS: Final = {
     "notes": "",
 }
 EDITABLE_FIELDS: Final = tuple(FIELD_DEFAULTS)
+
+PASS_NOTE_FIELDS: Final = {
+    "planner": "Main planner",
+    "uplinker": "Uplinker",
+    "approved_by": "Approved by",
+    "summary": "Summary",
+    "notes": "Notes/Context",
+}
+"""Each uplink pass's notes (field -> label), editable by name from the browser."""
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS commands (
@@ -151,6 +166,17 @@ CREATE TABLE IF NOT EXISTS recipes (
     updated_by TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+-- Who's on each uplink pass, and notes on it; not undoable.
+CREATE TABLE IF NOT EXISTS pass_notes (
+    uplink_aos TEXT PRIMARY KEY,  -- as commands.uplink_aos
+    planner TEXT NOT NULL DEFAULT '',
+    uplinker TEXT NOT NULL DEFAULT '',
+    approved_by TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
 """
 
 UNDO_DEPTH: Final = 20
@@ -162,6 +188,13 @@ def _now() -> str:
 
 def format_time(dt: datetime) -> str:
     return dt.astimezone(UTC).strftime(TIME_FORMAT)
+
+
+def pass_key(aos: datetime) -> str:
+    """An uplink pass's key in the plan (`uplink_aos`): its AOS, to the minute
+    down -- so a fresher TLE nudging the AOS by seconds keeps the key.
+    """
+    return format_time(aos.replace(second=0, microsecond=0))
 
 
 _NO_SECONDS = re.compile(r"\s*\d{4}-\d{2}-\d{2} \d{1,2}:\d{2}\s*")
@@ -412,6 +445,27 @@ class PlanOpsStore:
 
     def delete(self, ids: list[int], user: str) -> None:
         self._write("DELETE FROM commands WHERE id = ?", ((i,) for i in ids), user)
+
+    def list_pass_notes(self) -> dict[str, dict[str, str]]:
+        """Each uplink pass's notes, by its `uplink_aos`."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT * FROM pass_notes")
+            return {r["uplink_aos"]: dict(r) for r in rows}
+
+    def set_pass_note(self, uplink_aos: str, field: str, value: str, user: str) -> None:
+        """Set one of a pass's `PASS_NOTE_FIELDS`."""
+        if field not in PASS_NOTE_FIELDS:  # The field name comes from the browser.
+            msg = f"Not a pass note field: {field!r}"
+            raise ValueError(msg)
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                f"INSERT INTO pass_notes (uplink_aos, {field}, updated_by, "  # noqa: S608
+                "updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (uplink_aos) DO UPDATE "
+                f"SET {field} = excluded.{field}, updated_by = excluded.updated_by, "
+                "updated_at = excluded.updated_at",
+                (uplink_aos, value, user, _now()),
+            )
+            conn.execute("UPDATE revision SET n = n + 1")  # Open pages reload.
 
 
 # ---------------------------------------------------------------------
