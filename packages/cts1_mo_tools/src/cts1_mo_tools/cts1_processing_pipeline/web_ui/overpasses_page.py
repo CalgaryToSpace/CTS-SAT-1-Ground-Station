@@ -5,6 +5,9 @@ step 7's TLE history -- see `overpasses` for the data layer.
 Past passes also show how many telecommands were uplinked during them, from
 the beacons around each one -- see `uplinks.tcmds_uplinked_per_pass`.
 
+Each RAO pass links to the Plan page at it, with its notes there (planner,
+uplinker, ...) shown here too.
+
 Each pass can be ticked to get a browser notification shortly before (and
 at) its AOS. Notifications are sent from this page, so it has to stay open
 (a background tab is fine) for them to arrive.
@@ -19,10 +22,12 @@ __all__ = ["build_overpasses_page"]
 
 import json
 import zoneinfo
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
 from typing import Any
+from urllib.parse import quote
 
 import polars as pl
 from loguru import logger
@@ -33,7 +38,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
 )
 from cts1_mo_tools.time_str import age_str, duration_str
 
-from . import overpasses, uplinks
+from . import overpasses, plan_ops, uplinks
 from .layout import page_shell
 
 DEFAULT_DAYS_AHEAD = 2.0
@@ -78,6 +83,14 @@ _TABLE_CSS = """
     .overpass-table table.q-table { width: 1px; }
     .overpass-table thead th { white-space: normal; }
 """
+# The table's column groups, each by its first column (in order); labelled in
+# a header row above the columns', styled as on the MPI Data page.
+_COLUMN_GROUPS = {
+    "index": "",
+    "plan": "Plan (from the Plan page)",
+    "tcmd_counts": "Uplinked TCMDs (from beacons)",
+    "max_elevation": "Orbit (predicted from the TLE)",
+}
 _ROW_CLASS_FN = """
     row => ({
         'In Pass': 'overpass-row-in-progress',
@@ -175,6 +188,9 @@ class _Prediction:
     passes: list[overpasses.Overpass]
     tcmds: list[_PassTcmds]
     """Per pass."""
+    plan: dict[str, tuple[int, dict[str, str]]] | None
+    """Each planned pass's command count and notes, by `plan_ops.pass_key`;
+    None if these aren't the plan's passes (not RAO's)."""
 
 
 def _pass_status(p: overpasses.Overpass, now: datetime, tcmds: _PassTcmds) -> str:
@@ -290,6 +306,8 @@ def _pass_rows(
         zip(prediction.passes, prediction.tcmds, strict=True), start=1
     ):
         status = _pass_status(p, now, tcmds)
+        key = plan_ops.pass_key(p.aos)
+        n_commands, notes = (prediction.plan or {}).get(key, (0, {}))
         rows.append(
             {
                 "index": i,
@@ -317,7 +335,14 @@ def _pass_rows(
                     tcmds.distinct_tcmds_pending_peak,
                     tcmds.distinct_tcmds_pending_peak_at,
                 ),
+                "plan_url": (
+                    f"{plan_ops.PLAN_OPS_PATH}?aos={quote(key)}"
+                    if prediction.plan is not None
+                    else ""
+                ),
+                "plan": f"{n_commands} cmd{'' if n_commands == 1 else 's'}",
             }
+            | {f: notes.get(f, "") for f in plan_ops.PASS_NOTE_FIELDS}
         )
     return rows
 
@@ -352,6 +377,19 @@ def _passes_table(
             {"name": "index", "label": "#", "field": "index", "align": "right"},
             {"name": "notify", "label": "Notify", "field": "notify"},
             {"name": "status", "label": "Status", "field": "status"},
+            {"name": "plan", "label": "Plan", "field": "plan"},
+            *(
+                {
+                    "name": f,
+                    "label": label,
+                    "field": f,
+                    # Wide enough to read, not a word a line (see _TABLE_CSS).
+                    "style": "min-width: 14rem; white-space: pre-wrap"
+                    if f in {"summary", "notes"}
+                    else "",
+                }
+                for f, label in plan_ops.PASS_NOTE_FIELDS.items()
+            ),
             {
                 "name": "tcmd_counts",
                 "label": "Total TCMD Count (Before → After)",
@@ -402,8 +440,12 @@ def _passes_table(
                 "field": "direction",
             },
         ]
-        for column in columns:  # Quasar right-aligns by default.
-            column.setdefault("align", "left")
+        groups: list[dict[str, Any]] = []
+        for column in columns:
+            column.setdefault("align", "left")  # Quasar right-aligns by default.
+            if (label := _COLUMN_GROUPS.get(column["name"])) is not None:
+                groups.append({"label": label, "span": 0})
+            groups[-1]["span"] += 1
         table = ui.table(
             columns=columns,
             rows=_pass_rows(prediction, tz, now, _load_notify_aos()),
@@ -411,6 +453,23 @@ def _passes_table(
             pagination=0,
         ).classes("w-full overpass-table")
         table.props(f":table-row-class-fn={json.dumps(_ROW_CLASS_FN.strip())}")
+        group_cells = "".join(
+            f'<q-th colspan="{g["span"]}" class="text-center text-weight-bold"'
+            + (' style="border-left: 1px solid rgba(128, 128, 128, 0.4)"' if i else "")
+            + f">{g['label']}</q-th>"
+            for i, g in enumerate(groups)
+        )
+        table.add_slot(
+            "header",
+            f"""
+                <q-tr>{group_cells}</q-tr>
+                <q-tr :props="props">
+                    <q-th v-for="col in props.cols" :key="col.name" :props="props">
+                        {{{{ col.label }}}}
+                    </q-th>
+                </q-tr>
+            """,
+        )
         table.add_slot(
             "body-cell-status",
             r"""
@@ -423,6 +482,15 @@ def _passes_table(
                     }[props.value] || 'grey'">
                         {{ props.value }}
                     </q-badge>
+                </q-td>
+            """,
+        )
+        table.add_slot(
+            "body-cell-plan",
+            r"""
+                <q-td :props="props">
+                    <a v-if="props.row.plan_url" :href="props.row.plan_url"
+                        class="text-primary">{{ props.value }}</a>
                 </q-td>
             """,
         )
@@ -550,7 +618,25 @@ def _fetch_and_predict(  # noqa: PLR0913
         station=station,
         passes=[p for p, _ in shown],
         tcmds=[t for _, t in shown],
+        plan=(
+            _load_plan(data_dir / plan_ops.DB_FILENAME)
+            if station == overpasses.RAO and norad_id == overpasses.DEFAULT_NORAD_ID
+            else None
+        ),
     )
+
+
+def _load_plan(db: Path) -> dict[str, tuple[int, dict[str, str]]]:
+    """The live plan's command count and notes per pass (see `_Prediction`)."""
+    if not db.exists():
+        return {}
+    store = plan_ops.PlanOpsStore(db)
+    notes = store.list_pass_notes()
+    counts = Counter(c["uplink_aos"] for c in store.list_commands())
+    return {
+        aos: (counts[aos], notes.get(aos, {}))
+        for aos in (counts.keys() | notes.keys()) - {None}
+    }
 
 
 def _send_notification(

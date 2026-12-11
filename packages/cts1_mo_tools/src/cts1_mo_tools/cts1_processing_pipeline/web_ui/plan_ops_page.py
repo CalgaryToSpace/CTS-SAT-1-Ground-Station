@@ -12,6 +12,7 @@ from __future__ import annotations
 __all__ = ["PLAN_OPS_PATH", "build_plan_ops_page"]
 
 import asyncio
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -28,6 +29,7 @@ from cts1_mo_tools.time_str import duration_str
 from . import overpasses, plan_ops, plan_recipes
 from .layout import page_shell
 from .overpasses_page import DEFAULT_MIN_ELEVATION_DEG
+from .plan_ops import PLAN_OPS_PATH
 from .plan_sheet import PlanSheet
 
 if TYPE_CHECKING:
@@ -36,7 +38,6 @@ if TYPE_CHECKING:
 
     from nicegui.events import GenericEventArguments
 
-PLAN_OPS_PATH = "/plan"
 
 _USER_KEY = "plan_ops_user"
 _TRAINING_KEY = "plan_ops_training"
@@ -54,13 +55,20 @@ def _signed_in_user(users_file: Path) -> str | None:
     return user if user in plan_ops.load_users(users_file) else None
 
 
-def build_plan_ops_page(data_dir: Path, users_file: Path) -> None:
+def build_plan_ops_page(
+    data_dir: Path, users_file: Path, aos: str | None = None
+) -> None:
+    """`aos`: the uplink pass (its `plan_ops.pass_key`) to show first."""
+    try:
+        aos = aos and plan_ops.pass_key(plan_ops.parse_stored_time(aos))
+    except ValueError:  # From the URL.
+        aos = None
     with page_shell():
         user = _signed_in_user(users_file)
         if user is None:
             _build_login(users_file)
         else:
-            _build_planner(data_dir, users_file, user)
+            _build_planner(data_dir, users_file, user, aos or None)
 
 
 def _build_login(users_file: Path) -> None:
@@ -131,8 +139,12 @@ def _pass_label(p: overpasses.Overpass) -> str:
 
 
 def _pass_key(p: overpasses.Overpass) -> str:
-    # Whole minutes, so a fresher TLE nudging the AOS by seconds keeps the key.
-    return plan_ops.format_time(p.aos.replace(second=0, microsecond=0))
+    return plan_ops.pass_key(p.aos)
+
+
+def _commands_str(n: int) -> str:
+    """Like " · 3 commands", appended to a pass's label; "" for none."""
+    return f" · {n} command{'' if n == 1 else 's'}" if n else ""
 
 
 _KEEP_SELECTION = "(e) => e.stopPropagation()"
@@ -141,7 +153,7 @@ Jspreadsheet would clear the sheet's selection (that the toolbar acts on)."""
 
 
 def _build_planner(  # noqa: C901, PLR0915
-    data_dir: Path, users_file: Path, user: str
+    data_dir: Path, users_file: Path, user: str, link_aos: str | None
 ) -> None:
     live_db = data_dir / plan_ops.DB_FILENAME
     training_db = data_dir / plan_ops.TRAINING_DB_FILENAME
@@ -154,6 +166,13 @@ def _build_planner(  # noqa: C901, PLR0915
     # Dialogs dim the plan lightly (Quasar's default 40% hides it), so it
     # stays readable behind Auto-populate.
     ui.add_css(".q-dialog__backdrop { background: rgba(0, 0, 0, 0.15); }")
+    # Multi-line pass notes show one line (keeping the sheet's height) until
+    # focused; `_mark_more` flags the hidden lines.
+    ui.add_css(
+        ".pass-note textarea { max-height: 1lh; overflow: hidden; }"
+        " .pass-note.q-field--focused textarea { max-height: none; }"
+        " .pass-note.q-field--focused .q-field__suffix { display: none; }"
+    )
     seen_revision = -1
 
     def _who() -> str | None:
@@ -231,6 +250,51 @@ def _build_planner(  # noqa: C901, PLR0915
             "Sign out"
         )
 
+    note_inputs: dict[str, ui.input | ui.textarea] = {}
+    loaded_notes: dict[str, str] = {}  # As stored when last shown.
+    notes_aos: str | None = None  # The pass they're of.
+
+    def _set_note(field: str, value: str) -> None:
+        note_inputs[field].value = value
+        _mark_more(field)
+        if (
+            notes_aos is None
+            or value == loaded_notes.get(field, "")
+            or (who := _who()) is None
+        ):
+            return
+        store.set_pass_note(notes_aos, field, value, who)
+        loaded_notes[field] = value
+
+    def _mark_more(field: str) -> None:
+        """Flag a collapsed note's hidden lines, as "+2 more"."""
+        note = note_inputs[field]
+        if isinstance(note, ui.textarea):
+            if hidden := (note.value or "").strip().count("\n"):
+                note.props(f'suffix="+{hidden} more"')
+            else:
+                note.props(remove="suffix")
+
+    with ui.row().classes("w-full items-start gap-2 no-wrap") as notes_panel:
+        for field, label in plan_ops.PASS_NOTE_FIELDS.items():
+            if field in {"summary", "notes"}:
+                note = ui.textarea(label).props("dense autogrow rows=1")
+                note.classes("pass-note")
+            else:
+                note = ui.input(label).props("dense")
+            if field in {"summary", "notes"}:
+                note.classes("flex-1")
+            else:
+                note.classes("w-44")
+                with note.add_slot("append"):
+                    ui.button(
+                        "Me", on_click=lambda _, f=field: _set_note(f, user)
+                    ).props("flat dense no-caps size=sm")
+            # Saved on leaving the field, so others' edits don't fight typing.
+            note.on("blur", lambda _, f=field: _set_note(f, note_inputs[f].value or ""))
+            note_inputs[field] = note
+    notes_panel.set_visibility(False)  # Until a pass is selected.
+
     def _tool(text: str, icon: str, tip: str = "", **kwargs: Any) -> ui.button:
         button = ui.button(text, icon=icon, **kwargs).props("flat dense no-caps")
         if tip:
@@ -279,7 +343,11 @@ def _build_planner(  # noqa: C901, PLR0915
         ):
             download, copy, excel = (
                 ui.menu_item(text).on("mousedown", js_handler=_KEEP_SELECTION)
-                for text in ("Download agenda", "Copy table", "Download Excel")
+                for text in (
+                    "Download agenda (.txt)",
+                    "Copy table",
+                    "Download Excel",
+                )
             )
         autopop = _tool("Auto-populate…", "auto_fix_high")
 
@@ -287,10 +355,11 @@ def _build_planner(  # noqa: C901, PLR0915
     shown: list[dict[str, Any]] = []  # The commands in the sheet, in order.
 
     def _options() -> dict[str, str]:
-        # Low passes are hidden unless asked for, or in use (by a command, or
-        # selected), so no command loses its pass.
-        keep = {c["uplink_aos"] for c in store.list_commands() if c["uplink_aos"]}
-        keep.add(view.value)
+        """ "Uplink later", then the passes; each with its command count."""
+        counts = Counter(c["uplink_aos"] for c in store.list_commands())
+        # Low passes are hidden unless asked for, or in use (by a command,
+        # selected or linked to), so no command loses its pass.
+        keep = {aos for aos in counts if aos} | {view.value, link_aos}
         options = {
             key: _pass_label(p)
             for key, p in passes.items()
@@ -300,7 +369,11 @@ def _build_planner(  # noqa: C901, PLR0915
         }
         for aos in keep - options.keys() - {_ALL, _LATER, None}:
             options[aos] = f"{aos}Z"  # Passes too old (or re-predicted).
-        return dict(sorted(options.items()))
+        labels = {_LATER: "Uplink later"} | dict(sorted(options.items()))
+        return {
+            key: label + _commands_str(counts[None if key == _LATER else key])
+            for key, label in labels.items()
+        }
 
     def _uplink_los(aos: str | None) -> datetime | None:
         """The pass's predicted LOS -- or its AOS, if it's no longer predicted."""
@@ -316,11 +389,11 @@ def _build_planner(  # noqa: C901, PLR0915
             return
         seen_revision = revision
         options = _options()
-        view.set_options({_ALL: "All commands", _LATER: "Uplink later"} | options)
+        view.set_options({_ALL: "All commands"} | options)
         for menu, action in ((move_to, _move), (copy_to, _copy_to)):
             menu.clear()
             with menu:
-                for key, label in ({_LATER: "Uplink later"} | options).items():
+                for key, label in options.items():
                     ui.menu_item(
                         label, on_click=lambda _, key=key, action=action: action(key)
                     ).on("mousedown", js_handler=_KEEP_SELECTION)
@@ -346,6 +419,22 @@ def _build_planner(  # noqa: C901, PLR0915
             else ""
         )
         pass_window.set_visibility(p is not None)
+        _show_notes()
+
+    def _show_notes() -> None:
+        """The selected pass's notes -- leaving fields alone that haven't
+        changed since shown, so typing isn't lost to someone else's edit."""
+        nonlocal notes_aos
+        aos = _selected_aos()
+        notes_panel.set_visibility(aos is not None)
+        stored = store.list_pass_notes().get(aos, {}) if aos else {}
+        for field, note in note_inputs.items():
+            value = stored.get(field, "")
+            if aos != notes_aos or value != loaded_notes.get(field, ""):
+                note.value = value
+                _mark_more(field)
+            loaded_notes[field] = value
+        notes_aos = aos
 
     view.on_value_change(lambda: _reload(force=True))
 
@@ -556,6 +645,16 @@ def _build_planner(  # noqa: C901, PLR0915
         except ValueError as exc:
             ui.notify(str(exc), type="negative", multi_line=True)
             return
+        p = passes.get(aos)
+        text = (
+            plan_ops.pass_notes_comment(
+                store.list_pass_notes().get(aos, {}),
+                p.aos if p else start,
+                p and p.los,
+                p and p.max_elevation_deg,
+            )
+            + text
+        )
         if training:
             text = "# TRAINING PLAN -- NOT FOR UPLINK\n\n" + text
         name = default_agenda_filename(start)
@@ -608,7 +707,9 @@ def _build_planner(  # noqa: C901, PLR0915
             for key, p in sorted(passes.items())
             if p.aos > now and p.max_elevation_deg >= DEFAULT_MIN_ELEVATION_DEG
         ]
-        if upcoming and view.value == _ALL:
+        if link_aos:
+            view.value = link_aos
+        elif upcoming and view.value == _ALL:
             view.value = upcoming[0]
 
     ui.timer(0, _load_passes, once=True)
@@ -1206,6 +1307,34 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 )
             return rows or []
 
+        def _summary(rows: list[dict[str, Any]]) -> str:
+            """What Populate added, as a line of the pass's Summary, marked
+            auto-generated and by which tab ("" if nothing to say: SatNOGS
+            windows only fill in times)."""
+            if _on(recipe_tab):
+                r = recipes.get(recipe.value or "")
+                return f"🪄 Recipe: {r['name']}" if r else ""
+            if _on(downlink_tab):
+                path, offset, length = (chunk.value or ";0;0").rsplit(";", 2)
+                return (
+                    f"🪄 Downlink chunk: {path} bytes {int(offset):,} + {int(length):,}"
+                )
+            if _on(all_tab):
+                files_ = len({r["telecommand"] for r in rows})
+                where = f" in {all_paths.value}" if all_paths.value else ""
+                return f"🪄 Downlink all: {files_} missing file chunk(s){where}"
+            pics = sum(
+                r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX) for r in rows
+            )
+            if _on(region_photo_tab):
+                return f"🪄 Aurora/STEVE: {pics} photo(s)"
+            if _on(place_photo_tab):
+                return (
+                    f"🪄 Photo of a place: {float(place_lat.value or 0):.2f}°, "
+                    f"{float(place_lon.value or 0):.2f}°"
+                )
+            return ""
+
         async def _count() -> None:
             nonlocal generation
             generation += 1
@@ -1246,6 +1375,16 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 ui.notify("Nothing to add.", type="warning")
                 return
             store.add([r | {"uplink_aos": uplink_aos} for r in rows], user)
+            if uplink_aos and (summary := _summary(rows)):
+                notes = store.list_pass_notes().get(uplink_aos, {})
+                old = notes.get("summary", "").rstrip()
+                if summary not in old.splitlines():
+                    store.set_pass_note(
+                        uplink_aos,
+                        "summary",
+                        f"{old}\n{summary}" if old else summary,
+                        user,
+                    )
             ui.notify(f"Added {len(rows)} row(s).", type="positive")
             dialog.delete()
 
