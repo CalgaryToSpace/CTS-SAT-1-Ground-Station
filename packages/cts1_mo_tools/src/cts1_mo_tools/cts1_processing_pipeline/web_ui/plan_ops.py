@@ -31,6 +31,7 @@ __all__ = [
     "load_users",
     "missing_chunk_targets",
     "pass_key",
+    "pass_notes_comment",
     "place_photo_rows",
     "region_photo_rows",
     "repeats_needed",
@@ -572,6 +573,30 @@ def check_command(command: dict[str, Any], uplink_los: datetime | None) -> str:
     if uplink_los is not None and tsexec < uplink_los:
         return f"⚠ runs before LOS ({uplink_los:%H:%M:%S}Z)"
     return ""
+
+
+def pass_notes_comment(
+    notes: dict[str, str],
+    aos: datetime,
+    los: datetime | None,
+    max_elevation_deg: float | None,
+) -> str:
+    """An uplink pass's times and notes (`PASS_NOTE_FIELDS`), as "#" comment
+    lines to head its agenda; multi-line notes indented under their label.
+    """
+    lines = [
+        f"Uplink pass AOS: {format_time(aos)}Z",
+        f"Uplink pass LOS: {format_time(los)}Z" if los else "Uplink pass LOS: ?",
+        "Max elevation: "
+        + (f"{max_elevation_deg:.1f}°" if max_elevation_deg is not None else "?"),
+    ]
+    for field, label in PASS_NOTE_FIELDS.items():
+        value = notes.get(field, "").strip() or "-"
+        if "\n" in value:
+            lines += [f"{label}:", *(f"    {line}" for line in value.splitlines())]
+        else:
+            lines.append(f"{label}: {value}")
+    return "".join(f"# {line}".rstrip() + "\n" for line in lines) + "\n"
 
 
 def build_pass_agenda(commands: list[dict[str, Any]], pass_aos: datetime) -> str:

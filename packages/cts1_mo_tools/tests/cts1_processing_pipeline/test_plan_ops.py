@@ -642,3 +642,21 @@ def test_store_pass_notes(tmp_path: Path) -> None:
     assert store.revision() == revision + 2  # Open pages reload.
     with pytest.raises(ValueError, match="Not a pass note field"):
         store.set_pass_note(aos, "updated_by; DROP TABLE commands", "x", "ana")
+
+
+def test_pass_notes_comment() -> None:
+    notes = {"planner": "ana", "summary": "🪄 Recipe: A\n🪄 Recipe: B"}
+    los = AOS + timedelta(minutes=9)
+    assert plan_ops.pass_notes_comment(notes, AOS, los, 54.46) == (
+        f"# Uplink pass AOS: {plan_ops.format_time(AOS)}Z\n"
+        f"# Uplink pass LOS: {plan_ops.format_time(los)}Z\n"
+        "# Max elevation: 54.5°\n"
+        "# Main planner: ana\n"
+        "# Uplinker: -\n"
+        "# Approved by: -\n"
+        "# Summary:\n"
+        "#     🪄 Recipe: A\n"
+        "#     🪄 Recipe: B\n"
+        "# Notes/Context: -\n"
+        "\n"
+    )

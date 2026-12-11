@@ -166,6 +166,13 @@ def _build_planner(  # noqa: C901, PLR0915
     # Dialogs dim the plan lightly (Quasar's default 40% hides it), so it
     # stays readable behind Auto-populate.
     ui.add_css(".q-dialog__backdrop { background: rgba(0, 0, 0, 0.15); }")
+    # Multi-line pass notes show one line (keeping the sheet's height) until
+    # focused; `_mark_more` flags the hidden lines.
+    ui.add_css(
+        ".pass-note textarea { max-height: 1lh; overflow: hidden; }"
+        " .pass-note.q-field--focused textarea { max-height: none; }"
+        " .pass-note.q-field--focused .q-field__suffix { display: none; }"
+    )
     seen_revision = -1
 
     def _who() -> str | None:
@@ -249,6 +256,7 @@ def _build_planner(  # noqa: C901, PLR0915
 
     def _set_note(field: str, value: str) -> None:
         note_inputs[field].value = value
+        _mark_more(field)
         if (
             notes_aos is None
             or value == loaded_notes.get(field, "")
@@ -258,10 +266,20 @@ def _build_planner(  # noqa: C901, PLR0915
         store.set_pass_note(notes_aos, field, value, who)
         loaded_notes[field] = value
 
+    def _mark_more(field: str) -> None:
+        """Flag a collapsed note's hidden lines, as "+2 more"."""
+        note = note_inputs[field]
+        if isinstance(note, ui.textarea):
+            if hidden := (note.value or "").strip().count("\n"):
+                note.props(f'suffix="+{hidden} more"')
+            else:
+                note.props(remove="suffix")
+
     with ui.row().classes("w-full items-start gap-2 no-wrap") as notes_panel:
         for field, label in plan_ops.PASS_NOTE_FIELDS.items():
-            if field == "notes":
+            if field in {"summary", "notes"}:
                 note = ui.textarea(label).props("dense autogrow rows=1")
+                note.classes("pass-note")
             else:
                 note = ui.input(label).props("dense")
             if field in {"summary", "notes"}:
@@ -325,7 +343,11 @@ def _build_planner(  # noqa: C901, PLR0915
         ):
             download, copy, excel = (
                 ui.menu_item(text).on("mousedown", js_handler=_KEEP_SELECTION)
-                for text in ("Download agenda", "Copy table", "Download Excel")
+                for text in (
+                    "Download agenda (.txt)",
+                    "Copy table",
+                    "Download Excel",
+                )
             )
         autopop = _tool("Auto-populate…", "auto_fix_high")
 
@@ -410,6 +432,7 @@ def _build_planner(  # noqa: C901, PLR0915
             value = stored.get(field, "")
             if aos != notes_aos or value != loaded_notes.get(field, ""):
                 note.value = value
+                _mark_more(field)
             loaded_notes[field] = value
         notes_aos = aos
 
@@ -622,6 +645,16 @@ def _build_planner(  # noqa: C901, PLR0915
         except ValueError as exc:
             ui.notify(str(exc), type="negative", multi_line=True)
             return
+        p = passes.get(aos)
+        text = (
+            plan_ops.pass_notes_comment(
+                store.list_pass_notes().get(aos, {}),
+                p.aos if p else start,
+                p and p.los,
+                p and p.max_elevation_deg,
+            )
+            + text
+        )
         if training:
             text = "# TRAINING PLAN -- NOT FOR UPLINK\n\n" + text
         name = default_agenda_filename(start)
@@ -1275,26 +1308,29 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             return rows or []
 
         def _summary(rows: list[dict[str, Any]]) -> str:
-            """What Populate added, for the pass's Summary ("" if nothing to
-            say: SatNOGS windows only fill in times)."""
+            """What Populate added, as a line of the pass's Summary, marked
+            auto-generated and by which tab ("" if nothing to say: SatNOGS
+            windows only fill in times)."""
             if _on(recipe_tab):
                 r = recipes.get(recipe.value or "")
-                return r["name"] if r else ""
+                return f"🪄 Recipe: {r['name']}" if r else ""
             if _on(downlink_tab):
                 path, offset, length = (chunk.value or ";0;0").rsplit(";", 2)
-                return f"Downlink {path} bytes {int(offset):,} + {int(length):,}"
+                return (
+                    f"🪄 Downlink chunk: {path} bytes {int(offset):,} + {int(length):,}"
+                )
             if _on(all_tab):
                 files_ = len({r["telecommand"] for r in rows})
                 where = f" in {all_paths.value}" if all_paths.value else ""
-                return f"Downlink {files_} missing file chunk(s){where}"
+                return f"🪄 Downlink all: {files_} missing file chunk(s){where}"
             pics = sum(
                 r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX) for r in rows
             )
             if _on(region_photo_tab):
-                return f"{pics} Aurora/STEVE photo(s)"
+                return f"🪄 Aurora/STEVE: {pics} photo(s)"
             if _on(place_photo_tab):
                 return (
-                    f"Photo of {float(place_lat.value or 0):.2f}°, "
+                    f"🪄 Photo of a place: {float(place_lat.value or 0):.2f}°, "
                     f"{float(place_lon.value or 0):.2f}°"
                 )
             return ""
@@ -1341,11 +1377,12 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             store.add([r | {"uplink_aos": uplink_aos} for r in rows], user)
             if uplink_aos and (summary := _summary(rows)):
                 notes = store.list_pass_notes().get(uplink_aos, {})
-                if summary not in (old := notes.get("summary", "")):
+                old = notes.get("summary", "").rstrip()
+                if summary not in old.splitlines():
                     store.set_pass_note(
                         uplink_aos,
                         "summary",
-                        f"{old}; {summary}" if old else summary,
+                        f"{old}\n{summary}" if old else summary,
                         user,
                     )
             ui.notify(f"Added {len(rows)} row(s).", type="positive")
