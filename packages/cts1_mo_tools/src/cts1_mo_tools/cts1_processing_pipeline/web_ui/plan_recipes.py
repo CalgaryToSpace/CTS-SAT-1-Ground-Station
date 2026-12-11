@@ -58,7 +58,7 @@ def _interval(telecommand: str, notes: str = "") -> dict[str, str]:
 
 BUILTIN_RECIPES: Final[list[dict[str, Any]]] = [
     {
-        "name": "OBC reboot (or EPS reboot)",
+        "name": "After OBC or EPS reboot: restore OBC settings",
         "notes": "Settings to restore after the OBC restarts.",
         "rows": [
             _single(
@@ -94,10 +94,10 @@ BUILTIN_RECIPES: Final[list[dict[str, Any]]] = [
         ],
     },
     {
-        "name": "After EPS reboot: ADCS back to controlled (part 1)",
+        "name": "After EPS reboot: ADCS back to controlled",
         "notes": (
             "Detumbles for 6 h, then Y-Thomson, then Y-Momentum control. Starts "
-            "at LOS + 5m 50s, after the OBC reboot recipe's commands."
+            "at LOS + 5m 50s, after the 'After OBC or EPS reboot' recipe's commands."
         ),
         "rows": [
             _single("LOS + 5m 50s", "adcs_set_run_mode(1)", "Enable ADCS usage"),
@@ -150,7 +150,7 @@ BUILTIN_RECIPES: Final[list[dict[str, Any]]] = [
         "notes": (
             "Refreshes the ADCS's orbit (the latest TLE, filled in when added) "
             "and its clock, so its propagation doesn't drift. Starts at LOS + "
-            "2m, after the OBC reboot recipe's commands."
+            "2m, after the 'After OBC or EPS reboot' recipe's commands."
         ),
         "rows": [
             _single(
