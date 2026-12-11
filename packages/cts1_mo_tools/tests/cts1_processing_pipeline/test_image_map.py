@@ -134,3 +134,18 @@ def test_polar_footprint_is_in_metres_and_hemisphere() -> None:
     assert south < float(y) < north
     assert 300_000 < north - south < 700_000
     assert image_map.footprint_bounds(camera, 0.0, "antarctic") is None
+
+
+def test_night_images_go_on_the_ground_when_asked() -> None:
+    night = image_map._geometry(TLE_HISTORY, GNSS_FIX_AT, None, -10.0)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    ground = image_map._geometry(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+        TLE_HISTORY, GNSS_FIX_AT, None, -10.0, night_on_ground=True
+    )
+    day = image_map._geometry(TLE_HISTORY, GNSS_FIX_AT, None, 10.0)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    assert night is not None
+    assert ground is not None
+    assert day is not None
+    assert night[1] == image_map.AURORA_HEIGHT_M
+    assert ground[1] == day[1] == 0.0
+    assert "ground=1" in image_map.image_map_overlay_url("k", night_on_ground=True)
+    assert "ground" not in image_map.image_map_overlay_url("k")

@@ -15,10 +15,12 @@ z down): positive pitch looks forward and positive roll to the left of the
 track. Their order and signs were fitted to the target-tracking images, whose
 metadata says what the camera was aimed at (median miss 2.3 deg, worst 6 deg,
 over 20 images); yaw's sign isn't constrained by that fit (and is under 4 deg
-in every image so far).
+in every image so far). The picture is also turned `CAMERA_ROTATION_DEG` about
+the boresight, measured from landmarks (see that constant).
 
 A night image is projected onto the aurora's emission layer
-(`EMISSION_HEIGHT_KM["aurora"]`), a day image onto the ground.
+(`EMISSION_HEIGHT_KM["aurora"]`), unless asked to put it on the ground (where
+city lights are); a day image always onto the ground.
 
 Each overlay is served by a plain FastAPI route (`register_image_map_routes`)
 as a PNG resampled onto the map's own grid, so Leaflet can stretch it across
@@ -34,6 +36,7 @@ Data layer only: no NiceGUI here -- see `image_map_page`.
 from __future__ import annotations
 
 __all__ = [
+    "CAMERA_ROTATION_DEG",
     "FOCAL_PX",
     "IMAGE_MAP_OVERLAY_PATH",
     "POLAR_CRS_JS_PATH",
@@ -90,6 +93,15 @@ POLAR_HALF_EXTENT_M = 4_194_304.0
 _POLAR_CRS_JS = Path(__file__).with_name("polar_crs.js").read_text()
 
 FOCAL_PX = 680.0
+# The picture's turn about the boresight, from right toward down, beyond what
+# the ADCS's yaw says: fitted to landmarks (Mauritius and Reunion in four
+# 2026-11-22 frames: 11-13 deg; Calgary and Red Deer, 2026-12-07: 8 deg), as
+# the one rotation that best removes their spread within each frame (22 km to
+# 7 km). Cause unknown: most likely an ADCS yaw estimate bias (yaw is its
+# least observable axis), maybe partly yaw's unfitted sign; a camera mounted
+# 10 deg off is unlikely. shortcut: 9 landmarks in 5 frames, all |yaw| < 4 deg,
+# and a yaw bias needn't stay constant; refit with frames of large yaw.
+CAMERA_ROTATION_DEG = -10.0
 """Fitted in Sat-1-Photos' docs/picam-calibration.md (60.9 deg diagonal)."""
 WIDTH_PX, HEIGHT_PX = 640, 480
 
@@ -148,7 +160,13 @@ def camera_at(
     y /= np.linalg.norm(y)
     orbit_axes = np.stack([np.cross(y, z), y, z], axis=1)
     roll, pitch, yaw = np.radians(rpy_deg)
-    body = orbit_axes @ _rot(1, -pitch) @ _rot(0, roll) @ _rot(2, yaw)
+    body = (
+        orbit_axes
+        @ _rot(1, -pitch)
+        @ _rot(0, roll)
+        @ _rot(2, yaw)
+        @ _rot(2, np.radians(CAMERA_ROTATION_DEG))
+    )
     return Camera(position=r, right=body[:, 0], down=body[:, 1], bore=body[:, 2])
 
 
@@ -377,6 +395,8 @@ def _geometry(
     time: datetime | None,
     metadata_json: str | None,
     sun_elevation_deg: float | None,
+    *,
+    night_on_ground: bool = False,
 ) -> tuple[Camera, float, bool] | None:
     """(camera, layer height, whether the attitude was assumed straight down)
     for an image, or None without a time or a TLE before it."""
@@ -387,15 +407,21 @@ def _geometry(
     if camera is None:
         return None
     night = sun_elevation_deg is not None and sun_elevation_deg < 0
-    return camera, AURORA_HEIGHT_M if night else 0.0, rpy is None
+    on_aurora = night and not night_on_ground
+    return camera, AURORA_HEIGHT_M if on_aurora else 0.0, rpy is None
 
 
 def load_map_images(
-    data_dir: Path, images: pl.DataFrame, projection: str = "mercator"
+    data_dir: Path,
+    images: pl.DataFrame,
+    projection: str = "mercator",
+    *,
+    night_on_ground: bool = False,
 ) -> list[dict[str, Any]]:
     """Of `images` (`downlinked_files.load_gallery_images`' rows), those that
     can be placed on the `projection`'s map: each row with `bounds`,
-    `height_m` and `assumed_nadir`."""
+    `height_m` and `assumed_nadir`. With `night_on_ground`, night images go
+    on the ground rather than the aurora's layer."""
     tle_history = _load_tle_history(data_dir)
     placed: list[dict[str, Any]] = []
     for row in images.to_dicts():
@@ -404,6 +430,7 @@ def load_map_images(
             row["file_timestamp"],
             row.get("file_metadata"),
             row.get("sun_elevation_deg"),
+            night_on_ground=night_on_ground,
         )
         if geometry is None:
             continue
@@ -422,18 +449,26 @@ def load_map_images(
 
 
 def image_map_overlay_url(
-    file_key: str, *, enhance: bool = False, projection: str = "mercator"
+    file_key: str,
+    *,
+    enhance: bool = False,
+    projection: str = "mercator",
+    night_on_ground: bool = False,
 ) -> str:
-    query = {"key": file_key, "projection": projection} | (
-        {"enhance": "1"} if enhance else {}
+    query = (
+        {"key": file_key, "projection": projection}
+        | ({"enhance": "1"} if enhance else {})
+        | ({"ground": "1"} if night_on_ground else {})
     )
     return f"{IMAGE_MAP_OVERLAY_PATH}?{urlencode(query)}"
 
 
 def register_image_map_routes(app: FastAPI, data_dir: Path) -> None:
     """Register `GET {IMAGE_MAP_OVERLAY_PATH}?key=...&projection=...
-    [&enhance=1]`: an image reprojected onto one of the `PROJECTIONS`' maps
-    (see `reproject`), optionally after `downlinked_files.enhance_night_image`;
+    [&enhance=1][&ground=1]`: an image reprojected onto one of the
+    `PROJECTIONS`' maps (see `reproject`), optionally after
+    `downlinked_files.enhance_night_image`, and with `ground` a night image
+    on the ground rather than the aurora's layer;
     and `GET {POLAR_CRS_JS_PATH}`, the polar maps' Leaflet CRS.
     """
 
@@ -441,6 +476,7 @@ def register_image_map_routes(app: FastAPI, data_dir: Path) -> None:
         key: str,
         enhance: bool = False,  # noqa: FBT001, FBT002 -- a query parameter
         projection: str = "mercator",
+        ground: bool = False,  # noqa: FBT001, FBT002 -- a query parameter
     ) -> Response:
         if projection not in PROJECTIONS:
             raise HTTPException(
@@ -468,7 +504,11 @@ def register_image_map_routes(app: FastAPI, data_dir: Path) -> None:
         # As the gallery decides day and night.
         sun_elevation = downlinked_files.sun_elevations_deg(data_dir, [time])[0]
         geometry = _geometry(
-            _load_tle_history(data_dir), time, row["file_metadata"], sun_elevation
+            _load_tle_history(data_dir),
+            time,
+            row["file_metadata"],
+            sun_elevation,
+            night_on_ground=ground,
         )
         bounds = geometry and footprint_bounds(geometry[0], geometry[1], projection)
         if geometry is None or bounds is None:

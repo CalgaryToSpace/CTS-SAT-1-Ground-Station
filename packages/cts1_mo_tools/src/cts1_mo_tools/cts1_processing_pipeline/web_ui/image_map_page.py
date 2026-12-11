@@ -62,8 +62,9 @@ _ABOUT = (
     "Placed from the satellite's position (SGP4 from the TLE before each "
     "capture) and the ADCS attitude in each image's metadata, with the picam's "
     "fitted lens. Night images are projected onto the aurora's layer, "
-    f"{image_map.AURORA_HEIGHT_M / 1000:g} km up; day images onto the ground. "
-    "Expect them a few degrees (tens of km) off. The polar maps are polar "
+    f"{image_map.AURORA_HEIGHT_M / 1000:g} km up (or the ground, with Night on "
+    "ground); day images onto the ground. Expect them a few degrees (tens of "
+    "km) off, from the ADCS's attitude estimate. The polar maps are polar "
     "stereographic (EPSG:3413 / EPSG:3031), so the auroral oval keeps its shape."
 )
 
@@ -172,6 +173,7 @@ class _ImageMap:
     lighting: ui.select
     complete_only: ui.switch
     enhance: ui.switch
+    night_on_ground: ui.switch
     opacity: ui.slider
     images: pl.DataFrame | None = None
     overlays: dict[str, Layer] = field(default_factory=dict[str, "Layer"])
@@ -191,7 +193,12 @@ class _ImageMap:
             complete_only=bool(self.complete_only.value),
             **time_range(self.start, self.end),
         ).sort("file_timestamp")
-        return image_map.load_map_images(self.data_dir, shown, self.projection.value)
+        return image_map.load_map_images(
+            self.data_dir,
+            shown,
+            self.projection.value,
+            night_on_ground=bool(self.night_on_ground.value),
+        )
 
     async def redraw(self) -> None:
         placed = await run.io_bound(self._placed) or []
@@ -204,6 +211,7 @@ class _ImageMap:
                     row["file_key"],
                     enhance=bool(self.enhance.value),
                     projection=self.projection.value,
+                    night_on_ground=bool(self.night_on_ground.value),
                 ),
                 bounds=_bounds(row),
                 options={"opacity": self._opacity(row["file_key"])},
@@ -255,6 +263,10 @@ def build_image_map_page(data_dir: Path) -> None:
                     "Stretch the brightness hard, to see aurora and city lights "
                     "in night photos."
                 )
+                night_on_ground = ui.switch("Night on ground").tooltip(
+                    "Put night images on the ground, where city lights line up "
+                    "with the map, rather than the aurora's layer 110 km up."
+                )
                 ui.label("Opacity").classes("text-sm")
                 opacity = ui.slider(min=0, max=1, step=0.05, value=0.9).classes("w-28")
                 refresh = ui.button("Refresh", icon="refresh")
@@ -276,10 +288,11 @@ def build_image_map_page(data_dir: Path) -> None:
         lighting,
         complete_only,
         enhance,
+        night_on_ground,
         opacity,
     )
     projection.on_value_change(page.change_projection)
-    for control in (lighting, complete_only, enhance):
+    for control in (lighting, complete_only, enhance, night_on_ground):
         control.on_value_change(page.redraw)
     opacity.on_value_change(page.set_opacity)
     refresh.on_click(page.reload)
