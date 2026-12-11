@@ -83,6 +83,14 @@ _TABLE_CSS = """
     .overpass-table table.q-table { width: 1px; }
     .overpass-table thead th { white-space: normal; }
 """
+# The table's column groups, each by its first column (in order); labelled in
+# a header row above the columns', styled as on the MPI Data page.
+_COLUMN_GROUPS = {
+    "index": "",
+    "plan": "Plan (from the Plan page)",
+    "tcmd_counts": "Uplinked TCMDs (from beacons)",
+    "max_elevation": "Orbit (predicted from the TLE)",
+}
 _ROW_CLASS_FN = """
     row => ({
         'In Pass': 'overpass-row-in-progress',
@@ -432,8 +440,12 @@ def _passes_table(
                 "field": "direction",
             },
         ]
-        for column in columns:  # Quasar right-aligns by default.
-            column.setdefault("align", "left")
+        groups: list[dict[str, Any]] = []
+        for column in columns:
+            column.setdefault("align", "left")  # Quasar right-aligns by default.
+            if (label := _COLUMN_GROUPS.get(column["name"])) is not None:
+                groups.append({"label": label, "span": 0})
+            groups[-1]["span"] += 1
         table = ui.table(
             columns=columns,
             rows=_pass_rows(prediction, tz, now, _load_notify_aos()),
@@ -441,6 +453,23 @@ def _passes_table(
             pagination=0,
         ).classes("w-full overpass-table")
         table.props(f":table-row-class-fn={json.dumps(_ROW_CLASS_FN.strip())}")
+        group_cells = "".join(
+            f'<q-th colspan="{g["span"]}" class="text-center text-weight-bold"'
+            + (' style="border-left: 1px solid rgba(128, 128, 128, 0.4)"' if i else "")
+            + f">{g['label']}</q-th>"
+            for i, g in enumerate(groups)
+        )
+        table.add_slot(
+            "header",
+            f"""
+                <q-tr>{group_cells}</q-tr>
+                <q-tr :props="props">
+                    <q-th v-for="col in props.cols" :key="col.name" :props="props">
+                        {{{{ col.label }}}}
+                    </q-th>
+                </q-tr>
+            """,
+        )
         table.add_slot(
             "body-cell-status",
             r"""
