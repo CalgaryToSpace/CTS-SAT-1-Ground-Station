@@ -1381,17 +1381,19 @@ def place_photo_rows(  # noqa: PLR0913
     height_m: float = 0,
     look_angle_deg: float = 0,
     tolerance_deg: float = 5,
-    timing: _Timing = _Timing(),  # noqa: B008 -- frozen
+    mode_lead_sec: float = 300,
 ) -> list[dict[str, Any]]:
     """A tracked photo of a place (geodetic, `height_m` above the ellipsoid)
     seen `look_angle_deg` off nadir -- larger shows more of Earth's curve, up
     to the horizon (~68 deg), past which there's space. On the first pass
     between `start` and `end` that gets within `tolerance_deg` of it (as the
-    satellite approaches), else the pass that gets closest.
+    satellite approaches), else the pass that gets closest. Point tracking
+    starts `mode_lead_sec` before the capture.
 
     Raises:
         ValueError: If the satellite never sees the place in that time.
     """
+    timing = _Timing(mode_lead_sec=mode_lead_sec)
     times, eph = _ephemeris(tle, start, end, magnetic=False)
     sat = pointing.geodetic_to_ecef_m(
         eph.latitude_deg, eph.longitude_deg, eph.altitude_km * 1000

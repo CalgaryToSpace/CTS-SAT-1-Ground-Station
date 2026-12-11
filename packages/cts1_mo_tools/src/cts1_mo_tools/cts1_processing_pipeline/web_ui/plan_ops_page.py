@@ -1124,6 +1124,20 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                             "E.g. 110000 for green aurora."
                         )
                     )
+                    place_mode_lead = (
+                        ui.number(
+                            "Point tracking to capture (s)",
+                            value=300,
+                            min=35,
+                            precision=0,
+                        )
+                        .classes("flex-1")
+                        .tooltip(
+                            "Tracking mode this long before the capture (its target "
+                            "5 s before that), to settle on the place. At least 35 s: "
+                            "camera_setup is 30 s before the capture."
+                        )
+                    )
                 with ui.row().classes("w-full gap-4 no-wrap items-center"):
                     ui.label("Look angle (deg)").classes("text-sm")
                     look_angle = (
@@ -1304,6 +1318,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     longitude_deg=float(place_lon.value or 0),
                     height_m=float(place_height.value or 0),
                     look_angle_deg=float(look_angle.value or 0),
+                    mode_lead_sec=float(place_mode_lead.value or 0),
                 )
             return rows or []
 
@@ -1443,6 +1458,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             place_lat,
             place_lon,
             place_height,
+            place_mode_lead,
             look_angle,
         ):
             element.on_value_change(_count)
