@@ -37,7 +37,9 @@ from __future__ import annotations
 
 __all__ = [
     "CAMERA_ROTATION_DEG",
+    "DIPOLE_POLE_LAT_LON_DEG",
     "FOCAL_PX",
+    "GEOGRAPHIC_POLE_LAT_LON_DEG",
     "IMAGE_MAP_OVERLAY_PATH",
     "POLAR_CRS_JS_PATH",
     "POLAR_HALF_EXTENT_M",
@@ -45,7 +47,10 @@ __all__ = [
     "Camera",
     "camera_at",
     "footprint_bounds",
+    "grid_lines",
     "image_map_overlay_url",
+    "lat_lon_about_pole_deg",
+    "lines_in_view",
     "load_map_images",
     "polar_lat_lon_deg",
     "polar_xy_m",
@@ -257,6 +262,156 @@ def polar_lat_lon_deg(
     )
     lam = lam0 + np.arctan2(x, -y)
     return k * np.degrees(phi), (k * np.degrees(lam) + 180) % 360 - 180
+
+
+# The geomagnetic (centred dipole) north pole, from IGRF-14's 2025 g10, g11,
+# h11 (-29350.0, -1410.3, 4545.5 nT). shortcut: a dipole is a few degrees off
+# AACGM over Canada, and the pole drifts ~0.05 deg/yr; use aacgmv2 if
+# auroral-boundary work needs better.
+DIPOLE_POLE_LAT_LON_DEG = (80.79, -72.76)
+GEOGRAPHIC_POLE_LAT_LON_DEG = (90.0, 0.0)
+# Grid lines (about either pole): the finest of these steps that keeps them
+# `_MIN_LINE_SPACING_PX` apart on screen, up to `_LINES_EACH_SIDE` of them each
+# side of the view's centre (so zooming in doesn't draw the whole globe at
+# 1 deg), and only up to `_MAX_LINE_LATITUDE_DEG` from the equator.
+_LAT_STEPS_DEG = (1, 2, 5, 10)
+_LON_STEPS_DEG = (1, 2, 5, 10, 15, 30)
+_MIN_LINE_SPACING_PX = 100
+_LINES_EACH_SIDE = 25
+_MAX_LINE_LATITUDE_DEG = 80
+# A polar map's lines: its hemisphere's, from this far from the equator.
+_POLAR_MIN_LINE_LATITUDE_DEG = 10
+_M_PER_DEG = 111_195.0
+# Metres a pixel at zoom 0: Web Mercator's at the equator (256 px tiles), and
+# the polar maps' (as in polar_crs.js).
+_MERCATOR_ZOOM0_M_PER_PX = 156_543.03
+_POLAR_ZOOM0_M_PER_PX = 8192.0
+
+
+def _pole_axes(pole_lat_lon_deg: tuple[float, float]) -> np.ndarray:
+    """Rows: unit vectors (Earth-fixed) of the frame with z at the pole and
+    y along geographic z cross it, so longitude 0 is on the meridian through
+    both poles, on the geographic south pole's side: the geomagnetic (MAG)
+    frame's convention. The geographic pole's frame is the Earth-fixed one."""
+    pole_lat, pole_lon = np.radians(pole_lat_lon_deg)
+    z = np.array(
+        [
+            np.cos(pole_lat) * np.cos(pole_lon),
+            np.cos(pole_lat) * np.sin(pole_lon),
+            np.sin(pole_lat),
+        ]
+    )
+    y = np.cross([0.0, 0.0, 1.0], z)
+    if np.linalg.norm(y) < 1e-9:  # noqa: PLR2004
+        return np.eye(3)
+    y /= np.linalg.norm(y)
+    return np.array([np.cross(y, z), y, z])
+
+
+def lat_lon_about_pole_deg(
+    lat_deg: float, lon_deg: float, pole_lat_lon_deg: tuple[float, float]
+) -> tuple[float, float]:
+    """A point's latitude and longitude about a pole (taking its own latitude
+    as geocentric): its dipole magnetic ones about `DIPOLE_POLE_LAT_LON_DEG`."""
+    lat, lon = np.radians([lat_deg, lon_deg])
+    point = np.array(
+        [np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)]
+    )
+    x, y, z = _pole_axes(pole_lat_lon_deg)
+    return (
+        float(np.degrees(np.arcsin(np.clip(point @ z, -1, 1)))),
+        float(np.degrees(np.arctan2(point @ y, point @ x))),
+    )
+
+
+def _step(steps_deg: tuple[int, ...], m_per_deg: float, m_per_px: float) -> int:
+    return next(
+        (s for s in steps_deg if s * m_per_deg >= _MIN_LINE_SPACING_PX * m_per_px),
+        steps_deg[-1],
+    )
+
+
+def _around(middle_deg: float, step: int) -> range:
+    middle = round(middle_deg / step) * step
+    return range(
+        middle - _LINES_EACH_SIDE * step, middle + _LINES_EACH_SIDE * step + 1, step
+    )
+
+
+def lines_in_view(
+    projection: str,
+    center: tuple[float, float],
+    zoom: float,
+    pole_lat_lon_deg: tuple[float, float],
+) -> set[tuple[str, int]]:
+    """The grid lines about the pole to draw on a map at this Leaflet centre
+    (polar: [northing, easting]) and zoom, as ("lat" or "lon", degrees; a
+    longitude in -179..180): closer together the further it's zoomed in."""
+    if projection in _POLAR:
+        lat, lon = polar_lat_lon_deg(
+            np.array(center[1]), np.array(center[0]), projection
+        )
+        lat, lon = float(lat), float(lon)
+        m_per_px = _POLAR_ZOOM0_M_PER_PX / 2**zoom
+    else:
+        lat, lon = center
+        m_per_px = _MERCATOR_ZOOM0_M_PER_PX * np.cos(np.radians(lat)) / 2**zoom
+    lat_about, lon_about = lat_lon_about_pole_deg(lat, lon, pole_lat_lon_deg)
+    k = np.sign(_POLAR[projection][0]) if projection in _POLAR else 0
+    lats = {
+        m
+        for m in _around(lat_about, _step(_LAT_STEPS_DEG, _M_PER_DEG, m_per_px))
+        if abs(m) <= _MAX_LINE_LATITUDE_DEG
+        and (not k or k * m >= _POLAR_MIN_LINE_LATITUDE_DEG)
+    }
+    # Meridians close in toward the pole: spaced for the view's latitude.
+    lon_m_per_deg = _M_PER_DEG * np.cos(
+        np.radians(min(abs(lat_about), _MAX_LINE_LATITUDE_DEG))
+    )
+    lons = {
+        (m + 179) % 360 - 179
+        for m in _around(lon_about, _step(_LON_STEPS_DEG, lon_m_per_deg, m_per_px))
+    }
+    return {("lat", m) for m in lats} | {("lon", m) for m in lons}
+
+
+def grid_lines(
+    projection: str,
+    lines: list[tuple[str, int]],
+    pole_lat_lon_deg: tuple[float, float],
+) -> list[tuple[tuple[str, int], list[list[list[float]]]]]:
+    """Each of `lines` (as from `lines_in_view`) as Leaflet latlng segments:
+    [lat, lon] on "mercator" (split at the antimeridian), [northing, easting]
+    on a polar map (give it its hemisphere's latitudes only)."""
+    x, y, z = _pole_axes(pole_lat_lon_deg)
+    around = np.radians(np.arange(0, 361, 2))
+    k = np.sign(_POLAR[projection][0]) if projection in _POLAR else 0
+    meridian = np.radians(
+        k * np.arange(_POLAR_MIN_LINE_LATITUDE_DEG, _MAX_LINE_LATITUDE_DEG + 1)
+        if k
+        else np.arange(-_MAX_LINE_LATITUDE_DEG, _MAX_LINE_LATITUDE_DEG + 1)
+    )
+    out: list[tuple[tuple[str, int], list[list[list[float]]]]] = []
+    for axis, value in lines:
+        if axis == "lat":
+            phi, lam = np.full_like(around, np.radians(value)), around
+        else:
+            phi, lam = meridian, np.full_like(meridian, np.radians(value))
+        p = (
+            np.cos(phi)[:, None] * (np.cos(lam)[:, None] * x + np.sin(lam)[:, None] * y)
+            + np.sin(phi)[:, None] * z
+        )
+        # Geocentric taken as geodetic: under 0.2 deg off, well within the dipole's.
+        lat = np.degrees(np.arcsin(np.clip(p[:, 2], -1, 1)))
+        lon = np.degrees(np.arctan2(p[:, 1], p[:, 0]))
+        if k:
+            east, north = polar_xy_m(lat, lon, projection)
+            out.append(((axis, value), [np.column_stack([north, east]).tolist()]))
+            continue
+        breaks = np.flatnonzero(np.abs(np.diff(lon)) > 180) + 1  # noqa: PLR2004
+        segments = np.split(np.column_stack([lat, lon]), breaks)
+        out.append(((axis, value), [s.tolist() for s in segments if len(s) > 1]))
+    return out
 
 
 def footprint_bounds(

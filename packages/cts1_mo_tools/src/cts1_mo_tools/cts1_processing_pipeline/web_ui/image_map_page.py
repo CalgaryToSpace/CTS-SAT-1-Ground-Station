@@ -6,6 +6,7 @@ from __future__ import annotations
 
 __all__ = ["IMAGE_MAP_PATH", "build_image_map_page"]
 
+import html
 import os
 from dataclasses import dataclass, field
 from datetime import UTC
@@ -44,7 +45,6 @@ _GIBS = "https://gibs.earthdata.nasa.gov/wmts/epsg{epsg}/best/{layer}/default/{t
 _GIBS_LAYERS = (
     ("BlueMarble_ShadedRelief_Bathymetry", "500m", "jpeg", 4),
     ("Coastlines", "250m", "png", 5),
-    ("Graticule", "250m", "png", 5),
 )
 _GIBS_EPSG = {"arctic": 3413, "antarctic": 3031}
 _GIBS_ATTRIBUTION = (
@@ -61,7 +61,8 @@ _PROJECTIONS = {
 _ABOUT = (
     "Placed from the satellite's position (SGP4 from the TLE before each "
     "capture) and the ADCS attitude in each image's metadata, with the picam's "
-    "fitted lens. Night images are projected onto the aurora's layer, "
+    "fitted lens. Magnetic latitudes (dashed) are an IGRF 2025 dipole's. Night "
+    "images are projected onto the aurora's layer, "
     f"{image_map.AURORA_HEIGHT_M / 1000:g} km up (or the ground, with Night on "
     "ground); day images onto the ground. Expect them a few degrees (tens of "
     "km) off, from the ADCS's attitude estimate. The polar maps are polar "
@@ -74,7 +75,7 @@ def _tiles_url() -> str:
     return f"{_TILES}?{urlencode({'key': key})}" if key else _TILES
 
 
-def _new_map(box: ui.element, projection: str) -> ui.leaflet:
+def _new_map(box: ui.element, projection: str, lines: ui.select) -> ui.leaflet:
     """A fresh map in `box` for one of `image_map.PROJECTIONS` (a Leaflet
     map's CRS is fixed once it's made)."""
     box.clear()
@@ -86,6 +87,7 @@ def _new_map(box: ui.element, projection: str) -> ui.leaflet:
                 url_template=_tiles_url(),
                 options={"attribution": _TILES_ATTRIBUTION, "maxZoom": 12},
             )
+            _add_grid_lines(leaflet, projection, lines)
             return leaflet
         # Map units are metres from the pole, as [northing, easting].
         leaflet = ui.leaflet(
@@ -111,7 +113,69 @@ def _new_map(box: ui.element, projection: str) -> ui.leaflet:
                     "attribution": _GIBS_ATTRIBUTION if i == 0 else "",
                 },
             )
+        _add_grid_lines(leaflet, projection, lines)
         return leaflet
+
+
+# The grids: (name, pole, Leaflet polyline style), and their lines to choose
+# from, as "<grid> <axis>".
+_GRIDS = {
+    "magnetic": (
+        "Magnetic",
+        image_map.DIPOLE_POLE_LAT_LON_DEG,
+        {"color": "#e040fb", "weight": 1, "opacity": 0.6, "dashArray": "4 4"},
+    ),
+    "geographic": (
+        "Geographic",
+        image_map.GEOGRAPHIC_POLE_LAT_LON_DEG,
+        {"color": "#9e9e9e", "weight": 1, "opacity": 0.5},
+    ),
+}
+_AXES = {"lat": "latitude", "lon": "longitude"}
+_LINE_CHOICES = {
+    f"{grid} {axis}": f"{name} {word}"
+    for grid, (name, _, _) in _GRIDS.items()
+    for axis, word in _AXES.items()
+}
+
+
+def _add_grid_lines(leaflet: ui.leaflet, projection: str, lines: ui.select) -> None:
+    """The grid lines chosen in `lines`, labelled on hover: more of them as
+    the map zooms in, around wherever it's looking."""
+    shown: dict[tuple[str, str, int], Layer] = {}
+
+    # Run once the map is up in the browser (layer methods are dropped before).
+    def update() -> None:
+        if leaflet.is_deleted:  # replaced by a change of projection
+            return
+        choices: list[str] = lines.value or []
+        chosen = {(c.split()[0], c.split()[1]) for c in choices}
+        grids = sorted({grid for grid, _ in chosen})
+        wanted = {
+            (grid, axis, value)
+            for grid in grids
+            for axis, value in image_map.lines_in_view(
+                projection, leaflet.center, leaflet.zoom, _GRIDS[grid][1]
+            )
+            if (grid, axis) in chosen
+        }
+        for key in shown.keys() - wanted:
+            leaflet.remove_layer(shown.pop(key))
+        for grid in grids:
+            name, pole, style = _GRIDS[grid]
+            new = sorted((a, v) for g, a, v in wanted - shown.keys() if g == grid)
+            for (axis, value), segments in image_map.grid_lines(projection, new, pole):
+                line = leaflet.generic_layer(name="polyline", args=[segments, style])
+                line.run_method(
+                    "bindTooltip",
+                    f"{name} {_AXES[axis]} {value}\N{DEGREE SIGN}",
+                    {"sticky": True},
+                )
+                shown[grid, axis, value] = line
+
+    leaflet.on("init", update)
+    leaflet.on("map-moveend", update)  # zooming ends with one too
+    lines.on_value_change(update)
 
 
 def _label(row: dict[str, Any]) -> str:
@@ -119,6 +183,22 @@ def _label(row: dict[str, Any]) -> str:
     layer = "aurora layer" if row["height_m"] else "ground"
     name = row["file_path"].rsplit("/", 1)[-1]
     return f"{when:%Y-%m-%d %H:%M:%S} UTC -- {name} ({layer})"
+
+
+def _popup(row: dict[str, Any]) -> str:
+    """What clicking an image on the map shows about it."""
+    when = row["file_timestamp"].astimezone(UTC)
+    name = row["file_path"].rsplit("/", 1)[-1]
+    layer = "the aurora layer" if row["height_m"] else "the ground"
+    nadir = (
+        "<br>No ADCS attitude: assumed straight down." if row["assumed_nadir"] else ""
+    )
+    return (
+        f"<b>{when:%Y-%m-%d %H:%M:%S} UTC</b><br>"
+        f'<span title="{html.escape(row["file_path"])}">{html.escape(name)}</span><br>'
+        f"Projected onto {layer}.{nadir}<br>"
+        f'<a href="{html.escape(file_page_url(row["file_key"]))}">File details</a>'
+    )
 
 
 def _bounds(row: dict[str, Any]) -> list[list[float]]:
@@ -175,6 +255,7 @@ class _ImageMap:
     enhance: ui.switch
     night_on_ground: ui.switch
     opacity: ui.slider
+    lines: ui.select
     images: pl.DataFrame | None = None
     overlays: dict[str, Layer] = field(default_factory=dict[str, "Layer"])
     # Unchecked in the list: kept on the map (so the stacking order holds)
@@ -202,6 +283,7 @@ class _ImageMap:
 
     async def redraw(self) -> None:
         placed = await run.io_bound(self._placed) or []
+        await self.leaflet.initialized()  # or bindPopup is dropped
         for layer in self.overlays.values():
             self.leaflet.remove_layer(layer)
         # Oldest first, so the newest is drawn on top.
@@ -214,14 +296,21 @@ class _ImageMap:
                     night_on_ground=bool(self.night_on_ground.value),
                 ),
                 bounds=_bounds(row),
-                options={"opacity": self._opacity(row["file_key"])},
+                options={
+                    "opacity": self._opacity(row["file_key"]),
+                    "interactive": True,
+                },
             )
             for row in placed
         }
+        # shortcut: an unchecked (transparent) image still takes the click, and
+        # shows its own info; drop it from the map if that confuses people.
+        for row in placed:
+            self.overlays[row["file_key"]].run_method("bindPopup", _popup(row))
         _image_list.refresh(placed, self)
 
     async def change_projection(self) -> None:
-        self.leaflet = _new_map(self.map_box, self.projection.value)
+        self.leaflet = _new_map(self.map_box, self.projection.value, self.lines)
         self.overlays = {}  # went with the old map
         await self.redraw()
 
@@ -269,11 +358,17 @@ def build_image_map_page(data_dir: Path) -> None:
                 )
                 ui.label("Opacity").classes("text-sm")
                 opacity = ui.slider(min=0, max=1, step=0.05, value=0.9).classes("w-28")
+                lines = ui.select(
+                    _LINE_CHOICES,
+                    value=["magnetic lat"],
+                    multiple=True,
+                    label="Lines",
+                ).classes("w-56")
                 refresh = ui.button("Refresh", icon="refresh")
         ui.label(_ABOUT).classes("text-caption text-grey")
         with ui.row().classes("w-full no-wrap gap-4 items-start"):
             map_box = ui.element("div").classes("grow h-[75vh]")
-            leaflet = _new_map(map_box, projection.value)
+            leaflet = _new_map(map_box, projection.value, lines)
             with ui.card().classes("w-96 shrink-0"):
                 ui.label("Images").classes("font-bold")
                 _image_list(None, None)
@@ -290,6 +385,7 @@ def build_image_map_page(data_dir: Path) -> None:
         enhance,
         night_on_ground,
         opacity,
+        lines,
     )
     projection.on_value_change(page.change_projection)
     for control in (lighting, complete_only, enhance, night_on_ground):
