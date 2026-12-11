@@ -36,6 +36,7 @@ __all__ = [
     "register_downlinked_file_routes",
     "sort_gallery_images",
     "status_text",
+    "sun_elevations_deg",
 ]
 
 import io
@@ -135,7 +136,7 @@ def _is_fully_captured(media_type: str, image: bytes | None) -> bool:
     return scan >= 0 and image.find(b"\xff\xd9", scan) >= 0
 
 
-def _sun_elevations_deg(data_dir: Path, times: list[datetime | None]) -> pl.Series:
+def sun_elevations_deg(data_dir: Path, times: list[datetime | None]) -> pl.Series:
     """The Sun's elevation at the sub-satellite point at each of `times`;
     null where there's no time, or no TLE from before it."""
     path = data_dir / step_7_pipeline.OUTPUT_FILENAME
@@ -159,7 +160,7 @@ def _sun_elevations_deg(data_dir: Path, times: list[datetime | None]) -> pl.Seri
 def load_gallery_images(data_dir: Path) -> pl.DataFrame:
     """`load_downlinked_files`' rows that have a preview image, with
     `is_fully_captured` (see `_is_fully_captured`) and `sun_elevation_deg`
-    (see `_sun_elevations_deg`, at `file_timestamp`)."""
+    (see `sun_elevations_deg`, at `file_timestamp`)."""
     files = load_downlinked_files(data_dir)
     if files.is_empty():
         return files
@@ -185,19 +186,29 @@ def load_gallery_images(data_dir: Path) -> pl.DataFrame:
         schema={"file_key": pl.String, "is_fully_captured": pl.Boolean},
     )
     return images.join(fully_captured, on="file_key", how="left").with_columns(
-        sun_elevation_deg=_sun_elevations_deg(
+        sun_elevation_deg=sun_elevations_deg(
             data_dir, images["file_timestamp"].to_list()
         )
     )
 
 
 def filter_gallery_images(
-    images: pl.DataFrame, lighting: str, *, complete_only: bool
+    images: pl.DataFrame,
+    lighting: str,
+    *,
+    complete_only: bool,
+    start: datetime | None = None,
+    end: datetime | None = None,
 ) -> pl.DataFrame:
     """`load_gallery_images`' rows in one of the `GALLERY_LIGHTING`s; with
     `complete_only`, only those fully downlinked (see `_is_partial`) and
-    fully captured."""
+    fully captured; and with `start` and/or `end`, only those captured
+    between them (inclusive), which leaves out the undated."""
     keep = GALLERY_LIGHTING[lighting].fill_null(value=False)
+    if start is not None:
+        keep &= (pl.col("file_timestamp") >= start).fill_null(value=False)
+    if end is not None:
+        keep &= (pl.col("file_timestamp") <= end).fill_null(value=False)
     if complete_only:
         keep &= (
             pl.col("is_complete").fill_null(value=False)

@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import tyro
+from dotenv import load_dotenv
 from fastapi.responses import RedirectResponse
 from nicegui import app, ui
 
@@ -44,6 +45,8 @@ from .downlinked_files_page import (
 from .export_page import build_export_page
 from .export_raw import register_raw_export_route
 from .file_reassembler_page import build_file_reassembler_page
+from .image_map import register_image_map_routes
+from .image_map_page import IMAGE_MAP_PATH, build_image_map_page
 from .mpi_data_page import build_mpi_data_page, register_mpi_thumbnail_route
 from .mpi_strip_view import MPI_VIS_PATH, build_mpi_vis_page, vis_page_url
 from .nav_pipeline_indicator import build_nav_pipeline_indicator
@@ -83,6 +86,7 @@ NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         (
             ("Files", SATELLITE_FILES_PATH),
             ("Image Gallery", IMAGE_GALLERY_PATH),
+            ("Image Map", IMAGE_MAP_PATH),
             ("File Reassembler", "/file-reassembler"),
         ),
     ),
@@ -247,6 +251,11 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
         _nav()
         build_image_gallery_page(args.data_dir)
 
+    @ui.page(IMAGE_MAP_PATH, title=_page_title(IMAGE_MAP_PATH))
+    def image_map_page() -> None:
+        _nav()
+        build_image_map_page(args.data_dir)
+
     @ui.page("/file-reassembler", title=_page_title("/file-reassembler"))
     def file_reassembler_page() -> None:
         _nav()
@@ -278,11 +287,13 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
     register_raw_export_route(app, args.data_dir)
     register_preview_image_route(app)
     register_downlinked_file_routes(app, args.data_dir)
+    register_image_map_routes(app, args.data_dir)
     register_mpi_thumbnail_route(app, args.data_dir)
 
 
 def main() -> None:
     """Entry point: parse CLI args, build pages, and start the NiceGUI server."""
+    load_dotenv()  # CARTO_API_KEY, when run outside docker compose
     args = tyro.cli(Args)
     ensure_iers_tables()
     _build_pages(args)

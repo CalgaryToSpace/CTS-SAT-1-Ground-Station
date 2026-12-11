@@ -207,3 +207,29 @@ def test_preview_enhance(tmp_path: Path) -> None:
     # Too damaged to enhance: served as-is.
     broken = client.get(downlinked_files.file_preview_url("b", enhance=True))
     assert broken.content == b"\xff\xd8 not decodable"
+
+
+def test_gallery_time_range() -> None:
+    images = pl.DataFrame(
+        {
+            "file_key": ["early", "middle", "late", "undated"],
+            "file_timestamp": [
+                datetime(2026, 12, 1, tzinfo=UTC),
+                datetime(2026, 12, 5, tzinfo=UTC),
+                datetime(2026, 12, 9, tzinfo=UTC),
+                None,
+            ],
+        }
+    )
+
+    def keys(**period: datetime | None) -> list[str]:
+        return downlinked_files.filter_gallery_images(
+            images, "All", complete_only=False, **period
+        )["file_key"].to_list()
+
+    assert keys() == ["early", "middle", "late", "undated"]
+    # Inclusive at both ends; a bound leaves out the undated.
+    start, end = datetime(2026, 12, 5, tzinfo=UTC), datetime(2026, 12, 9, tzinfo=UTC)
+    assert keys(start=start) == ["middle", "late"]
+    assert keys(end=start) == ["early", "middle"]
+    assert keys(start=start, end=end) == ["middle", "late"]
