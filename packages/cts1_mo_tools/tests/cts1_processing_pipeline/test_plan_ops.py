@@ -3,6 +3,7 @@ import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from unittest.mock import ANY
 
 import openpyxl
@@ -502,6 +503,25 @@ def test_place_photo_rows() -> None:
     assert len(rows) == 5  # Target, mode 7, setup, capture, mode 6.
     assert rows[0]["telecommand"].startswith(
         "CTS1+adcs_set_tracking_controller_target_reference(-113.50,53.32,"
+    )
+
+    def mode_lead(rows: list[dict[str, Any]]) -> float:
+        mode, capture = (parse_stored_time(r["tsexec_start"]) for r in rows[1:4:2])
+        return (capture - mode).total_seconds()
+
+    assert mode_lead(rows) == 300  # The default.
+    assert (
+        mode_lead(
+            place_photo_rows(
+                TLE.to_satkit(),
+                start,
+                start + timedelta(days=1),
+                latitude_deg=53.5,
+                longitude_deg=-113.5,
+                mode_lead_sec=60,
+            )
+        )
+        == 60
     )
     with pytest.raises(ValueError, match="never sees"):
         place_photo_rows(
