@@ -149,3 +149,74 @@ def test_night_images_go_on_the_ground_when_asked() -> None:
     assert ground[1] == day[1] == 0.0
     assert "ground=1" in image_map.image_map_overlay_url("k", night_on_ground=True)
     assert "ground" not in image_map.image_map_overlay_url("k")
+
+
+def test_magnetic_grid_lines() -> None:
+    pole = image_map.DIPOLE_POLE_LAT_LON_DEG
+    lines = [
+        ("lat", -60),
+        ("lat", 0),
+        ("lat", 60),
+        ("lon", -90),
+        ("lon", 0),
+        ("lon", 120),
+    ]
+    for (axis, value), segments in image_map.grid_lines("mercator", lines, pole):
+        for segment in segments:  # split at the antimeridian
+            assert np.all(np.abs(np.diff(np.array(segment)[:, 1])) < 180)
+        about = np.array(
+            [
+                image_map.lat_lon_about_pole_deg(lat, lon, pole)
+                for lat, lon in np.concatenate(segments)
+            ]
+        )
+        assert np.allclose(about[:, 0 if axis == "lat" else 1], value, atol=1e-6)
+    ((_, (arctic_80,)),) = image_map.grid_lines("arctic", [("lat", 80)], pole)
+    north, east = np.array(arctic_80).T
+    lat, _ = image_map.polar_lat_lon_deg(east, north, "arctic")
+    assert np.all(lat > 70)
+
+
+def test_magnetic_coordinates_follow_the_mag_convention() -> None:
+    pole = image_map.DIPOLE_POLE_LAT_LON_DEG
+    assert np.allclose(image_map.lat_lon_about_pole_deg(*pole, pole)[0], 90)
+    # Longitude 0 is on the meridian through both poles, toward the Americas.
+    lat, lon = image_map.lat_lon_about_pole_deg(0.0, pole[1], pole)
+    assert np.isclose(lon, 0, atol=1e-6)
+    assert np.isclose(lat, 90 - pole[0])
+
+
+def test_geographic_grid_lines_are_the_usual_ones() -> None:
+    pole = image_map.GEOGRAPHIC_POLE_LAT_LON_DEG
+    lines = dict(image_map.grid_lines("mercator", [("lat", 45), ("lon", -100)], pole))
+    lat45 = np.concatenate(lines["lat", 45])
+    assert np.allclose(lat45[:, 0], 45)
+    assert np.ptp(lat45[:, 1]) >= 358  # all the way round
+    meridian = np.concatenate(lines["lon", -100])
+    assert np.allclose(meridian[:, 1], -100)
+    assert np.allclose([meridian[:, 0].min(), meridian[:, 0].max()], [-80, 80])
+
+
+def test_grid_lines_get_closer_when_zoomed_in() -> None:
+    pole = image_map.DIPOLE_POLE_LAT_LON_DEG
+    calgary = (51.0, -114.1)
+
+    def lats(view: set[tuple[str, int]]) -> set[int]:
+        return {v for axis, v in view if axis == "lat"}
+
+    def lons(view: set[tuple[str, int]]) -> set[int]:
+        return {v for axis, v in view if axis == "lon"}
+
+    wide = image_map.lines_in_view("mercator", calgary, 3, pole)
+    assert lats(wide) == set(range(-80, 81, 10))
+    assert lons(wide) == set(range(-150, 181, 30))
+    close = image_map.lines_in_view("mercator", calgary, 8, pole)
+    assert {57, 58, 59} <= lats(close)  # Calgary is about 58 deg magnetic
+    assert lats(close) == set(range(min(lats(close)), 81))  # every 1, up to 80
+    assert len(lons(close)) == 51
+    assert lats(image_map.lines_in_view("arctic", (0.0, 0.0), 0, pole)) == set(
+        range(10, 81, 10)
+    )
+    assert lats(image_map.lines_in_view("antarctic", (0.0, 0.0), 0, pole)) == set(
+        range(-80, -9, 10)
+    )
