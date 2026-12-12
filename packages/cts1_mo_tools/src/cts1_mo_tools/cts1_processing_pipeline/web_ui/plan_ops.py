@@ -1071,51 +1071,84 @@ def downlink_all_rows(  # noqa: PLR0913
     max_repeats: int = 10,
 ) -> list[dict[str, Any]]:
     """An Interval row per bulk downlink `(target, bytes it sends)`, as
-    `downlink_targets` gives them,
-    one after another between `start` and `end`, `gap_sec` apart, each only
-    while at least `min_stations` of `schedule`'s `(station_id, start, end)`
-    observations are listening throughout, and repeated as often as
-    `repeats_needed` says for the stations listening (by their `scores`).
-    A target that doesn't fit before the listening drops makes way for the
-    next one that does; targets that never fit are left out.
+    `downlink_targets` gives them, between `start` and `end`, `gap_sec`
+    apart, each only while at least `min_stations` of `schedule`'s
+    `(station_id, start, end)` observations are listening throughout, and
+    repeated as often as `repeats_needed` says for the stations listening (by
+    their `scores`). The best listening is filled first -- the times all the
+    stations listening are least likely to miss a packet (by their `scores`) --
+    with the first targets. A target that doesn't fit there makes way for the
+    next one that does; targets that never fit are left out. In time order.
     """
     events = sorted({_ceil_second(t) for _, a, b in schedule for t in (a, b)})
+
+    def listening_at(t: datetime) -> list[int]:
+        return [s for s, a, b in schedule if a <= t < b]
+
+    def miss_chance(t: datetime) -> float:
+        """Of one packet, by every station listening at `t`."""
+        return math.prod(
+            1 - scores.get(s, UNSCORED_STATION_SCORE) for s in listening_at(t)
+        )
+
+    # Each stretch with the same stations listening starts at one of these.
+    stretches = sorted(
+        (
+            t
+            for t in {_ceil_second(start), *events}
+            if start <= t < end and len(listening_at(t)) >= min_stations
+        ),
+        key=lambda t: (miss_chance(t), t),
+    )
     queue = list(targets)
     rows: list[dict[str, Any]] = []
-    t = _ceil_second(start)
-    while queue and t < end:
-        listening = [s for s, a, b in schedule if a <= t < b]
-        for target, length in queue if len(listening) >= min_stations else []:  # noqa: B007 -- used after the break
-            interval = downlink_interval_sec(length)
-            # shortcut: repeats are for the stations listening at the start,
-            # some of whom may stop sooner; fine while min_stations is high.
-            repeats = repeats_needed(
-                (scores.get(s, UNSCORED_STATION_SCORE) for s in listening),
-                math.ceil(length / BULK_PACKET_BYTES),
-                min_repeats,
-                max_repeats,
-            )
-            done = t + timedelta(seconds=repeats * interval)
-            staying = sum(1 for _, a, b in schedule if a <= t and done <= b)
-            if done <= end and staying >= min_stations:
+    busy: list[tuple[datetime, datetime]] = []  # Placed downlinks, gap after included.
+    for t in stretches:
+        stretch_end = next((e for e in events if e > t), end)
+        while queue and t < stretch_end:
+            if inside := next((b for a, b in busy if a <= t < b), None):
+                t = inside  # noqa: PLW2901 -- past a downlink already placed.
+                continue
+            next_busy = min((a for a, _ in busy if a > t), default=None)
+            listening = listening_at(t)
+            for target, length in queue if len(listening) >= min_stations else []:  # noqa: B007 -- used after the break
+                interval = downlink_interval_sec(length)
+                # shortcut: repeats are for the stations listening at the start,
+                # some of whom may stop sooner; fine while min_stations is high.
+                repeats = repeats_needed(
+                    (scores.get(s, UNSCORED_STATION_SCORE) for s in listening),
+                    math.ceil(length / BULK_PACKET_BYTES),
+                    min_repeats,
+                    max_repeats,
+                )
+                done = t + timedelta(seconds=repeats * interval)
+                staying = sum(1 for _, a, b in schedule if a <= t and done <= b)
+                if (
+                    done <= end
+                    and (
+                        next_busy is None
+                        or done + timedelta(seconds=gap_sec) <= next_busy
+                    )
+                    and staying >= min_stations
+                ):
+                    break
+            else:  # Nothing fits here: on to the next best stretch.
                 break
-        else:  # Nothing fits now: wait for the stations listening to change.
-            t = next((e for e in events if e > t), end)
-            continue
-        rows.append(
-            {
-                "mode": "Interval",
-                "tsexec_start": format_time(t),
-                "tsexec_end": format_time(done - timedelta(seconds=interval)),
-                "interval": f"{interval} sec",
-                "telecommand": BULK_DOWNLINK_COMMAND.format(target=target),
-                "repeat": "",
-                "random": "",
-            }
-        )
-        queue.remove((target, length))
-        t = done + timedelta(seconds=gap_sec)
-    return rows
+            rows.append(
+                {
+                    "mode": "Interval",
+                    "tsexec_start": format_time(t),
+                    "tsexec_end": format_time(done - timedelta(seconds=interval)),
+                    "interval": f"{interval} sec",
+                    "telecommand": BULK_DOWNLINK_COMMAND.format(target=target),
+                    "repeat": "",
+                    "random": "",
+                }
+            )
+            queue.remove((target, length))
+            busy.append((t, done + timedelta(seconds=gap_sec)))
+            t = done + timedelta(seconds=gap_sec)  # noqa: PLW2901
+    return sorted(rows, key=lambda r: r["tsexec_start"])
 
 
 def _camera_mode(sun_elevation_deg: float) -> str:
