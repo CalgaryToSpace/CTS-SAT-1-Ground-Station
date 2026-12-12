@@ -144,7 +144,7 @@ def _nav_item(label: str, path: str, *, indent: bool = False) -> None:
 def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
     users_file = args.plan_ops_users_file or args.data_dir / USERS_FILENAME
 
-    def _nav() -> None:
+    def _nav(*, sign_in_link: bool = False) -> None:
         # Remembered per-browser (see STORAGE_SECRET) so a toggle sticks
         # across page navigations and later visits; defaults to light for a
         # browser that's never set a preference.
@@ -202,7 +202,7 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
                             _nav_item(label, path)
             ui.space()
             build_nav_pipeline_indicator(args.data_dir)
-            build_nav_user(users_file)
+            build_nav_user(users_file, sign_in_link=sign_in_link)
             ui.button(icon="dark_mode", on_click=_toggle_dark).props(
                 "flat round dense color=white"
             ).bind_icon_from(
@@ -267,7 +267,7 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
 
     @ui.page("/overpasses", title=_page_title("/overpasses"))
     def overpasses_page() -> None:
-        _nav()
+        _nav(sign_in_link=True)  # Signing in shows its plan columns.
         build_overpasses_page(args.data_dir, users_file)
 
     @ui.page("/pipeline-status", title=_page_title("/pipeline-status"))

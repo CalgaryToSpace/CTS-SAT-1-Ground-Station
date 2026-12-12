@@ -27,9 +27,12 @@ def signed_in_user(users_file: Path) -> str | None:
     return user if user in plan_ops.load_users(users_file) else None
 
 
-def build_nav_user(users_file: Path) -> None:
-    """The navbar's user and sign-out button -- or a link to sign in."""
+def build_nav_user(users_file: Path, *, sign_in_link: bool) -> None:
+    """The navbar's user and sign-out button -- or, signed out, a link to sign
+    in if `sign_in_link` (else nothing)."""
     if (user := signed_in_user(users_file)) is None:
+        if not sign_in_link:
+            return
         ui.button("Sign in", icon="login").props(
             f'flat dense no-caps color=white href="{plan_ops.PLAN_OPS_PATH}"'
         )
