@@ -957,8 +957,10 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         ],
                         rows=[],
                     )
-                    .props("dense flat")
+                    .props("dense flat virtual-scroll")
                     .classes("w-full")
+                    # Max, not fixed like the other tabs': short recipes stay short.
+                    .style("max-height: 20rem")
                 )
             with ui.tab_panel(windows_tab):
                 ui.label(
