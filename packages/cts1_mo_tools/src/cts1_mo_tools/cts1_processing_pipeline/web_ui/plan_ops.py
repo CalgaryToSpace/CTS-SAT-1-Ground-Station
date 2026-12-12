@@ -30,6 +30,7 @@ __all__ = [
     "load_satnogs_windows",
     "load_users",
     "missing_chunk_targets",
+    "parse_places",
     "pass_key",
     "pass_notes_comment",
     "place_photo_rows",
@@ -53,6 +54,7 @@ import json
 import math
 import re
 import sqlite3
+from collections import Counter
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -93,7 +95,7 @@ from cts1_mo_tools.cts1_spreadsheet_to_agenda import (
 from cts1_mo_tools.time_str import duration_str
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable
+    from collections.abc import Callable, Generator, Iterable, Sequence
     from pathlib import Path
 
     import satkit as sk
@@ -712,6 +714,11 @@ CAMERA_SETUP_COMMAND: Final = "CTS1+camera_setup()"
 CAMERA_FILENAME_FORMAT: Final = (
     "camera/%Y-%m/%Y-%m-%d_%H%M%SZ.jpg"  # As cts1_plan_mpi_ops.
 )
+CAMERA_DAILY_FILENAME_FORMAT: Final = "camera/%Y-%m-%d/%Y-%m-%d_%H%M%SZ.jpg"
+"""The option of a new folder per UTC day, made by `_add_make_directory_rows`."""
+MAKE_DIRECTORY_REPEATS: Final = 3
+"""fs_make_directory before each of a folder's first this many captures, in
+case one's missed."""
 
 
 def load_incomplete_files(data_dir: Path) -> pl.DataFrame:
@@ -1159,6 +1166,10 @@ def _camera_mode(sun_elevation_deg: float) -> str:
     return "m" if sun_elevation_deg >= -6 else "n"  # noqa: PLR2004 -- civil twilight
 
 
+_LIGHTING_NAMES: Final = {"d": "day", "m": "twilight", "n": "night"}
+"""The place's lighting, by `_camera_mode`'s mode for it."""
+
+
 @dataclass(frozen=True, slots=True)
 class _Capture:
     at: datetime
@@ -1185,6 +1196,7 @@ def _tracking_pass_rows(
     captures: list[_Capture],
     sunlit_after: Callable[[datetime], datetime],
     timing: _Timing,
+    filename_format: str = CAMERA_FILENAME_FORMAT,
 ) -> list[dict[str, Any]]:
     """One pass of tracked photos: the first target, tracking mode, then a
     setup and capture each (each next target just after the capture before),
@@ -1206,7 +1218,7 @@ def _tracking_pass_rows(
                     f"Aim at {c.about}",
                 )
             )
-        location = c.at.strftime(CAMERA_FILENAME_FORMAT)
+        location = c.at.strftime(filename_format)
         rows.append(
             (
                 c.at - timing.setup_lead_sec * s,
@@ -1232,6 +1244,33 @@ def _tracking_pass_rows(
         {"mode": "Single", "tsexec_start": format_time(t), "telecommand": c, "notes": n}
         for t, c, n in rows
     ]
+
+
+def _add_make_directory_rows(
+    rows: list[dict[str, Any]], lead_sec: float
+) -> list[dict[str, Any]]:
+    """`rows`, with an fs_make_directory of its folder `lead_sec` before each
+    of a folder's first `MAKE_DIRECTORY_REPEATS` captures."""
+    made: Counter[str] = Counter()
+    added: list[dict[str, Any]] = []
+    for r in rows:
+        if not r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX):
+            continue
+        location = r["telecommand"].removeprefix(mpi_ops.CAMERA_CAPTURE_PREFIX)
+        folder = location.split(";", 1)[0].rsplit("/", 1)[0]
+        made[folder] += 1
+        if made[folder] <= MAKE_DIRECTORY_REPEATS:
+            at = parse_stored_time(r["tsexec_start"]) - timedelta(seconds=lead_sec)
+            added.append(
+                {
+                    "mode": "Single",
+                    "tsexec_start": format_time(at),
+                    "telecommand": f"CTS1+fs_make_directory({folder})",
+                    "notes": f"Make {folder} ({made[folder]} of "
+                    f"{MAKE_DIRECTORY_REPEATS}, in case one's missed)",
+                }
+            )
+    return sorted(rows + added, key=lambda r: r["tsexec_start"])
 
 
 def _check_tracking_rows(rows: list[dict[str, Any]], min_gap_sec: float) -> None:
@@ -1306,6 +1345,7 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
     night_sun_elevation_deg: float = -12,
     merge_gap_sec: float = 60,
     setup_lead_sec: float = 30,
+    daily_folders: bool = False,
 ) -> list[dict[str, Any]]:
     """Tracked photos of the aurora/STEVE right under the satellite: on each
     nighttime crossing of `regions` (as `cts1_plan_mpi_ops` defines them; night
@@ -1313,13 +1353,17 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
     `every_sec` while inside, each aimed at the sub-satellite point at its
     region's emission height (`pointing.EMISSION_HEIGHT_KM`), its camera setup
     `setup_lead_sec` before it. Crossings under `merge_gap_sec` apart, or in
-    the same eclipse, are one pass.
+    the same eclipse, are one pass. With `daily_folders`, photos go in a new
+    folder per UTC day (`_add_make_directory_rows` makes it).
 
     Raises:
         ValueError: If `every_sec` is too short for the setup lead, or commands
             would be too close (see `_check_tracking_rows`).
     """
     timing = _Timing(setup_lead_sec=setup_lead_sec)
+    filename_format = (
+        CAMERA_DAILY_FILENAME_FORMAT if daily_folders else CAMERA_FILENAME_FORMAT
+    )
     shortest = setup_lead_sec + timing.retarget_after_sec + timing.min_gap_sec
     if every_sec < shortest:
         msg = (
@@ -1398,10 +1442,39 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
                 )
             t += timedelta(seconds=every_sec)
         if captures:
-            rows.extend(_tracking_pass_rows(captures, sunlit_after, timing))
+            rows.extend(
+                _tracking_pass_rows(captures, sunlit_after, timing, filename_format)
+            )
     rows.sort(key=lambda r: r["tsexec_start"])
+    if daily_folders:
+        rows = _add_make_directory_rows(rows, timing.min_gap_sec)
     _check_tracking_rows(rows, timing.min_gap_sec)
     return rows
+
+
+def parse_places(text: str) -> list[tuple[float, float, float]]:
+    """Places pasted one per line (from a spreadsheet, or typed): latitude,
+    longitude and optional height (m), split by tabs, commas, semicolons or
+    spaces. Blank lines are skipped.
+
+    Raises:
+        ValueError: On a line that isn't 2 or 3 numbers in range.
+    """
+    places: list[tuple[float, float, float]] = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            nums = [float(x) for x in re.split(r"[\s,;]+", line.strip())]
+        except ValueError:
+            nums = []
+        if len(nums) not in {2, 3} or not (
+            -90 <= nums[0] <= 90 and -180 <= nums[1] <= 180  # noqa: PLR2004
+        ):
+            msg = f"Line {n} isn't latitude, longitude[, height m]: {line.strip()!r}"
+            raise ValueError(msg)
+        places.append((nums[0], nums[1], nums[2] if len(nums) == 3 else 0))  # noqa: PLR2004
+    return places
 
 
 def place_photo_rows(  # noqa: PLR0913
@@ -1409,24 +1482,83 @@ def place_photo_rows(  # noqa: PLR0913
     start: datetime,
     end: datetime,
     *,
-    latitude_deg: float,
-    longitude_deg: float,
-    height_m: float = 0,
-    look_angle_deg: float = 0,
+    places: Sequence[tuple[float, float, float, float]],
     tolerance_deg: float = 5,
     mode_lead_sec: float = 300,
+    daily_folders: bool = False,
+) -> list[dict[str, Any]]:
+    """A tracked photo of each of `places` (geodetic latitude, longitude,
+    height in m above the ellipsoid, and look angle off nadir), in the order
+    given: each planned (as `_place_photo_rows`) from after the one before's
+    last command. With
+    `daily_folders`, as `region_photo_rows`.
+
+    Raises:
+        ValueError: If there are no places, or the satellite never sees one.
+    """
+    if not places:
+        msg = "No places given."
+        raise ValueError(msg)
+    timing = _Timing(mode_lead_sec=mode_lead_sec)
+    filename_format = (
+        CAMERA_DAILY_FILENAME_FORMAT if daily_folders else CAMERA_FILENAME_FORMAT
+    )
+    rows: list[dict[str, Any]] = []
+    for lat, lon, height, look_angle_deg in places:
+        after = (
+            parse_stored_time(rows[-1]["tsexec_start"])
+            + timedelta(seconds=timing.min_gap_sec)
+            if rows
+            else start
+        )
+        try:
+            rows += _place_photo_rows(
+                tle,
+                after,
+                end,
+                latitude_deg=lat,
+                longitude_deg=lon,
+                height_m=height,
+                look_angle_deg=look_angle_deg,
+                tolerance_deg=tolerance_deg,
+                timing=timing,
+                filename_format=filename_format,
+            )
+        except ValueError as exc:
+            msg = f"({lat:g}, {lon:g}): {exc}"
+            raise ValueError(msg) from exc
+    if daily_folders:
+        rows = _add_make_directory_rows(rows, timing.min_gap_sec)
+    _check_tracking_rows(rows, timing.min_gap_sec)
+    return rows
+
+
+def _place_photo_rows(  # noqa: PLR0913
+    tle: sk.TLE,
+    start: datetime,
+    end: datetime,
+    *,
+    latitude_deg: float,
+    longitude_deg: float,
+    height_m: float,
+    look_angle_deg: float,
+    tolerance_deg: float,
+    timing: _Timing,
+    filename_format: str,
 ) -> list[dict[str, Any]]:
     """A tracked photo of a place (geodetic, `height_m` above the ellipsoid)
     seen `look_angle_deg` off nadir -- larger shows more of Earth's curve, up
     to the horizon (~68 deg), past which there's space. On the first pass
     between `start` and `end` that gets within `tolerance_deg` of it (as the
     satellite approaches), else the pass that gets closest. Point tracking
-    starts `mode_lead_sec` before the capture.
+    starts `timing.mode_lead_sec` before the capture.
 
     Raises:
         ValueError: If the satellite never sees the place in that time.
     """
-    timing = _Timing(mode_lead_sec=mode_lead_sec)
+    if start >= end:
+        msg = "The satellite never sees that place in the time range."
+        raise ValueError(msg)
     times, eph = _ephemeris(tle, start, end, magnetic=False)
     sat = pointing.geodetic_to_ecef_m(
         eph.latitude_deg, eph.longitude_deg, eph.altitude_km * 1000
@@ -1462,10 +1594,12 @@ def place_photo_rows(  # noqa: PLR0913
         ),
         camera_mode=_camera_mode(sun_el),
         about=(
-            f"({latitude_deg:g}, {longitude_deg:g}) at {height_m:g} m, "
-            f"{float(off_nadir[i]):.0f} deg off nadir, Sun {sun_el:.0f} deg up there"
+            f"({latitude_deg:g}, {longitude_deg:g}"
+            f"{f', {height_m:g} m' if height_m else ''}), "
+            f"{float(off_nadir[i]):.0f}° off-nadir, "
+            f"{_LIGHTING_NAMES[_camera_mode(sun_el)]} (Sun {sun_el:.0f}°)"
         ),
     )
-    rows = _tracking_pass_rows([capture], _sunlit_after(tle, times, eph), timing)
-    _check_tracking_rows(rows, timing.min_gap_sec)
-    return rows
+    return _tracking_pass_rows(
+        [capture], _sunlit_after(tle, times, eph), timing, filename_format
+    )

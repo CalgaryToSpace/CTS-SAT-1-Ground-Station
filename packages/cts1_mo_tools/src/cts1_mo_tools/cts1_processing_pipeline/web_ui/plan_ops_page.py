@@ -12,9 +12,10 @@ from __future__ import annotations
 __all__ = ["PLAN_OPS_PATH", "build_plan_ops_page"]
 
 import asyncio
+import re
 from collections import Counter
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 from zoneinfo import ZoneInfo
 
 import polars as pl
@@ -857,6 +858,60 @@ def _time_range(start_text: str, end_text: str) -> tuple[datetime, datetime]:
     return start, end
 
 
+_PHOTO_FOLDERS: Final = {
+    "month": "camera/yyyy-mm/",
+    "day": "camera/yyyy-mm-dd/",
+}
+_PLACES_COLUMNS: Final = [
+    {"name": "n", "label": "#", "field": "n", "align": "right"},
+    {"name": "lat", "label": "Latitude (°)", "field": "lat", "align": "right"},
+    {"name": "lon", "label": "Longitude (°)", "field": "lon", "align": "right"},
+    {"name": "height", "label": "Height (m)", "field": "height", "align": "right"},
+    {
+        "name": "look",
+        "label": "Forward off-nadir (°)",
+        "field": "look",
+        "align": "right",
+    },
+    {
+        "name": "off_nadir",
+        "label": "Est. off-nadir (°)",
+        "field": "off_nadir",
+        "align": "right",
+    },
+    {"name": "at", "label": "Photo at (UTC)", "field": "at", "align": "left"},
+    {
+        "name": "brightness",
+        "label": "Brightness",
+        "field": "brightness",
+        "align": "left",
+    },
+]
+# Compact outlined boxes, so they read as editable yet keep rows short.
+_LOOK_CELL_SLOT: Final = r"""
+<q-td :props="props">
+  <q-input outlined dense hide-bottom-space type="number" min="0" max="90"
+    debounce="600" input-class="text-right" suffix="°"
+    style="width: 6.5rem; display: inline-block" :model-value="props.row.look"
+    @update:model-value="v => $parent.$emit(
+      'edit', {n: props.row.n, field: 'look', v: v})" />
+</q-td>
+"""
+_BRIGHTNESS_CELL_SLOT: Final = r"""
+<q-td :props="props">
+  <q-select outlined dense options-dense hide-bottom-space emit-value map-options
+    style="width: 9.5rem" :model-value="props.row.brightness"
+    :options="[{label: 'auto (' + props.row.auto + ')', value: 'auto'},
+      {label: 'd (day)', value: 'd'}, {label: 'm (twilight)', value: 'm'},
+      {label: 'n (night)', value: 'n'}]"
+    @update:model-value="v => $parent.$emit(
+      'edit', {n: props.row.n, field: 'brightness', v: v})" />
+</q-td>
+"""
+"""camera_capture_v2's mode per place; auto's (by the Sun's elevation there)
+shown once counted."""
+
+
 def _open_autopopulate(  # noqa: C901, PLR0915
     data_dir: Path,
     store: plan_ops.PlanOpsStore,
@@ -1134,33 +1189,33 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     night_sun = ui.number(
                         "Night: Sun below (deg)", value=-12, max=0
                     ).classes("flex-1")
+                    photo_folder = ui.select(
+                        _PHOTO_FOLDERS, value="day", label="Folder"
+                    ).tooltip(
+                        "camera/yyyy-mm-dd/ gets an fs_make_directory 5 s before "
+                        "each of its first 3 photos"
+                    )
             with ui.tab_panel(place_photo_tab):
                 ui.label(
-                    "One tracked photo of a place, on the first pass in the time "
-                    "range that sees it at about the look angle (else the "
-                    "closest). Its notes say the angle it gets."
+                    "A tracked photo of each place, in order: on the first pass "
+                    "(after the last place's) that sees it at about its forward "
+                    "off-nadir angle on approach (else the closest)."
                 ).classes("text-sm")
                 with ui.row().classes("w-full gap-4 no-wrap"):
-                    place_lat = (
-                        ui.number(
-                            "Geodetic latitude (deg)", value=53.5, min=-90, max=90
+                    places = (
+                        ui.textarea(
+                            "Places: latitude, longitude[, height m] per line",
+                            value="53.5, -113.5, 0",
                         )
                         .classes("flex-1")
+                        .props("autogrow")
                         .tooltip(
-                            "WGS84, as on maps and GPS -- converted to the geocentric "
-                            "latitude the command takes"
-                        )
-                    )
-                    place_lon = ui.number(
-                        "Geodetic longitude (deg)", value=-113.5, min=-180, max=180
-                    ).classes("flex-1")
-                    place_height = (
-                        ui.number("Height above WGS84 ellipsoid (m)", value=0)
-                        .classes("flex-1")
-                        .tooltip(
-                            "Not sea level: the ellipsoid is within about 100 m "
-                            "of it (sea level at Edmonton is ~16 m below it). "
-                            "E.g. 110000 for green aurora."
+                            "Paste columns from a spreadsheet, or type; tabs, "
+                            "commas or spaces between. Geodetic (WGS84, as on maps "
+                            "and GPS). Height above the WGS84 ellipsoid, not sea "
+                            "level (Edmonton's sea level is ~16 m below it); e.g. "
+                            "110000 for green aurora. Planned in this order, each "
+                            "after the one before."
                         )
                     )
                     place_mode_lead = (
@@ -1178,17 +1233,31 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         )
                     )
                 with ui.row().classes("w-full gap-4 no-wrap items-center"):
-                    ui.label("Look angle (deg)").classes("text-sm")
-                    look_angle = (
-                        ui.slider(min=0, max=70, step=1, value=0)
-                        .classes("w-48")
-                        .props("label-always")
+                    place_folder = ui.select(
+                        _PHOTO_FOLDERS, value="month", label="Folder"
+                    ).tooltip(
+                        "camera/yyyy-mm-dd/ gets an fs_make_directory 5 s before "
+                        "each of its first 3 photos"
                     )
-                    ui.label(
-                        "off straight down: 0 = overhead, "
-                        f"~{pointing.horizon_off_nadir_deg(500):.0f} = the horizon "
-                        "(Earth's curve and space behind)"
-                    ).classes("text-sm")
+                places_error = ui.label().classes("text-sm text-negative")
+                place_table = (
+                    ui.table(columns=_PLACES_COLUMNS, rows=[], row_key="n")
+                    .classes("w-full")
+                    .props("dense flat bordered hide-bottom")
+                )
+                place_table.add_slot("body-cell-brightness", _BRIGHTNESS_CELL_SLOT)
+                place_table.add_slot("body-cell-look", _LOOK_CELL_SLOT)
+                ui.label(
+                    "As parsed. Forward "
+                    "off-nadir: the angle off straight down to aim for while "
+                    "the satellite approaches the place (forward-looking): 0 "
+                    f"= overhead, ~{pointing.horizon_off_nadir_deg(500):.0f} "
+                    "= the horizon (Earth's curve and space behind). Est. "
+                    "off-nadir: what the planner's chosen pass gets (the "
+                    "closest pass, if none gets within 5°). Brightness: auto "
+                    "is by the Sun's elevation at the place (up = d, to -6° "
+                    "= m, else n)."
+                ).classes("text-xs text-grey-7")
         count = ui.label().classes("text-sm")
 
         def _on(tab: ui.tab) -> bool:
@@ -1283,7 +1352,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 }
             return scores
 
-        async def _build() -> list[dict[str, Any]]:  # noqa: PLR0911 -- one per tab
+        async def _build() -> list[dict[str, Any]]:  # noqa: C901, PLR0911 -- one per tab
             """The rows Populate adds, for the current tab and inputs."""
             if _on(recipe_tab):
                 if (r := recipes.get(recipe.value or "")) is None:
@@ -1346,6 +1415,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     every_sec=float(photo_every.value or 60),
                     night_sun_elevation_deg=float(night_sun.value or 0),
                     setup_lead_sec=float(photo_setup_lead.value or 0),
+                    daily_folders=photo_folder.value == "day",
                 )
             else:
                 rows = await run.io_bound(
@@ -1353,12 +1423,38 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     tle,
                     start,
                     end,
-                    latitude_deg=float(place_lat.value or 0),
-                    longitude_deg=float(place_lon.value or 0),
-                    height_m=float(place_height.value or 0),
-                    look_angle_deg=float(look_angle.value or 0),
+                    places=[
+                        (r["lat"], r["lon"], r["height"], r["look"])
+                        for r in place_table.rows
+                    ],
                     mode_lead_sec=float(place_mode_lead.value or 0),
+                    daily_folders=place_folder.value == "day",
                 )
+                captures = [
+                    r
+                    for r in rows or []
+                    if r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX)
+                ]
+                # One per place, in order. Each command ends ";<mode>)": show
+                # auto's, then override it.
+                if len(captures) == len(place_table.rows):
+                    changed = False
+                    for c, p in zip(captures, place_table.rows, strict=True):
+                        # As _place_photo_rows' notes put it.
+                        got = re.search(r"(\d+)° off-nadir", c["notes"])
+                        shown = {
+                            "auto": c["telecommand"][-2],
+                            "at": c["tsexec_start"],
+                            "off_nadir": f"≈{got[1]}" if got else "",
+                        }
+                        changed |= any(p[k] != v for k, v in shown.items())
+                        p.update(shown)
+                        if p["brightness"] != "auto":
+                            c["telecommand"] = (
+                                f"{c['telecommand'][:-2]}{p['brightness']})"
+                            )
+                    if changed:  # Else leave be: a refresh closes an open edit.
+                        place_table.update()
             return rows or []
 
         def _summary(rows: list[dict[str, Any]]) -> str:
@@ -1383,9 +1479,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             if _on(region_photo_tab):
                 return f"🪄 Aurora/STEVE: {pics} photo(s)"
             if _on(place_photo_tab):
-                return (
-                    f"🪄 Photo of a place: {float(place_lat.value or 0):.2f}°, "
-                    f"{float(place_lon.value or 0):.2f}°"
+                return "🪄 Photo of a place: " + "; ".join(
+                    f"{r['lat']:.2f}°, {r['lon']:.2f}°" for r in place_table.rows
                 )
             return ""
 
@@ -1494,13 +1589,57 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             photo_every,
             photo_setup_lead,
             night_sun,
-            place_lat,
-            place_lon,
-            place_height,
+            photo_folder,
             place_mode_lead,
-            look_angle,
+            place_folder,
         ):
             element.on_value_change(_count)
+
+        picks: dict[tuple[float, float, float], dict[str, Any]] = {}
+        """Look angle and brightness set per place, kept as the text's edited."""
+
+        def _parse_places() -> None:
+            try:
+                parsed = plan_ops.parse_places(places.value or "")
+                places_error.text = ""
+            except ValueError as exc:
+                parsed, places_error.text = [], str(exc)
+            place_table.rows = [
+                {
+                    "n": n,
+                    "lat": lat,
+                    "lon": lon,
+                    "height": height,
+                    "at": "",
+                    "off_nadir": "",
+                    "auto": "?",
+                    "look": 0,
+                    "brightness": "auto",
+                }
+                | picks.get((lat, lon, height), {})
+                for n, (lat, lon, height) in enumerate(parsed, 1)
+            ]
+            place_table.update()
+
+        async def _edit_place(e: GenericEventArguments) -> None:
+            row = place_table.rows[e.args["n"] - 1]
+            v = e.args["v"]
+            if e.args["field"] == "look":
+                try:
+                    v = min(max(float(v), 0), 90)
+                except (TypeError, ValueError):
+                    v = 0
+            row[e.args["field"]] = v
+            picks.setdefault((row["lat"], row["lon"], row["height"]), {})[
+                e.args["field"]
+            ] = v
+            place_table.update()
+            await _count()
+
+        place_table.on("edit", _edit_place)
+        _parse_places()
+        places.on_value_change(_parse_places)
+        places.on_value_change(_count)
         ui.timer(0, _count, once=True)
 
         with ui.row():
