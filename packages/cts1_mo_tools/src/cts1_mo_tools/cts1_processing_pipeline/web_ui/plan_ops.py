@@ -34,6 +34,7 @@ __all__ = [
     "load_satnogs_windows",
     "load_users",
     "missing_chunk_targets",
+    "note_editable",
     "parse_places",
     "pass_key",
     "pass_notes_comment",
@@ -140,6 +141,21 @@ AGENDA_LOCK_VALUES: Final = (
 """The picklist for a pass's `agenda_lock` note; unset reads as the first.
 Every other value locks the pass's agenda: its commands and other notes."""
 AGENDA_SENT: Final = "Locked - As Sent"
+
+
+def note_editable(field: str, agenda_lock: str) -> bool:
+    """Whether a pass's note `field` can be changed under its `agenda_lock`:
+    the lock itself always; who uplinks and approves it, while in review or
+    waiting to go.
+    """
+    return (
+        field == "agenda_lock"
+        or not is_locked(agenda_lock)
+        or (
+            agenda_lock in {"Locked - Pending Review", "Locked - Ready to Send"}
+            and field in {"uplinker", "approved_by"}
+        )
+    )
 
 
 def is_locked(agenda_lock: str) -> bool:
@@ -504,7 +520,7 @@ class PlanOpsStore:
             lock = conn.execute(
                 "SELECT agenda_lock FROM pass_notes WHERE uplink_aos = ?", (uplink_aos,)
             ).fetchone()
-            if field != "agenda_lock" and lock and is_locked(lock[0]):
+            if lock and not note_editable(field, lock[0]):
                 raise PlanLockedError(_locked_message(uplink_aos, lock[0]))
             conn.execute(
                 f"INSERT INTO pass_notes (uplink_aos, {field}, updated_by, "  # noqa: S608
@@ -518,8 +534,8 @@ class PlanOpsStore:
 
 def _locked_message(uplink_aos: str, agenda_lock: str) -> str:
     return (
-        f"The {uplink_aos[:16]}Z pass's agenda is {agenda_lock!r} -- set its "
-        f"Agenda lock back to {AGENDA_LOCK_VALUES[0]!r} to change it."
+        f'The {uplink_aos[:16]}Z pass\'s agenda is "{agenda_lock}". Set its '
+        f'Agenda lock back to "{AGENDA_LOCK_VALUES[0]}" to change it.'
     )
 
 

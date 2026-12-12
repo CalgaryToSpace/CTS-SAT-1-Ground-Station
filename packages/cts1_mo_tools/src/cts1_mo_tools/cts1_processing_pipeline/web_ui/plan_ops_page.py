@@ -311,7 +311,7 @@ def _build_planner(  # noqa: C901, PLR0915
             when = age_str(p.aos if p else plan_ops.parse_stored_time(aos))
             with ui.dialog() as dialog, ui.card():
                 ui.label(f"This agenda was sent: its pass's AOS is {when}.")
-                ui.label(f"Unlock it as {value!r}, for everyone?")
+                ui.label(f'Unlock it as "{value}", for everyone?')
                 with ui.row():
                     ui.button("Cancel", on_click=dialog.close).props("flat")
                     ui.button(
@@ -367,7 +367,8 @@ def _build_planner(  # noqa: C901, PLR0915
         "w-full items-center gap-2 no-wrap rounded px-3 py-1 bg-blue-grey-7 text-white"
     ) as locked_banner:
         ui.icon("lock")
-        locked_label = ui.label().classes("font-bold")
+        locked_status = ui.label().classes("font-bold")
+        locked_label = ui.label()
     locked_banner.set_visibility(False)
 
     def _tool(text: str, icon: str, tip: str = "", **kwargs: Any) -> ui.button:
@@ -497,14 +498,20 @@ def _build_planner(  # noqa: C901, PLR0915
         sheet.props["locked"] = view_lock is not None  # Its spare row too.
         sheet.set_rows([[c[col["name"]] for col in _SHEET_COLUMNS] for c in shown])
         locked_banner.set_visibility(view_lock is not None)
+        locked_status.set_text(view_lock or "")
         locked_label.set_text(
-            f"Agenda {view_lock} -- read-only. Set its Agenda lock back to "
-            f"{plan_ops.AGENDA_LOCK_VALUES[0]!r} to change it."
+            "This agenda is read-only. Set its Agenda lock back to "
+            f'"{plan_ops.AGENDA_LOCK_VALUES[0]}" to change it.'
+            + (
+                " Uplinker and Approved by can still be filled in."
+                if plan_ops.note_editable("approved_by", view_lock or "") and view_lock
+                else ""
+            )
         )
         for tool in (insert_above, insert_below, delete, move_to, autopop):
             tool.set_enabled(view_lock is None)
         for field, note in note_inputs.items():
-            note.set_enabled(field == "agenda_lock" or view_lock is None)
+            note.set_enabled(plan_ops.note_editable(field, view_lock or ""))
         download.set_enabled(view.value not in {_ALL, _LATER})
         sort_rows.set_enabled(
             view_lock is None and shown != sorted(shown, key=plan_ops.sort_key)

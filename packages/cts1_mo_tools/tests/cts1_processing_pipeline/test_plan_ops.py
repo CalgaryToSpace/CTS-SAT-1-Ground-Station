@@ -801,6 +801,15 @@ def test_store_locked_agenda(tmp_path: Path) -> None:
     assert store.list_commands() == before  # Each rolled back.
     store.sort([b, a], "ana")  # Renumbering keeps its agenda: allowed.
     store.update_fields([(b, "notes", "y")], "ana")  # Other passes: allowed.
+    store.set_pass_note(aos, "approved_by", "cy", "cy")  # Allowed in review.
+    store.set_pass_note(aos, "agenda_lock", "Locked - Ready to Send", "bo")
+    store.set_pass_note(aos, "approved_by", "cy", "cy")  # Allowed while waiting...
+    store.set_pass_note(aos, "uplinker", "di", "di")
+    with pytest.raises(plan_ops.PlanLockedError):
+        store.set_pass_note(aos, "planner", "x", "ana")  # ...but not the rest.
+    store.set_pass_note(aos, "agenda_lock", "Locked - As Sent", "bo")
+    with pytest.raises(plan_ops.PlanLockedError):
+        store.set_pass_note(aos, "approved_by", "x", "ana")
     store.set_pass_note(aos, "agenda_lock", "In Design", "bo")
     store.update_fields([(a, "notes", "x")], "ana")
     assert not plan_ops.is_locked("")
