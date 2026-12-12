@@ -29,6 +29,7 @@ from cts1_mo_tools.time_str import duration_str
 from . import overpasses, plan_ops, plan_recipes
 from .layout import page_shell
 from .overpasses_page import DEFAULT_MIN_ELEVATION_DEG
+from .plan_auth import USER_KEY, signed_in_user
 from .plan_ops import PLAN_OPS_PATH
 from .plan_sheet import PlanSheet
 
@@ -39,7 +40,6 @@ if TYPE_CHECKING:
     from nicegui.events import GenericEventArguments
 
 
-_USER_KEY = "plan_ops_user"
 _TRAINING_KEY = "plan_ops_training"
 _ALL = "all"
 _LATER = "later"
@@ -51,12 +51,6 @@ _PLAN_HORIZON = timedelta(days=1)  # Auto-populate's fallback From/To span.
 _NEXT_GROUP_GAP = timedelta(hours=6)
 
 
-def _signed_in_user(users_file: Path) -> str | None:
-    """This browser's user, if still in the users file."""
-    user = app.storage.user.get(_USER_KEY)
-    return user if user in plan_ops.load_users(users_file) else None
-
-
 def build_plan_ops_page(
     data_dir: Path, users_file: Path, aos: str | None = None
 ) -> None:
@@ -66,7 +60,7 @@ def build_plan_ops_page(
     except ValueError:  # From the URL.
         aos = None
     with page_shell():
-        user = _signed_in_user(users_file)
+        user = signed_in_user(users_file)
         if user is None:
             _build_login(users_file)
         else:
@@ -86,7 +80,7 @@ def _build_login(users_file: Path) -> None:
         async def _submit() -> None:
             name_, password_ = name.value or "", password.value or ""
             if plan_ops.check_login(users_file, name_, password_):
-                app.storage.user[_USER_KEY] = name_
+                app.storage.user[USER_KEY] = name_
                 ui.navigate.reload()
                 return
             await asyncio.sleep(1)  # Slow down password guessing.
@@ -212,7 +206,7 @@ def _build_planner(  # noqa: C901, PLR0915
 
     def _who() -> str | None:
         """The user, if still allowed to edit."""
-        if _signed_in_user(users_file) is None:
+        if signed_in_user(users_file) is None:
             ui.notify("You've been signed out -- reload the page.", type="negative")
             return None
         return user
@@ -284,15 +278,6 @@ def _build_planner(  # noqa: C901, PLR0915
             if trainee
             else "Practise on a shared copy of the plan"
         ).set_enabled(not trainee)
-        ui.label(user).classes("text-gray-600")
-
-        def _sign_out() -> None:
-            app.storage.user.pop(_USER_KEY, None)
-            ui.navigate.reload()
-
-        ui.button(icon="logout", on_click=_sign_out).props("flat dense round").tooltip(
-            "Sign out"
-        )
 
     note_inputs: dict[str, ui.input | ui.textarea] = {}
     loaded_notes: dict[str, str] = {}  # As stored when last shown.

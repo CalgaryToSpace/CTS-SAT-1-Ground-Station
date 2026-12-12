@@ -53,6 +53,7 @@ from .nav_pipeline_indicator import build_nav_pipeline_indicator
 from .overpasses_page import build_overpasses_page
 from .packet_browser_page import build_packet_browser_page
 from .pipeline_status_page import build_pipeline_status_page
+from .plan_auth import build_nav_user
 from .plan_ops import USERS_FILENAME
 from .plan_ops_page import PLAN_OPS_PATH, build_plan_ops_page
 from .preview_image_route import register_preview_image_route
@@ -141,6 +142,8 @@ def _nav_item(label: str, path: str, *, indent: bool = False) -> None:
 
 
 def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
+    users_file = args.plan_ops_users_file or args.data_dir / USERS_FILENAME
+
     def _nav() -> None:
         # Remembered per-browser (see STORAGE_SECRET) so a toggle sticks
         # across page navigations and later visits; defaults to light for a
@@ -199,6 +202,7 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
                             _nav_item(label, path)
             ui.space()
             build_nav_pipeline_indicator(args.data_dir)
+            build_nav_user(users_file)
             ui.button(icon="dark_mode", on_click=_toggle_dark).props(
                 "flat round dense color=white"
             ).bind_icon_from(
@@ -264,7 +268,7 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
     @ui.page("/overpasses", title=_page_title("/overpasses"))
     def overpasses_page() -> None:
         _nav()
-        build_overpasses_page(args.data_dir)
+        build_overpasses_page(args.data_dir, users_file)
 
     @ui.page("/pipeline-status", title=_page_title("/pipeline-status"))
     def pipeline_status_page() -> None:
@@ -281,7 +285,7 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
         _nav()
         build_plan_ops_page(
             args.data_dir,
-            args.plan_ops_users_file or args.data_dir / USERS_FILENAME,
+            users_file,
             aos,
         )
 

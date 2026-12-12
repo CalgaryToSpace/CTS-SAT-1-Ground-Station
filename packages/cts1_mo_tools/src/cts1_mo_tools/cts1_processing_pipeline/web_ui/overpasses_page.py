@@ -5,8 +5,8 @@ step 7's TLE history -- see `overpasses` for the data layer.
 Past passes also show how many telecommands were uplinked during them, from
 the beacons around each one -- see `uplinks.tcmds_uplinked_per_pass`.
 
-Each RAO pass links to the Plan page at it, with its notes there (planner,
-uplinker, ...) shown here too.
+Signed in (see `plan_ops_page`), each RAO pass also links to the Plan page at
+it, with its notes there (planner, uplinker, ...) shown here too.
 
 Each pass can be ticked to get a browser notification shortly before (and
 at) its AOS. Notifications are sent from this page, so it has to stay open
@@ -40,6 +40,7 @@ from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import overpasses, plan_ops, uplinks
 from .layout import page_shell
+from .plan_auth import signed_in_user
 
 DEFAULT_DAYS_AHEAD = 2.0
 DEFAULT_DAYS_BACK = 3.0
@@ -200,7 +201,7 @@ class _Prediction:
     """Per pass."""
     plan: dict[str, tuple[int, dict[str, str]]] | None
     """Each planned pass's command count and notes, by `plan_ops.pass_key`;
-    None if these aren't the plan's passes (not RAO's)."""
+    None if these aren't the plan's passes (not RAO's), or not signed in."""
 
 
 def _pass_status(p: overpasses.Overpass, now: datetime, tcmds: _PassTcmds) -> str:
@@ -317,7 +318,11 @@ def _pass_rows(
     ):
         status = _pass_status(p, now, tcmds)
         key = plan_ops.pass_key(p.aos)
-        n_commands, notes = (prediction.plan or {}).get(key, (0, {}))
+        row = (
+            {}
+            if prediction.plan is None  # Not even sent to the browser, then.
+            else _plan_fields(key, *prediction.plan.get(key, (0, {})))
+        )
         rows.append(
             {
                 "index": i,
@@ -345,16 +350,18 @@ def _pass_rows(
                     tcmds.distinct_tcmds_pending_peak,
                     tcmds.distinct_tcmds_pending_peak_at,
                 ),
-                "plan_url": (
-                    f"{plan_ops.PLAN_OPS_PATH}?aos={quote(key)}"
-                    if prediction.plan is not None
-                    else ""
-                ),
-                "plan": f"{n_commands} cmd{'' if n_commands == 1 else 's'}",
             }
-            | {f: notes.get(f, "") for f in plan_ops.PASS_NOTE_FIELDS}
+            | row
         )
     return rows
+
+
+def _plan_fields(key: str, n_commands: int, notes: dict[str, str]) -> dict[str, str]:
+    """A pass row's Plan columns."""
+    return {
+        "plan_url": f"{plan_ops.PLAN_OPS_PATH}?aos={quote(key)}",
+        "plan": f"{n_commands} cmd{'' if n_commands == 1 else 's'}",
+    } | {f: notes.get(f, "") for f in plan_ops.PASS_NOTE_FIELDS}
 
 
 def _passes_table(
@@ -387,41 +394,6 @@ def _passes_table(
             {"name": "index", "label": "#", "field": "index", "align": "right"},
             {"name": "notify", "label": "Notify", "field": "notify"},
             {"name": "status", "label": "Status", "field": "status"},
-            {"name": "plan", "label": "Plan", "field": "plan"},
-            *(
-                {
-                    "name": f,
-                    "label": label,
-                    "field": f,
-                    # Wide enough to read, not a word a line (see _TABLE_CSS).
-                    "style": "min-width: 14rem" if f in _CLAMPED_NOTES else "",
-                }
-                for f, label in plan_ops.PASS_NOTE_FIELDS.items()
-            ),
-            {
-                "name": "tcmd_counts",
-                "label": "Total TCMD Count (Before → After)",
-                "field": "tcmd_counts",
-                "align": "right",
-            },
-            {
-                "name": "tcmds_uplinked",
-                "label": "TCMDs Uplinked",
-                "field": "tcmds_uplinked",
-                "align": "right",
-            },
-            {
-                "name": "pending_tcmd_peak",
-                "label": "Pending TCMD Count (Peak)",
-                "field": "pending_tcmd_peak",
-                "align": "right",
-            },
-            {
-                "name": "distinct_tcmds_pending_peak",
-                "label": "Distinct Pending TCMDs (Peak)",
-                "field": "distinct_tcmds_pending_peak",
-                "align": "right",
-            },
             {
                 "name": "max_elevation",
                 "label": "Max Elevation",
@@ -447,7 +419,45 @@ def _passes_table(
                 "label": "Direction (AOS → LOS)",
                 "field": "direction",
             },
+            {
+                "name": "tcmd_counts",
+                "label": "Total TCMD Count (Before → After)",
+                "field": "tcmd_counts",
+                "align": "right",
+            },
+            {
+                "name": "tcmds_uplinked",
+                "label": "TCMDs Uplinked",
+                "field": "tcmds_uplinked",
+                "align": "right",
+            },
+            {
+                "name": "pending_tcmd_peak",
+                "label": "Pending TCMD Count (Peak)",
+                "field": "pending_tcmd_peak",
+                "align": "right",
+            },
+            {
+                "name": "distinct_tcmds_pending_peak",
+                "label": "Distinct Pending TCMDs (Peak)",
+                "field": "distinct_tcmds_pending_peak",
+                "align": "right",
+            },
         ]
+        if prediction.plan is not None:  # Signed in, and the plan's station.
+            columns += [
+                {"name": "plan", "label": "Plan", "field": "plan"},
+                *(
+                    {
+                        "name": f,
+                        "label": label,
+                        "field": f,
+                        # Wide enough to read, not a word a line (see _TABLE_CSS).
+                        "style": "min-width: 14rem" if f in _CLAMPED_NOTES else "",
+                    }
+                    for f, label in plan_ops.PASS_NOTE_FIELDS.items()
+                ),
+            ]
         groups: list[dict[str, Any]] = []
         for column in columns:
             column.setdefault("align", "left")  # Quasar right-aligns by default.
@@ -615,6 +625,7 @@ def _fetch_and_predict(  # noqa: PLR0913
     end: datetime,
     *,
     min_max_elevation_deg: float,
+    with_plan: bool,
 ) -> _Prediction:
     """Blocking -- run it via `run.io_bound`.
 
@@ -638,7 +649,9 @@ def _fetch_and_predict(  # noqa: PLR0913
         tcmds=[t for _, t in shown],
         plan=(
             _load_plan(data_dir / plan_ops.DB_FILENAME)
-            if station == overpasses.RAO and norad_id == overpasses.DEFAULT_NORAD_ID
+            if with_plan
+            and station == overpasses.RAO
+            and norad_id == overpasses.DEFAULT_NORAD_ID
             else None
         ),
     )
@@ -684,7 +697,7 @@ def _send_notification(
     ui.notify(f"{title}. {body}", type="info", timeout=0, close_button=True)
 
 
-def build_overpasses_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
+def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C901, PLR0915
     default = overpasses.RAO
     state: dict[str, _Prediction | None] = {"prediction": None}
     tables: dict[str, ui.table | None] = {"passes": None}
@@ -901,6 +914,7 @@ def build_overpasses_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
                 start,
                 end,
                 min_max_elevation_deg=float(min_elevation.value or 0.0),
+                with_plan=signed_in_user(users_file) is not None,
             )
         except (OSError, LookupError, ValueError, RuntimeError) as e:
             logger.exception("Overpass prediction failed")
