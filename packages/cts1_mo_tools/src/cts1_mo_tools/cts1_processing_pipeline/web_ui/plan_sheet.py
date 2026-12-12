@@ -38,6 +38,13 @@ _CSS = """
 .body--dark .plan-sheet .jss_worksheet tr.plan-issue > td:not(.highlight) {
     background-color: rgba(239, 154, 154, 0.16);
 }
+/* A cell its row's Mode doesn't use (after plan-issue, to win on its rows). */
+.plan-sheet .jss_worksheet tr > td.plan-unused:not(.highlight) {
+    background-color: rgba(0, 0, 0, 0.07);
+}
+.body--dark .plan-sheet .jss_worksheet tr > td.plan-unused:not(.highlight) {
+    background-color: rgba(255, 255, 255, 0.07);
+}
 .body--dark .plan-sheet {
     --border_color: #555;
     --header_background: #2a2a2a;

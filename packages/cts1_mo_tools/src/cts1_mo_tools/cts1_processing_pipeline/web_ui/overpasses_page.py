@@ -82,7 +82,17 @@ _ROW_CSS = """
 _TABLE_CSS = """
     .overpass-table table.q-table { width: 1px; }
     .overpass-table thead th { white-space: normal; }
+    /* Long pass notes: their first lines, then "…"; all of it on hover. */
+    .overpass-table .note-clamp {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 3;
+        overflow: hidden;
+        white-space: pre-wrap;
+    }
 """
+_CLAMPED_NOTES = ("summary", "notes")
+"""The pass note columns cut to a few lines (see `_TABLE_CSS`)."""
 # The table's column groups, each by its first column (in order); labelled in
 # a header row above the columns', styled as on the MPI Data page.
 _COLUMN_GROUPS = {
@@ -384,9 +394,7 @@ def _passes_table(
                     "label": label,
                     "field": f,
                     # Wide enough to read, not a word a line (see _TABLE_CSS).
-                    "style": "min-width: 14rem; white-space: pre-wrap"
-                    if f in {"summary", "notes"}
-                    else "",
+                    "style": "min-width: 14rem" if f in _CLAMPED_NOTES else "",
                 }
                 for f, label in plan_ops.PASS_NOTE_FIELDS.items()
             ),
@@ -470,6 +478,16 @@ def _passes_table(
                 </q-tr>
             """,
         )
+        for f in _CLAMPED_NOTES:
+            table.add_slot(
+                f"body-cell-{f}",
+                r"""
+                    <q-td :props="props">
+                        <div class="note-clamp" :title="props.value"
+                            >{{ props.value }}</div>
+                    </q-td>
+                """,
+            )
         table.add_slot(
             "body-cell-status",
             r"""

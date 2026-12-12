@@ -46,7 +46,9 @@ _LATER = "later"
 _POLL_SEC = 2.0
 _PASSES_BACK = timedelta(hours=12)
 _PASSES_AHEAD = timedelta(days=3)
-_PLAN_HORIZON = timedelta(days=1)  # Auto-populate's default From/To span.
+_PLAN_HORIZON = timedelta(days=1)  # Auto-populate's fallback From/To span.
+# Passes come in groups ~12 h apart; a pass this far out starts the next group.
+_NEXT_GROUP_GAP = timedelta(hours=6)
 
 
 def _signed_in_user(users_file: Path) -> str | None:
@@ -115,19 +117,52 @@ _SHEET_COLUMNS: list[dict[str, Any]] = [
         "width": 180,
         "modes": ["Interval"],
     },
-    {"name": "interval", "title": "Interval", "width": 100},
+    {"name": "interval", "title": "Interval", "width": 100, "modes": ["Interval"]},
     {"name": "telecommand", "title": "Telecommand", "width": 900, "minWidth": 520},
     {"name": "resp_fname", "title": "resp_fname", "width": 200},
-    {"name": "repeat", "title": "Repeat", "width": 80},
-    {"name": "random", "title": "Random", "width": 80},
+    {"name": "repeat", "title": "Repeat", "width": 80, "modes": ["Single"]},
+    {"name": "random", "title": "Random", "width": 80, "modes": ["Single"]},
     {"name": "notes", "title": "Notes", "width": 360},
     {"name": "updated", "title": "Last edit", "width": 260, "readOnly": True},
     {"name": "check", "title": "Check", "width": 260, "readOnly": True},
 ]
 """The sheet's columns (Jspreadsheet column options), by command field. Each
 `width` is the most the sheet sizes it to fit its contents, `minWidth` (default
-50) the least; `modes` makes a column read-only on rows of any other Mode (see
-`plan_sheet.js`)."""
+50) the least; `modes` makes a column read-only and greyed on rows of any other
+Mode (see `plan_sheet.js`), and blanks it when a row's Mode changes to one."""
+
+
+def _mode_fields(mode: str, row: dict[str, Any]) -> dict[str, str]:
+    """The fields to set on `row` as its Mode becomes `mode`: blanks for the ones
+    it doesn't use, and the defaults back for empty ones it now does (an empty
+    Repeat sends a Single command 0 times)."""
+    if not (mode := mode.strip().lower()):
+        return {}  # The spare row: nothing's locked yet.
+    out: dict[str, str] = {}
+    for col in _SHEET_COLUMNS:
+        if "modes" not in col:
+            continue
+        field = col["name"]
+        if mode not in {m.lower() for m in col["modes"]}:
+            out[field] = ""
+        elif not str(row.get(field) or "").strip():
+            out[field] = plan_ops.FIELD_DEFAULTS[field]
+    return out
+
+
+def _mode_updates(
+    updates: list[tuple[int, str, str]], stored: dict[int, dict[str, Any]]
+) -> list[tuple[int, str, str]]:
+    """`_mode_fields`' changes for the stored commands whose Mode `updates` sets."""
+    edited: dict[int, dict[str, Any]] = {}
+    for i, field, value in updates:
+        edited.setdefault(i, dict(stored.get(i, {})))[field] = value
+    return [
+        (i, field, value)
+        for i, row in edited.items()
+        if "mode" in {f for j, f, _ in updates if j == i}
+        for field, value in _mode_fields(row["mode"], row).items()
+    ]
 
 
 def _pass_label(p: overpasses.Overpass) -> str:
@@ -222,10 +257,19 @@ def _build_planner(  # noqa: C901, PLR0915
             .props("dense")
             .classes("w-80")
         )
-        show_low = ui.checkbox(
-            f"Passes below {DEFAULT_MIN_ELEVATION_DEG:.0f}°",
-            on_change=lambda: _reload(force=True),
-        ).props("dense")
+        min_peak = (
+            ui.number(
+                "Min peak elev. (°)",
+                value=20,
+                min=0,
+                max=90,
+                precision=0,
+                on_change=lambda: _reload(force=True),
+            )
+            .props("dense")
+            .classes("w-32")
+            .tooltip("Only list passes peaking above this (and passes with commands)")
+        )
         pass_window = ui.label().classes("text-gray-600")
         ui.space()
 
@@ -357,15 +401,13 @@ def _build_planner(  # noqa: C901, PLR0915
     def _options() -> dict[str, str]:
         """ "Uplink later", then the passes; each with its command count."""
         counts = Counter(c["uplink_aos"] for c in store.list_commands())
-        # Low passes are hidden unless asked for, or in use (by a command,
-        # selected or linked to), so no command loses its pass.
+        # Low passes are hidden unless in use (by a command, selected or
+        # linked to), so no command loses its pass.
         keep = {aos for aos in counts if aos} | {view.value, link_aos}
         options = {
             key: _pass_label(p)
             for key, p in passes.items()
-            if show_low.value
-            or p.max_elevation_deg >= DEFAULT_MIN_ELEVATION_DEG
-            or key in keep
+            if p.max_elevation_deg >= (min_peak.value or 0) or key in keep
         }
         for aos in keep - options.keys() - {_ALL, _LATER, None}:
             options[aos] = f"{aos}Z"  # Passes too old (or re-predicted).
@@ -463,6 +505,11 @@ def _build_planner(  # noqa: C901, PLR0915
                     new_rows.setdefault(c["row"], {})[c["field"]] = _value(c)
                 else:
                     updates.append((int(c["id"]), c["field"], _value(c)))
+            # A Mode change blanks what it leaves unused -- last, so it wins
+            # over the rest of a paste.
+            for r in new_rows.values():
+                r.update(_mode_fields(r.get("mode", ""), r))
+            updates += _mode_updates(updates, {c["id"]: c for c in shown})
             if updates:
                 store.update_fields(updates, who)
             if new_rows:
@@ -719,16 +766,19 @@ def _build_planner(  # noqa: C901, PLR0915
 def _plan_window(
     uplink_aos: str | None, passes: dict[str, overpasses.Overpass]
 ) -> tuple[datetime, datetime]:
-    """Auto-populate's default From/To: from the uplink pass's LOS to 24 h
-    after its AOS (or the next 24 h, for "later").
+    """Auto-populate's default From/To: from the uplink pass's LOS (or now, for
+    "later") to the AOS of the first uplink pass over 6 h on -- the start of the
+    next pass group. 24 h on if there's no such pass.
     """
     if uplink_aos is None:
-        start = datetime.now(UTC)
-        return start, start + _PLAN_HORIZON
-    aos = plan_ops.parse_stored_time(uplink_aos)
-    p = passes.get(uplink_aos)
-    # From shows whole minutes: up, so it's after the pass, not in it.
-    return (_ceil_minute(p.los) if p else aos), aos + _PLAN_HORIZON
+        start = end_from = datetime.now(UTC)
+    else:
+        end_from = plan_ops.parse_stored_time(uplink_aos)
+        p = passes.get(uplink_aos)
+        # From shows whole minutes: up, so it's after the pass, not in it.
+        start = _ceil_minute(p.los) if p else end_from
+    end = _uplink_pass_aos(passes, end_from + _NEXT_GROUP_GAP, forward=True)
+    return start, end or end_from + _PLAN_HORIZON
 
 
 def _ceil_minute(t: datetime) -> datetime:
@@ -945,8 +995,10 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         ],
                         rows=[],
                     )
-                    .props("dense flat")
+                    .props("dense flat virtual-scroll")
                     .classes("w-full")
+                    # Max, not fixed like the other tabs': short recipes stay short.
+                    .style("max-height: 20rem")
                 )
             with ui.tab_panel(windows_tab):
                 ui.label(
