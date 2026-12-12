@@ -34,6 +34,7 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import (
     to_xlsx,
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops_page import (
+    _mode_updates,  # pyright: ignore[reportPrivateUsage]
     _near_pass,  # pyright: ignore[reportPrivateUsage]
     _plan_window,  # pyright: ignore[reportPrivateUsage]
     _time_range,  # pyright: ignore[reportPrivateUsage]
@@ -658,6 +659,25 @@ def test_plan_window_ends_at_next_pass_group() -> None:
     )
     # No pass 6 h on: 24 h after AOS.
     assert _plan_window(keys[2], passes)[1] == t("2026-12-11 16:10:20")
+
+
+def test_mode_change_blanks_unused_cells() -> None:
+    single = {"mode": "Single", "tsexec_end": "", "interval": "", "repeat": "2"}
+    stored = {1: single | {"random": "5"}, 2: single | {"random": ""}}
+    # To Interval: Repeat and Random blanked; its empty End/Interval get defaults.
+    assert set(_mode_updates([(1, "mode", "Interval")], stored)) == {
+        (1, "tsexec_end", ""),
+        (1, "interval", ""),
+        (1, "repeat", ""),
+        (1, "random", ""),
+    }
+    # Back to Single: an emptied Random gets its default, not 0 sends.
+    assert set(_mode_updates([(2, "mode", "Single")], stored)) == {
+        (2, "tsexec_end", ""),
+        (2, "interval", ""),
+        (2, "random", "5"),
+    }
+    assert _mode_updates([(1, "notes", "x")], stored) == []  # Not a Mode edit.
 
 
 def test_store_pass_notes(tmp_path: Path) -> None:

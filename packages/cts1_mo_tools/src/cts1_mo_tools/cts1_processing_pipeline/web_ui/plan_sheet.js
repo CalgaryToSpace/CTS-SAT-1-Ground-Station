@@ -220,7 +220,10 @@ export default {
       this.ws.rows[y]?.element.classList.toggle("plan-issue", !!this.ws.options.data[y]?.[checkX]);
       this.columns.forEach((col, x) => {
         const td = col.modes && this.ws.records[y]?.[x]?.element;
-        if (td) this.ws.setReadOnly(td, !!mode && !col.modes.some((m) => m.toLowerCase() === mode));
+        if (!td) return;
+        const unused = !!mode && !col.modes.some((m) => m.toLowerCase() === mode);
+        this.ws.setReadOnly(td, unused);
+        td.classList.toggle("plan-unused", unused);
       });
     },
 

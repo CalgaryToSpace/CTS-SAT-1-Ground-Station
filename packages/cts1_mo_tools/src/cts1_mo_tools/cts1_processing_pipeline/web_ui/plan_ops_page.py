@@ -117,19 +117,52 @@ _SHEET_COLUMNS: list[dict[str, Any]] = [
         "width": 180,
         "modes": ["Interval"],
     },
-    {"name": "interval", "title": "Interval", "width": 100},
+    {"name": "interval", "title": "Interval", "width": 100, "modes": ["Interval"]},
     {"name": "telecommand", "title": "Telecommand", "width": 900, "minWidth": 520},
     {"name": "resp_fname", "title": "resp_fname", "width": 200},
-    {"name": "repeat", "title": "Repeat", "width": 80},
-    {"name": "random", "title": "Random", "width": 80},
+    {"name": "repeat", "title": "Repeat", "width": 80, "modes": ["Single"]},
+    {"name": "random", "title": "Random", "width": 80, "modes": ["Single"]},
     {"name": "notes", "title": "Notes", "width": 360},
     {"name": "updated", "title": "Last edit", "width": 260, "readOnly": True},
     {"name": "check", "title": "Check", "width": 260, "readOnly": True},
 ]
 """The sheet's columns (Jspreadsheet column options), by command field. Each
 `width` is the most the sheet sizes it to fit its contents, `minWidth` (default
-50) the least; `modes` makes a column read-only on rows of any other Mode (see
-`plan_sheet.js`)."""
+50) the least; `modes` makes a column read-only and greyed on rows of any other
+Mode (see `plan_sheet.js`), and blanks it when a row's Mode changes to one."""
+
+
+def _mode_fields(mode: str, row: dict[str, Any]) -> dict[str, str]:
+    """The fields to set on `row` as its Mode becomes `mode`: blanks for the ones
+    it doesn't use, and the defaults back for empty ones it now does (an empty
+    Repeat sends a Single command 0 times)."""
+    if not (mode := mode.strip().lower()):
+        return {}  # The spare row: nothing's locked yet.
+    out: dict[str, str] = {}
+    for col in _SHEET_COLUMNS:
+        if "modes" not in col:
+            continue
+        field = col["name"]
+        if mode not in {m.lower() for m in col["modes"]}:
+            out[field] = ""
+        elif not str(row.get(field) or "").strip():
+            out[field] = plan_ops.FIELD_DEFAULTS[field]
+    return out
+
+
+def _mode_updates(
+    updates: list[tuple[int, str, str]], stored: dict[int, dict[str, Any]]
+) -> list[tuple[int, str, str]]:
+    """`_mode_fields`' changes for the stored commands whose Mode `updates` sets."""
+    edited: dict[int, dict[str, Any]] = {}
+    for i, field, value in updates:
+        edited.setdefault(i, dict(stored.get(i, {})))[field] = value
+    return [
+        (i, field, value)
+        for i, row in edited.items()
+        if "mode" in {f for j, f, _ in updates if j == i}
+        for field, value in _mode_fields(row["mode"], row).items()
+    ]
 
 
 def _pass_label(p: overpasses.Overpass) -> str:
@@ -472,6 +505,11 @@ def _build_planner(  # noqa: C901, PLR0915
                     new_rows.setdefault(c["row"], {})[c["field"]] = _value(c)
                 else:
                     updates.append((int(c["id"]), c["field"], _value(c)))
+            # A Mode change blanks what it leaves unused -- last, so it wins
+            # over the rest of a paste.
+            for r in new_rows.values():
+                r.update(_mode_fields(r.get("mode", ""), r))
+            updates += _mode_updates(updates, {c["id"]: c for c in shown})
             if updates:
                 store.update_fields(updates, who)
             if new_rows:
