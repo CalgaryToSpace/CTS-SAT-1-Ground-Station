@@ -1046,10 +1046,12 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             with ui.tab_panel(all_tab):
                 ui.label(
                     "Downlinks every matching file -- whole, unless it's "
-                    "over the chunk size: then just its missing chunks -- one "
-                    "after another, whenever enough SatNOGS stations are listening "
-                    "throughout, each repeated more the worse the stations "
-                    "listening are at hearing packets (see Station scores)."
+                    "over the chunk size: then just its missing chunks -- "
+                    "whenever enough SatNOGS stations are listening throughout, "
+                    "the best listening (least likely to miss a packet, by "
+                    "Station scores) filled first, with the files listed first. "
+                    "Each is repeated more the worse the stations listening are "
+                    "at hearing packets."
                 ).classes("text-sm")
                 all_paths = ui.input(
                     "Paths containing (blank = all)", value="camera/"

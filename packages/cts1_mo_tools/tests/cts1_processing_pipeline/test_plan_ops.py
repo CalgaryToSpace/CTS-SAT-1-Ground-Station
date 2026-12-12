@@ -353,18 +353,40 @@ def test_downlink_all_rows() -> None:
         "a;0;0)",
         "b;0;0)",
     ]
-    # Poor stations get more repeats; too few stations, no rows.
+    # Poor stations get more repeats, and the first file goes when the most
+    # are listening; too few stations, no rows.
     (poor, *_) = downlink_all_rows(
         schedule, {}, targets, at(0), at(10), min_stations=2, gap_sec=20
     )
     assert (poor["tsexec_start"], poor["tsexec_end"]) == (  # 10 x 15 s
-        "2026-10-25 17:10:00",
-        "2026-10-25 17:12:15",
+        "2026-10-25 17:12:00",
+        "2026-10-25 17:14:15",
     )
     assert "notes" not in poor
     assert not downlink_all_rows(
         schedule, scores, targets, at(0), at(10), min_stations=4, gap_sec=20
     )
+
+
+def test_downlink_all_rows_fills_best_listening_first() -> None:
+    def at(minutes: float) -> datetime:
+        return AOS + timedelta(minutes=minutes)
+
+    # Two poor stations 0-5 min; then many good ones 20-21 min.
+    schedule = [(1, at(0), at(5)), (2, at(0), at(5))] + [
+        (s, at(20), at(21)) for s in range(10, 20)
+    ]
+    scores = {1: 0.2, 2: 0.2} | dict.fromkeys(range(10, 20), 0.9)
+    targets = [("first;0;0", 750), ("second;0;0", 750), ("third;0;0", 750)]
+    rows = downlink_all_rows(
+        schedule, scores, targets, at(0), at(30), min_stations=2, gap_sec=20
+    )
+    # 3 x 6 s each, 20 s apart: two fit in the good minute, the third doesn't.
+    assert [(r["tsexec_start"], r["telecommand"].rsplit(",", 1)[1]) for r in rows] == [
+        ("2026-10-25 17:10:00", "third;0;0)"),
+        ("2026-10-25 17:30:00", "first;0;0)"),
+        ("2026-10-25 17:30:38", "second;0;0)"),
+    ]
 
 
 def test_station_scores(tmp_path: Path) -> None:
