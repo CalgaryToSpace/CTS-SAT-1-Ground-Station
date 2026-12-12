@@ -46,6 +46,7 @@ __all__ = [
 ]
 
 import csv
+import functools
 import hmac
 import io
 import itertools
@@ -54,13 +55,14 @@ import math
 import re
 import sqlite3
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, cast
 
 import numpy as np
 import openpyxl
 import polars as pl
+import satkit as sk
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
@@ -95,8 +97,6 @@ from cts1_mo_tools.time_str import duration_str
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable
     from pathlib import Path
-
-    import satkit as sk
 
 PLAN_OPS_PATH: Final = "/plan"
 """The Plan page's URL path; `?aos=<pass_key>` opens it at that pass."""
@@ -1221,19 +1221,37 @@ def _check_tracking_rows(rows: list[dict[str, Any]], min_gap_sec: float) -> None
             raise ValueError(msg)
 
 
+_MAG_STEP_SAMPLES: Final = 15
+"""Field lines traced every this many seconds (the slow part). Within the
+aurora/STEVE bands, interpolating from 15 s is within 0.01 deg QD latitude and
+0.002 h MLT of tracing every second."""
+
+
 def _ephemeris(
     tle: sk.TLE, start: datetime, end: datetime, *, magnetic: bool
 ) -> tuple[list[datetime], mpi_ops.Ephemeris]:
     """Every second from `start` to `end` (magnetic coordinates only roughly,
-    unless `magnetic`)."""
+    unless `magnetic`). Shared between calls (the page recounts on every
+    edit): don't modify it."""
+    return _cached_ephemeris(tuple(tle.to_2line()), start, end, magnetic=magnetic)
+
+
+@functools.lru_cache(maxsize=8)
+def _cached_ephemeris(
+    tle_lines: tuple[str, ...], start: datetime, end: datetime, *, magnetic: bool
+) -> tuple[list[datetime], mpi_ops.Ephemeris]:
     step = timedelta(seconds=mpi_ops.TIME_STEP_SEC)
     times = [start + i * step for i in range(int((end - start) / step) + 1)]
+    tle = sk.TLE.from_lines(list(tle_lines))
+    assert isinstance(tle, sk.TLE)  # Two lines make one.
     eph = mpi_ops.propagate(
         tle,
         times,
         mc.IgrfModel.at_year(start.year),
-        mag_step_samples=mpi_ops.MAG_STEP_SAMPLES if magnetic else len(times),
+        mag_step_samples=_MAG_STEP_SAMPLES if magnetic else len(times),
     )
+    for field in fields(eph):
+        getattr(eph, field.name).flags.writeable = False
     return times, eph
 
 
