@@ -778,6 +778,35 @@ def test_store_pass_notes(tmp_path: Path) -> None:
         store.set_pass_note(aos, "agenda_lock", "Locked forever", "ana")
 
 
+def test_store_locked_agenda(tmp_path: Path) -> None:
+    store = PlanOpsStore(tmp_path / "plan.sqlite")
+    aos, other = "2026-12-10 08:36:00", "2026-12-10 20:00:00"
+    store.add([{"uplink_aos": aos, "telecommand": "a"}], "ana")
+    store.add([{"uplink_aos": other, "telecommand": "b"}], "ana")
+    (a, b) = (c["id"] for c in store.list_commands())
+    store.update_fields([(a, "notes", "mine")], "ana")  # For undo, later.
+    store.set_pass_note(aos, "agenda_lock", "Locked - Pending Review", "bo")
+    before = store.list_commands()
+    for write in (
+        lambda: store.update_fields([(a, "notes", "x")], "ana"),
+        lambda: store.add([{"uplink_aos": aos}], "ana"),
+        lambda: store.move([a], other, "ana"),
+        lambda: store.move([b], aos, "ana"),  # Into it, too.
+        lambda: store.delete([a], "ana"),
+        lambda: store.undo("ana"),
+        lambda: store.set_pass_note(aos, "summary", "x", "ana"),
+    ):
+        with pytest.raises(plan_ops.PlanLockedError, match="08:36Z pass"):
+            write()
+    assert store.list_commands() == before  # Each rolled back.
+    store.sort([b, a], "ana")  # Renumbering keeps its agenda: allowed.
+    store.update_fields([(b, "notes", "y")], "ana")  # Other passes: allowed.
+    store.set_pass_note(aos, "agenda_lock", "In Design", "bo")
+    store.update_fields([(a, "notes", "x")], "ana")
+    assert not plan_ops.is_locked("")
+    assert plan_ops.is_locked("Locked - As Sent")
+
+
 def test_store_adds_agenda_lock_to_old_plan(tmp_path: Path) -> None:
     db = tmp_path / "plan.sqlite"
     with closing(sqlite3.connect(db)) as conn, conn:

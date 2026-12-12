@@ -15,17 +15,20 @@ from __future__ import annotations
 
 __all__ = [
     "AGENDA_LOCK_VALUES",
+    "AGENDA_SENT",
     "DB_FILENAME",
     "PASS_NOTE_FIELDS",
     "PLAN_OPS_PATH",
     "TRAINING_DB_FILENAME",
     "USERS_FILENAME",
+    "PlanLockedError",
     "PlanOpsStore",
     "build_pass_agenda",
     "check_command",
     "check_login",
     "downlink_all_rows",
     "downlink_targets",
+    "is_locked",
     "load_incomplete_files",
     "load_satnogs_schedule",
     "load_satnogs_windows",
@@ -132,8 +135,21 @@ AGENDA_LOCK_VALUES: Final = (
     "Locked - Pending Review",
     "Locked - Ready to Send",
     "Locked - As Sent",
+    "Locked - Planned, Not Sent",
 )
-"""The picklist for a pass's `agenda_lock` note; unset reads as the first."""
+"""The picklist for a pass's `agenda_lock` note; unset reads as the first.
+Every other value locks the pass's agenda: its commands and other notes."""
+AGENDA_SENT: Final = "Locked - As Sent"
+
+
+def is_locked(agenda_lock: str) -> bool:
+    """Whether a pass's `agenda_lock` note locks its agenda."""
+    return agenda_lock not in {"", AGENDA_LOCK_VALUES[0]}
+
+
+class PlanLockedError(ValueError):
+    """A change to a locked pass's agenda."""
+
 
 PASS_NOTE_FIELDS: Final = {
     "agenda_lock": "Agenda lock",
@@ -323,7 +339,9 @@ class PlanOpsStore:
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")  # No other write between save and ours.
             before = [dict(r) for r in conn.execute("SELECT * FROM commands")]
+            locked_before = _locked_agendas(conn)
             yield conn
+            _check_unchanged(locked_before, _locked_agendas(conn))  # Else rolled back.
             conn.execute(
                 "INSERT INTO undo (user, commands) VALUES (?, ?)",
                 (user, json.dumps(before)),
@@ -357,6 +375,7 @@ class PlanOpsStore:
                 return "Nothing to undo."
             if last["user"] != user:
                 return f"{last['user']} has changed the plan since -- not undoing."
+            locked_before = _locked_agendas(conn)
             conn.execute("DELETE FROM commands")
             for row in json.loads(last["commands"]):
                 conn.execute(
@@ -364,6 +383,7 @@ class PlanOpsStore:
                     f"VALUES ({', '.join('?' * len(row))})",
                     tuple(row.values()),
                 )
+            _check_unchanged(locked_before, _locked_agendas(conn))
             conn.execute("DELETE FROM undo WHERE id = ?", (last["id"],))
             conn.execute("UPDATE revision SET n = n + 1")
         return None
@@ -481,6 +501,11 @@ class PlanOpsStore:
             msg = f"Not an agenda lock value: {value!r}"
             raise ValueError(msg)
         with closing(self._connect()) as conn, conn:
+            lock = conn.execute(
+                "SELECT agenda_lock FROM pass_notes WHERE uplink_aos = ?", (uplink_aos,)
+            ).fetchone()
+            if field != "agenda_lock" and lock and is_locked(lock[0]):
+                raise PlanLockedError(_locked_message(uplink_aos, lock[0]))
             conn.execute(
                 f"INSERT INTO pass_notes (uplink_aos, {field}, updated_by, "  # noqa: S608
                 "updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (uplink_aos) DO UPDATE "
@@ -489,6 +514,41 @@ class PlanOpsStore:
                 (uplink_aos, value, user, _now()),
             )
             conn.execute("UPDATE revision SET n = n + 1")  # Open pages reload.
+
+
+def _locked_message(uplink_aos: str, agenda_lock: str) -> str:
+    return (
+        f"The {uplink_aos[:16]}Z pass's agenda is {agenda_lock!r} -- set its "
+        f"Agenda lock back to {AGENDA_LOCK_VALUES[0]!r} to change it."
+    )
+
+
+def _locked_agendas(
+    conn: sqlite3.Connection,
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """Each locked pass's commands, in order (positions left out: renumbering
+    them, as `sort` does, keeps the agenda), by `(uplink_aos, agenda_lock)`."""
+    out: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for aos, lock in conn.execute("SELECT uplink_aos, agenda_lock FROM pass_notes"):
+        if is_locked(lock):
+            rows = conn.execute(
+                "SELECT * FROM commands WHERE uplink_aos = ? ORDER BY position, id",
+                (aos,),
+            )
+            out[aos, lock] = [
+                {k: r[k] for k in r.keys() if k != "position"}  # noqa: SIM118 -- Row
+                for r in rows
+            ]
+    return out
+
+
+def _check_unchanged(
+    before: dict[tuple[str, str], list[dict[str, Any]]],
+    after: dict[tuple[str, str], list[dict[str, Any]]],
+) -> None:
+    for (aos, lock), rows in before.items():
+        if after[aos, lock] != rows:
+            raise PlanLockedError(_locked_message(aos, lock))
 
 
 # ---------------------------------------------------------------------

@@ -23,7 +23,9 @@ const sheetData = (rows, width) =>
 
 export default {
   template: "<div></div>",
-  props: { columns: Array, rows: Array },
+  // `locked`: the whole sheet is read-only, its spare row too (the pass shown
+  // has a locked agenda). A row is also read-only if its `locked` column is set.
+  props: { columns: Array, rows: Array, locked: Boolean },
 
   mounted() {
     this.ws = jspreadsheet(this.$el, {
@@ -133,6 +135,9 @@ export default {
   },
 
   watch: {
+    locked() {
+      this.lockRows();
+    },
     rows(rows) {
       this.pendingRows = rows;
       // Rebuilding under an open editor would throw away what's being typed.
@@ -211,18 +216,21 @@ export default {
     },
 
     // Make a column with `modes` read-only (greyed) on rows of any other
-    // Mode. A blank Mode (the spare row) stays editable, so a paste lands whole.
+    // Mode. A blank Mode (the spare row) stays editable, so a paste lands
+    // whole. A locked row (or sheet) is read-only throughout.
     lockRow(y) {
-      const modeX = this.columns.findIndex((c) => c.name === "mode");
-      const mode = String(this.ws.options.data[y]?.[modeX] ?? "").trim().toLowerCase();
-      // Also: tint the whole row if it has a Check warning.
-      const checkX = this.columns.findIndex((c) => c.name === "check");
-      this.ws.rows[y]?.element.classList.toggle("plan-issue", !!this.ws.options.data[y]?.[checkX]);
+      const data = this.ws.options.data[y];
+      const at = (name) => data?.[this.columns.findIndex((c) => c.name === name)];
+      const mode = String(at("mode") ?? "").trim().toLowerCase();
+      const locked = this.locked || !!at("locked");
+      // Also: tint the whole row if it has a Check warning, or is locked.
+      this.ws.rows[y]?.element.classList.toggle("plan-issue", !!at("check"));
+      this.ws.rows[y]?.element.classList.toggle("plan-locked", locked);
       this.columns.forEach((col, x) => {
-        const td = col.modes && this.ws.records[y]?.[x]?.element;
+        const td = col.type !== "hidden" && this.ws.records[y]?.[x]?.element;
         if (!td) return;
-        const unused = !!mode && !col.modes.some((m) => m.toLowerCase() === mode);
-        this.ws.setReadOnly(td, unused);
+        const unused = !!col.modes && !!mode && !col.modes.some((m) => m.toLowerCase() === mode);
+        this.ws.setReadOnly(td, !!col.readOnly || locked || unused);
         td.classList.toggle("plan-unused", unused);
       });
     },

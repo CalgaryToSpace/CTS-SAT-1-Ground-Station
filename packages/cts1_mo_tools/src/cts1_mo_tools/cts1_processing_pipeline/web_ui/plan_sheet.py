@@ -38,6 +38,13 @@ _CSS = """
 .body--dark .plan-sheet .jss_worksheet tr.plan-issue > td:not(.highlight) {
     background-color: rgba(239, 154, 154, 0.16);
 }
+/* A row of a locked agenda (read-only throughout). */
+.plan-sheet .jss_worksheet tr.plan-locked > td:not(.highlight) {
+    background-color: rgba(84, 110, 122, 0.14);
+}
+.body--dark .plan-sheet .jss_worksheet tr.plan-locked > td:not(.highlight) {
+    background-color: rgba(144, 164, 174, 0.14);
+}
 /* A cell its row's Mode doesn't use (after plan-issue, to win on its rows). */
 .plan-sheet .jss_worksheet tr > td.plan-unused:not(.highlight) {
     background-color: rgba(0, 0, 0, 0.07);
@@ -63,8 +70,9 @@ class PlanSheet(ui.element, component="plan_sheet.js"):
     """A spreadsheet of rows (lists of cell values, a hidden id first).
 
     `columns` are Jspreadsheet column options (each with a `name`), the first
-    `{"type": "hidden", "name": "id"}`. Edits arrive as a `cells_changed`
-    event: a list of `{id, row, field, value}`, `id` null for a new row.
+    `{"type": "hidden", "name": "id"}`; a `locked` column's truthy value makes
+    its row read-only, as the `locked` prop does every row. Edits arrive as a
+    `cells_changed` event: a list of `{id, row, field, value}`, `id` null for a new row.
     """
 
     def __init__(self, columns: list[dict[str, Any]]) -> None:
@@ -75,6 +83,7 @@ class PlanSheet(ui.element, component="plan_sheet.js"):
         self.classes("plan-sheet w-full")
         self.props["columns"] = columns
         self.props["rows"] = []
+        self.props["locked"] = False
         self.rows: list[list[Any]] = []
 
     def set_rows(self, rows: list[list[Any]]) -> None:

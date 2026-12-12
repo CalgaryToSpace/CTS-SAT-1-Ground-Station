@@ -25,7 +25,7 @@ from cts1_mo_tools import adcs_pointing as pointing
 from cts1_mo_tools import cts1_plan_mpi_ops as mpi_ops
 from cts1_mo_tools import cts1_tle_formatter
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import default_agenda_filename
-from cts1_mo_tools.time_str import duration_str
+from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import overpasses, plan_ops, plan_recipes
 from .layout import page_shell
@@ -120,6 +120,7 @@ _SHEET_COLUMNS: list[dict[str, Any]] = [
     {"name": "notes", "title": "Notes", "width": 360},
     {"name": "updated", "title": "Last edit", "width": 260, "readOnly": True},
     {"name": "check", "title": "Check", "width": 260, "readOnly": True},
+    {"name": "locked", "type": "hidden"},  # "1": its pass's agenda is locked.
 ]
 """The sheet's columns (Jspreadsheet column options), by command field. Each
 `width` is the most the sheet sizes it to fit its contents, `minWidth` (default
@@ -293,8 +294,36 @@ def _build_planner(  # noqa: C901, PLR0915
             or (who := _who()) is None
         ):
             return
-        store.set_pass_note(notes_aos, field, value, who)
+        try:
+            store.set_pass_note(notes_aos, field, value, who)
+        except plan_ops.PlanLockedError as exc:
+            ui.notify(str(exc), type="negative")
+            return
         loaded_notes[field] = value
+
+    async def _set_lock(value: str) -> None:
+        """Set the Agenda lock -- confirming first, if the agenda was sent."""
+        aos, old = notes_aos, loaded_notes.get("agenda_lock", "")
+        if aos is None or value == old:
+            return
+        if old == plan_ops.AGENDA_SENT:
+            p = passes.get(aos)
+            when = age_str(p.aos if p else plan_ops.parse_stored_time(aos))
+            with ui.dialog() as dialog, ui.card():
+                ui.label(f"This agenda was sent: its pass's AOS is {when}.")
+                ui.label(f"Unlock it as {value!r}, for everyone?")
+                with ui.row():
+                    ui.button("Cancel", on_click=dialog.close).props("flat")
+                    ui.button(
+                        "Change it", color="warning", on_click=lambda: dialog.submit(1)
+                    )
+            confirmed = await dialog == 1
+            dialog.delete()
+            if not confirmed or notes_aos != aos:
+                note_inputs["agenda_lock"].value = loaded_notes["agenda_lock"]
+                return
+        _set_note("agenda_lock", value)
+        _reload(force=True)
 
     def _mark_more(field: str) -> None:
         """Flag a collapsed note's hidden lines, as "+2 more"."""
@@ -312,7 +341,7 @@ def _build_planner(  # noqa: C901, PLR0915
                 note = ui.select(
                     list(plan_ops.AGENDA_LOCK_VALUES),
                     label=label,
-                    on_change=lambda e, f=field: _set_note(f, e.value),
+                    on_change=lambda e: _set_lock(e.value),
                 ).props("dense options-dense")
                 note.classes("w-56")
                 note_inputs[field] = note
@@ -334,6 +363,12 @@ def _build_planner(  # noqa: C901, PLR0915
             note.on("blur", lambda _, f=field: _set_note(f, note_inputs[f].value or ""))
             note_inputs[field] = note
     notes_panel.set_visibility(False)  # Until a pass is selected.
+    with ui.row().classes(
+        "w-full items-center gap-2 no-wrap rounded px-3 py-1 bg-blue-grey-7 text-white"
+    ) as locked_banner:
+        ui.icon("lock")
+        locked_label = ui.label().classes("font-bold")
+    locked_banner.set_visibility(False)
 
     def _tool(text: str, icon: str, tip: str = "", **kwargs: Any) -> ui.button:
         button = ui.button(text, icon=icon, **kwargs).props("flat dense no-caps")
@@ -397,6 +432,7 @@ def _build_planner(  # noqa: C901, PLR0915
     def _options() -> dict[str, str]:
         """ "Uplink later", then the passes; each with its command count."""
         counts = Counter(c["uplink_aos"] for c in store.list_commands())
+        locked = _locked_passes()
         # Low passes are hidden unless in use (by a command, selected or
         # linked to), so no command loses its pass.
         keep = {aos for aos in counts if aos} | {view.value, link_aos}
@@ -409,8 +445,18 @@ def _build_planner(  # noqa: C901, PLR0915
             options[aos] = f"{aos}Z"  # Passes too old (or re-predicted).
         labels = {_LATER: "Uplink later"} | dict(sorted(options.items()))
         return {
-            key: label + _commands_str(counts[None if key == _LATER else key])
+            key: ("🔒 " if key in locked else "")
+            + label
+            + _commands_str(counts[None if key == _LATER else key])
             for key, label in labels.items()
+        }
+
+    def _locked_passes() -> dict[str, str]:
+        """The locked passes' Agenda locks, by `uplink_aos`."""
+        return {
+            aos: n["agenda_lock"]
+            for aos, n in store.list_pass_notes().items()
+            if plan_ops.is_locked(n["agenda_lock"])
         }
 
     def _uplink_los(aos: str | None) -> datetime | None:
@@ -435,9 +481,11 @@ def _build_planner(  # noqa: C901, PLR0915
                     ui.menu_item(
                         label, on_click=lambda _, key=key, action=action: action(key)
                     ).on("mousedown", js_handler=_KEEP_SELECTION)
+        locked = _locked_passes()
         shown[:] = [
             c
             | {
+                "locked": "1" if c["uplink_aos"] in locked else "",
                 "uplink": f"{c['uplink_aos'][5:16]}Z" if c["uplink_aos"] else "Later",
                 "check": plan_ops.check_command(c, _uplink_los(c["uplink_aos"])),
                 "updated": f"{c['updated_by']} @ {c['updated_at']}",
@@ -445,9 +493,22 @@ def _build_planner(  # noqa: C901, PLR0915
             for c in store.list_commands()
             if view.value == _ALL or (c["uplink_aos"] or _LATER) == view.value
         ]
+        view_lock = locked.get(view.value)
+        sheet.props["locked"] = view_lock is not None  # Its spare row too.
         sheet.set_rows([[c[col["name"]] for col in _SHEET_COLUMNS] for c in shown])
+        locked_banner.set_visibility(view_lock is not None)
+        locked_label.set_text(
+            f"Agenda {view_lock} -- read-only. Set its Agenda lock back to "
+            f"{plan_ops.AGENDA_LOCK_VALUES[0]!r} to change it."
+        )
+        for tool in (insert_above, insert_below, delete, move_to, autopop):
+            tool.set_enabled(view_lock is None)
+        for field, note in note_inputs.items():
+            note.set_enabled(field == "agenda_lock" or view_lock is None)
         download.set_enabled(view.value not in {_ALL, _LATER})
-        sort_rows.set_enabled(shown != sorted(shown, key=plan_ops.sort_key))
+        sort_rows.set_enabled(
+            view_lock is None and shown != sorted(shown, key=plan_ops.sort_key)
+        )
         undo.set_enabled(store.can_undo(user))
         p = passes.get(view.value)
         pass_window.set_text(
@@ -528,6 +589,14 @@ def _build_planner(  # noqa: C901, PLR0915
 
     sheet.on("cells_changed", _on_cells_changed)
 
+    def _try(write: Callable[[], object]) -> None:
+        """Do `write`, then reload -- or say why a locked agenda refused it."""
+        try:
+            write()
+        except plan_ops.PlanLockedError as exc:
+            ui.notify(str(exc), type="negative", multi_line=True)
+        _reload()
+
     async def _selected_ids() -> list[int]:
         ids = await sheet.selected_ids()
         if not ids:
@@ -600,21 +669,17 @@ def _build_planner(  # noqa: C901, PLR0915
     async def _copy_to(to: str) -> None:
         if (ids := await _selected_ids()) and (who := _who()) is not None:
             chosen = set(ids)
-            store.add(
-                [
-                    {f: c[f] for f in plan_ops.EDITABLE_FIELDS}
-                    | {"uplink_aos": None if to == _LATER else to}
-                    for c in shown
-                    if c["id"] in chosen
-                ],
-                who,
-            )
-            _reload()
+            rows = [
+                {f: c[f] for f in plan_ops.EDITABLE_FIELDS}
+                | {"uplink_aos": None if to == _LATER else to}
+                for c in shown
+                if c["id"] in chosen
+            ]
+            _try(lambda: store.add(rows, who))
 
     async def _move(to: str) -> None:
         if (ids := await _selected_ids()) and (who := _who()) is not None:
-            store.move(ids, None if to == _LATER else to, who)
-            _reload()
+            _try(lambda: store.move(ids, None if to == _LATER else to, who))
 
     async def _insert(*, above: bool) -> None:
         """A blank command just above or below the selection, at the selected
@@ -636,30 +701,26 @@ def _build_planner(  # noqa: C901, PLR0915
             if 0 <= y2 < len(shown)
             else row["position"] + (-1 if above else 1)
         )
-        store.add(
-            [
-                {
-                    "position": position,
-                    "uplink_aos": row["uplink_aos"],
-                    "tsexec_start": row["tsexec_start"],
-                    "telecommand": "",
-                }
-            ],
-            who,
-        )
-        _reload()
+        new_row = {
+            "position": position,
+            "uplink_aos": row["uplink_aos"],
+            "tsexec_start": row["tsexec_start"],
+            "telecommand": "",
+        }
+        _try(lambda: store.add([new_row], who))
 
     def _sort() -> None:
         if (who := _who()) is not None:
-            store.sort([c["id"] for c in shown], who)
-            _reload()
+            _try(lambda: store.sort([c["id"] for c in shown], who))
 
     sort_rows.on_click(_sort)
 
     def _undo() -> None:
-        if (who := _who()) is not None and (why := store.undo(who)):
-            ui.notify(why, type="warning")
-        _reload()
+        def undo_it() -> None:
+            if (who := _who()) is not None and (why := store.undo(who)):
+                ui.notify(why, type="warning")
+
+        _try(undo_it)
 
     undo.on_click(_undo)
     sheet.on("undo", _undo)  # Ctrl+Z
@@ -679,7 +740,7 @@ def _build_planner(  # noqa: C901, PLR0915
         confirmed = await dialog == "yes"
         dialog.delete()
         if confirmed:
-            store.delete(ids, who)
+            _try(lambda: store.delete(ids, who))
 
     delete.on_click(_delete)
 
@@ -1537,7 +1598,11 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             if not rows:
                 ui.notify("Nothing to add.", type="warning")
                 return
-            store.add([r | {"uplink_aos": uplink_aos} for r in rows], user)
+            try:
+                store.add([r | {"uplink_aos": uplink_aos} for r in rows], user)
+            except plan_ops.PlanLockedError as exc:
+                ui.notify(str(exc), type="negative", multi_line=True)
+                return
             if uplink_aos and (summary := _summary(rows)):
                 notes = store.list_pass_notes().get(uplink_aos, {})
                 old = notes.get("summary", "").rstrip()
