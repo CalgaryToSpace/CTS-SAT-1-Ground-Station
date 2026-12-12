@@ -14,6 +14,7 @@ No NiceGUI here -- see `plan_ops_page`.
 from __future__ import annotations
 
 __all__ = [
+    "AGENDA_LOCK_VALUES",
     "DB_FILENAME",
     "PASS_NOTE_FIELDS",
     "PLAN_OPS_PATH",
@@ -126,7 +127,16 @@ FIELD_DEFAULTS: Final = {
 }
 EDITABLE_FIELDS: Final = tuple(FIELD_DEFAULTS)
 
+AGENDA_LOCK_VALUES: Final = (
+    "In Design",
+    "Locked - Pending Review",
+    "Locked - Ready to Send",
+    "Locked - As Sent",
+)
+"""The picklist for a pass's `agenda_lock` note; unset reads as the first."""
+
 PASS_NOTE_FIELDS: Final = {
+    "agenda_lock": "Agenda lock",
     "planner": "Main planner",
     "uplinker": "Uplinker",
     "approved_by": "Approved by",
@@ -172,6 +182,7 @@ CREATE TABLE IF NOT EXISTS recipes (
 -- Who's on each uplink pass, and notes on it; not undoable.
 CREATE TABLE IF NOT EXISTS pass_notes (
     uplink_aos TEXT PRIMARY KEY,  -- as commands.uplink_aos
+    agenda_lock TEXT NOT NULL DEFAULT '',  -- one of AGENDA_LOCK_VALUES; '' = first
     planner TEXT NOT NULL DEFAULT '',
     uplinker TEXT NOT NULL DEFAULT '',
     approved_by TEXT NOT NULL DEFAULT '',
@@ -293,6 +304,12 @@ class PlanOpsStore:
                 conn.executemany(
                     "UPDATE commands SET position = ? WHERE id = ?",
                     list(enumerate((i for (i,) in ids.fetchall()), 1)),
+                )
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(pass_notes)")}
+            if "agenda_lock" not in columns:  # A plan from before agenda locks.
+                conn.execute(
+                    "ALTER TABLE pass_notes ADD COLUMN agenda_lock TEXT NOT NULL "
+                    "DEFAULT ''"
                 )
 
     def _connect(self) -> sqlite3.Connection:
@@ -460,6 +477,9 @@ class PlanOpsStore:
         if field not in PASS_NOTE_FIELDS:  # The field name comes from the browser.
             msg = f"Not a pass note field: {field!r}"
             raise ValueError(msg)
+        if field == "agenda_lock" and value not in AGENDA_LOCK_VALUES:
+            msg = f"Not an agenda lock value: {value!r}"
+            raise ValueError(msg)
         with closing(self._connect()) as conn, conn:
             conn.execute(
                 f"INSERT INTO pass_notes (uplink_aos, {field}, updated_by, "  # noqa: S608
@@ -593,7 +613,9 @@ def pass_notes_comment(
         + (f"{max_elevation_deg:.1f}°" if max_elevation_deg is not None else "?"),
     ]
     for field, label in PASS_NOTE_FIELDS.items():
-        value = notes.get(field, "").strip() or "-"
+        value = notes.get(field, "").strip() or (
+            AGENDA_LOCK_VALUES[0] if field == "agenda_lock" else "-"
+        )
         if "\n" in value:
             lines += [f"{label}:", *(f"    {line}" for line in value.splitlines())]
         else:

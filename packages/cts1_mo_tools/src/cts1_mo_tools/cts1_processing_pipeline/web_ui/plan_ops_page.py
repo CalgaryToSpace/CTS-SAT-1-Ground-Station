@@ -280,7 +280,7 @@ def _build_planner(  # noqa: C901, PLR0915
             else "Practise on a shared copy of the plan"
         ).set_enabled(not trainee)
 
-    note_inputs: dict[str, ui.input | ui.textarea] = {}
+    note_inputs: dict[str, ui.input | ui.textarea | ui.select] = {}
     loaded_notes: dict[str, str] = {}  # As stored when last shown.
     notes_aos: str | None = None  # The pass they're of.
 
@@ -307,6 +307,16 @@ def _build_planner(  # noqa: C901, PLR0915
 
     with ui.row().classes("w-full items-start gap-2 no-wrap") as notes_panel:
         for field, label in plan_ops.PASS_NOTE_FIELDS.items():
+            if field == "agenda_lock":
+                # A picklist, saved on pick; no rules on who moves it where.
+                note = ui.select(
+                    list(plan_ops.AGENDA_LOCK_VALUES),
+                    label=label,
+                    on_change=lambda e, f=field: _set_note(f, e.value),
+                ).props("dense options-dense")
+                note.classes("w-56")
+                note_inputs[field] = note
+                continue
             if field in {"summary", "notes"}:
                 note = ui.textarea(label).props("dense autogrow rows=1")
                 note.classes("pass-note")
@@ -453,16 +463,20 @@ def _build_planner(  # noqa: C901, PLR0915
         """The selected pass's notes -- leaving fields alone that haven't
         changed since shown, so typing isn't lost to someone else's edit."""
         nonlocal notes_aos
-        aos = _selected_aos()
+        aos, shown_aos = _selected_aos(), notes_aos
         notes_panel.set_visibility(aos is not None)
         stored = store.list_pass_notes().get(aos, {}) if aos else {}
+        # Set before the values, so the picklist's on_change sees no edit.
+        notes_aos = aos
         for field, note in note_inputs.items():
             value = stored.get(field, "")
-            if aos != notes_aos or value != loaded_notes.get(field, ""):
+            if field == "agenda_lock":
+                value = value or plan_ops.AGENDA_LOCK_VALUES[0]
+            changed = aos != shown_aos or value != loaded_notes.get(field, "")
+            loaded_notes[field] = value
+            if changed:
                 note.value = value
                 _mark_more(field)
-            loaded_notes[field] = value
-        notes_aos = aos
 
     view.on_value_change(lambda: _reload(force=True))
 
