@@ -38,12 +38,21 @@ _CSS = """
 .body--dark .plan-sheet .jss_worksheet tr.plan-issue > td:not(.highlight) {
     background-color: rgba(239, 154, 154, 0.16);
 }
-/* A row of a locked agenda (read-only throughout). */
-.plan-sheet .jss_worksheet tr.plan-locked > td:not(.highlight) {
-    background-color: rgba(84, 110, 122, 0.14);
+/* A row of a locked agenda (read-only throughout): readable, not greyed like
+   other read-only cells (but the ones its Mode doesn't use). */
+.plan-sheet .jss_worksheet > tbody > tr.plan-locked > td.readonly:not(.plan-unused),
+.body--dark .plan-sheet .jss_worksheet > tbody
+    > tr.plan-locked > td.readonly:not(.plan-unused) {
+    color: inherit;
 }
-.body--dark .plan-sheet .jss_worksheet tr.plan-locked > td:not(.highlight) {
-    background-color: rgba(144, 164, 174, 0.14);
+/* A row of a locked agenda (read-only throughout): marked on its row number
+   only, so the row stays easy to read. */
+.plan-sheet .jss_worksheet tr.plan-locked > td:first-child {
+    background-color: #cfd8dc;
+}
+.body--dark .plan-sheet .jss_worksheet tr.plan-locked > td:first-child {
+    background-color: #455a64;
+    color: #eceff1;
 }
 /* A cell its row's Mode doesn't use (after plan-issue, to win on its rows). */
 .plan-sheet .jss_worksheet tr > td.plan-unused:not(.highlight) {
