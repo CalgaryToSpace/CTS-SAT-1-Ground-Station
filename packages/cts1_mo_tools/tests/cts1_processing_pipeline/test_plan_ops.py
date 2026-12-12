@@ -2,6 +2,7 @@ import io
 import json
 import re
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -771,6 +772,62 @@ def test_store_pass_notes(tmp_path: Path) -> None:
     assert store.revision() == revision + 2  # Open pages reload.
     with pytest.raises(ValueError, match="Not a pass note field"):
         store.set_pass_note(aos, "updated_by; DROP TABLE commands", "x", "ana")
+    store.set_pass_note(aos, "agenda_lock", "Locked - Ready to Send", "ana")
+    assert store.list_pass_notes()[aos]["agenda_lock"] == "Locked - Ready to Send"
+    with pytest.raises(ValueError, match="Not an agenda lock value"):
+        store.set_pass_note(aos, "agenda_lock", "Locked forever", "ana")
+
+
+def test_store_locked_agenda(tmp_path: Path) -> None:
+    store = PlanOpsStore(tmp_path / "plan.sqlite")
+    aos, other = "2026-12-10 08:36:00", "2026-12-10 20:00:00"
+    store.add([{"uplink_aos": aos, "telecommand": "a"}], "ana")
+    store.add([{"uplink_aos": other, "telecommand": "b"}], "ana")
+    (a, b) = (c["id"] for c in store.list_commands())
+    store.update_fields([(a, "notes", "mine")], "ana")  # For undo, later.
+    store.set_pass_note(aos, "agenda_lock", "Locked - Pending Review", "bo")
+    before = store.list_commands()
+    for write in (
+        lambda: store.update_fields([(a, "notes", "x")], "ana"),
+        lambda: store.add([{"uplink_aos": aos}], "ana"),
+        lambda: store.move([a], other, "ana"),
+        lambda: store.move([b], aos, "ana"),  # Into it, too.
+        lambda: store.delete([a], "ana"),
+        lambda: store.undo("ana"),
+        lambda: store.set_pass_note(aos, "summary", "x", "ana"),
+    ):
+        with pytest.raises(plan_ops.PlanLockedError, match="08:36Z pass"):
+            write()
+    assert store.list_commands() == before  # Each rolled back.
+    store.sort([b, a], "ana")  # Renumbering keeps its agenda: allowed.
+    store.update_fields([(b, "notes", "y")], "ana")  # Other passes: allowed.
+    store.set_pass_note(aos, "approved_by", "cy", "cy")  # Allowed in review.
+    store.set_pass_note(aos, "agenda_lock", "Locked - Ready to Send", "bo")
+    store.set_pass_note(aos, "approved_by", "cy", "cy")  # Allowed while waiting...
+    store.set_pass_note(aos, "uplinker", "di", "di")
+    with pytest.raises(plan_ops.PlanLockedError):
+        store.set_pass_note(aos, "planner", "x", "ana")  # ...but not the rest.
+    store.set_pass_note(aos, "agenda_lock", "Locked - As Sent", "bo")
+    with pytest.raises(plan_ops.PlanLockedError):
+        store.set_pass_note(aos, "approved_by", "x", "ana")
+    store.set_pass_note(aos, "agenda_lock", "In Design", "bo")
+    store.update_fields([(a, "notes", "x")], "ana")
+    assert not plan_ops.is_locked("")
+    assert plan_ops.is_locked("Locked - As Sent")
+
+
+def test_store_adds_agenda_lock_to_old_plan(tmp_path: Path) -> None:
+    db = tmp_path / "plan.sqlite"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "CREATE TABLE pass_notes (uplink_aos TEXT PRIMARY KEY, "
+            "planner TEXT NOT NULL DEFAULT '', uplinker TEXT NOT NULL DEFAULT '', "
+            "approved_by TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', "
+            "notes TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL DEFAULT '', "
+            "updated_at TEXT NOT NULL DEFAULT '')"
+        )
+        conn.execute("INSERT INTO pass_notes (uplink_aos) VALUES ('x')")
+    assert PlanOpsStore(db).list_pass_notes()["x"]["agenda_lock"] == ""
 
 
 def test_pass_notes_comment() -> None:
@@ -780,6 +837,7 @@ def test_pass_notes_comment() -> None:
         f"# Uplink pass AOS: {plan_ops.format_time(AOS)}Z\n"
         f"# Uplink pass LOS: {plan_ops.format_time(los)}Z\n"
         "# Max elevation: 54.5°\n"
+        "# Agenda lock: In Design\n"
         "# Main planner: ana\n"
         "# Uplinker: -\n"
         "# Approved by: -\n"

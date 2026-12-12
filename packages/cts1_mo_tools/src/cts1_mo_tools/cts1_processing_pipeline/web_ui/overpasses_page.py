@@ -94,6 +94,12 @@ _TABLE_CSS = """
 """
 _CLAMPED_NOTES = ("summary", "notes")
 """The pass note columns cut to a few lines (see `_TABLE_CSS`)."""
+_AGENDA_ROLES = {
+    "planner": "Planner",
+    "uplinker": "Uplinker",
+    "approved_by": "Approved by",
+}
+"""The pass notes shown in the Agenda column, a line each under its lock."""
 # The table's column groups, each by its first column (in order); labelled in
 # a header row above the columns', styled as on the MPI Data page.
 _COLUMN_GROUPS = {
@@ -361,7 +367,13 @@ def _plan_fields(key: str, n_commands: int, notes: dict[str, str]) -> dict[str, 
     return {
         "plan_url": f"{plan_ops.PLAN_OPS_PATH}?aos={quote(key)}",
         "plan": f"{n_commands} cmd{'' if n_commands == 1 else 's'}",
-    } | {f: notes.get(f, "") for f in plan_ops.PASS_NOTE_FIELDS}
+        "agenda": "\n".join(
+            [notes.get("agenda_lock") or plan_ops.AGENDA_LOCK_VALUES[0]]
+            + [f"{label}: {notes.get(f) or '-'}" for f, label in _AGENDA_ROLES.items()]
+        )
+        if n_commands
+        else "",  # Not being planned.
+    } | {f: notes.get(f, "") for f in _CLAMPED_NOTES}
 
 
 def _passes_table(
@@ -447,15 +459,22 @@ def _passes_table(
         if prediction.plan is not None:  # Signed in, and the plan's station.
             columns += [
                 {"name": "plan", "label": "Plan", "field": "plan"},
+                {
+                    "name": "agenda",
+                    "label": "Agenda",
+                    "field": "agenda",
+                    "style": "min-width: 13rem",
+                },
                 *(
                     {
                         "name": f,
                         "label": label,
                         "field": f,
                         # Wide enough to read, not a word a line (see _TABLE_CSS).
-                        "style": "min-width: 14rem" if f in _CLAMPED_NOTES else "",
+                        "style": "min-width: 14rem",
                     }
                     for f, label in plan_ops.PASS_NOTE_FIELDS.items()
+                    if f in _CLAMPED_NOTES
                 ),
             ]
         groups: list[dict[str, Any]] = []
@@ -486,6 +505,16 @@ def _passes_table(
                         {{{{ col.label }}}}
                     </q-th>
                 </q-tr>
+            """,
+        )
+        # Its lock status (the first line) in bold.
+        table.add_slot(
+            "body-cell-agenda",
+            r"""
+                <q-td :props="props">
+                    <div v-for="(line, i) in props.value.split('\n')" :key="i"
+                        :class="{ 'text-weight-bold': i === 0 }">{{ line }}</div>
+                </q-td>
             """,
         )
         for f in _CLAMPED_NOTES:
