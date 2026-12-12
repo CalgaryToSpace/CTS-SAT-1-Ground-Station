@@ -417,11 +417,12 @@ def _build_planner(  # noqa: C901, PLR0915
         with ui.dropdown_button("Export", icon="download", auto_close=True).props(
             "flat dense no-caps"
         ):
-            download, copy, excel = (
+            download, copy, copy_with_header, excel = (
                 ui.menu_item(text).on("mousedown", js_handler=_KEEP_SELECTION)
                 for text in (
                     "Download agenda (.txt)",
-                    "Copy table",
+                    "Copy table body",
+                    "Copy table with header (pass info)",
                     "Download Excel",
                 )
             )
@@ -513,6 +514,7 @@ def _build_planner(  # noqa: C901, PLR0915
         for field, note in note_inputs.items():
             note.set_enabled(plan_ops.note_editable(field, view_lock or ""))
         download.set_enabled(view.value not in {_ALL, _LATER})
+        copy_with_header.set_enabled(view.value not in {_ALL, _LATER})
         sort_rows.set_enabled(
             view_lock is None and shown != sorted(shown, key=plan_ops.sort_key)
         )
@@ -760,16 +762,7 @@ def _build_planner(  # noqa: C901, PLR0915
         except ValueError as exc:
             ui.notify(str(exc), type="negative", multi_line=True)
             return
-        p = passes.get(aos)
-        text = (
-            plan_ops.pass_notes_comment(
-                store.list_pass_notes().get(aos, {}),
-                p.aos if p else start,
-                p and p.los,
-                p and p.max_elevation_deg,
-            )
-            + text
-        )
+        text = plan_ops.pass_notes_comment(*_pass_info_args(aos)) + text
         if training:
             text = "# TRAINING PLAN -- NOT FOR UPLINK\n\n" + text
         name = default_agenda_filename(start)
@@ -777,19 +770,39 @@ def _build_planner(  # noqa: C901, PLR0915
 
     download.on_click(_download)
 
+    def _pass_info_args(
+        aos: str,
+    ) -> tuple[dict[str, str], datetime, datetime | None, float | None]:
+        """The uplink pass `aos`'s notes, AOS, LOS and max elevation."""
+        p = passes.get(aos)
+        return (
+            store.list_pass_notes().get(aos, {}),
+            p.aos if p else plan_ops.parse_stored_time(aos),
+            p and p.los,
+            p and p.max_elevation_deg,
+        )
+
+    def _info() -> list[list[str]]:
+        """The viewed uplink pass's info rows ([] for all, or later)."""
+        if view.value in {_ALL, _LATER}:
+            return []
+        return plan_ops.pass_info_rows(*_pass_info_args(view.value))
+
     def _table() -> list[list[str]]:
         return plan_ops.table_rows(shown)
 
-    def _copy() -> None:
-        ui.clipboard.write(plan_ops.to_tsv(_table()))
+    def _copy(*, header: bool) -> None:
+        rows = plan_ops.with_info(_table(), _info()) if header else _table()
+        ui.clipboard.write(plan_ops.to_tsv(rows))
         ui.notify("Copied -- paste into Excel or Google Sheets.")
 
-    copy.on_click(_copy)
+    copy.on_click(lambda: _copy(header=False))
+    copy_with_header.on_click(lambda: _copy(header=True))
 
     def _excel() -> None:
         name = "all" if view.value == _ALL else view.value.replace(":", "")
         ui.download.content(
-            plan_ops.to_xlsx(_table()),
+            plan_ops.to_xlsx(_table(), _info()),
             f"{'TRAINING_' if training else ''}plan_ops_{name.replace(' ', '_')}.xlsx",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )

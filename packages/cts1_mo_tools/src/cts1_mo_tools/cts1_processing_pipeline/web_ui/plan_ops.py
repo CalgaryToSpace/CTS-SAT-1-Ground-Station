@@ -36,6 +36,7 @@ __all__ = [
     "missing_chunk_targets",
     "note_editable",
     "parse_places",
+    "pass_info_rows",
     "pass_key",
     "pass_notes_comment",
     "place_photo_rows",
@@ -49,6 +50,7 @@ __all__ = [
     "to_tsv",
     "to_xlsx",
     "training_only",
+    "with_info",
 ]
 
 import csv
@@ -70,7 +72,7 @@ import numpy as np
 import openpyxl
 import polars as pl
 import satkit as sk
-from openpyxl.styles import Font
+from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 
 from cts1_mo_tools import adcs_pointing as pointing
@@ -673,25 +675,41 @@ def check_command(command: dict[str, Any], uplink_los: datetime | None) -> str:
     return ""
 
 
+def pass_info_rows(
+    notes: dict[str, str],
+    aos: datetime,
+    los: datetime | None,
+    max_elevation_deg: float | None,
+) -> list[list[str]]:
+    """An uplink pass's times and notes (`PASS_NOTE_FIELDS`), as [label,
+    value] rows."""
+    rows = [
+        ["Uplink pass AOS", f"{format_time(aos)}Z"],
+        ["Uplink pass LOS", f"{format_time(los)}Z" if los else "?"],
+        [
+            "Max elevation",
+            f"{max_elevation_deg:.1f}°" if max_elevation_deg is not None else "?",
+        ],
+    ]
+    for field, label in PASS_NOTE_FIELDS.items():
+        value = notes.get(field, "").strip() or (
+            AGENDA_LOCK_VALUES[0] if field == "agenda_lock" else "-"
+        )
+        rows.append([label, value])
+    return rows
+
+
 def pass_notes_comment(
     notes: dict[str, str],
     aos: datetime,
     los: datetime | None,
     max_elevation_deg: float | None,
 ) -> str:
-    """An uplink pass's times and notes (`PASS_NOTE_FIELDS`), as "#" comment
-    lines to head its agenda; multi-line notes indented under their label.
+    """`pass_info_rows` as "#" comment lines to head its agenda; multi-line
+    notes indented under their label.
     """
-    lines = [
-        f"Uplink pass AOS: {format_time(aos)}Z",
-        f"Uplink pass LOS: {format_time(los)}Z" if los else "Uplink pass LOS: ?",
-        "Max elevation: "
-        + (f"{max_elevation_deg:.1f}°" if max_elevation_deg is not None else "?"),
-    ]
-    for field, label in PASS_NOTE_FIELDS.items():
-        value = notes.get(field, "").strip() or (
-            AGENDA_LOCK_VALUES[0] if field == "agenda_lock" else "-"
-        )
+    lines: list[str] = []
+    for label, value in pass_info_rows(notes, aos, los, max_elevation_deg):
         if "\n" in value:
             lines += [f"{label}:", *(f"    {line}" for line in value.splitlines())]
         else:
@@ -764,20 +782,32 @@ def to_tsv(rows: list[list[str]]) -> str:
     return out.getvalue()
 
 
-def to_xlsx(rows: list[list[str]]) -> bytes:
-    """An .xlsx of `rows` (the first one a bold header), in a monospaced font."""
+def with_info(rows: list[list[str]], info: list[list[str]]) -> list[list[str]]:
+    """`info` (key-value rows, e.g. `pass_info_rows`), a blank row, then `rows`."""
+    return [*info, [], *rows] if info else rows
+
+
+def to_xlsx(rows: list[list[str]], info: list[list[str]] | None = None) -> bytes:
+    """An .xlsx of `rows` (the first one a bold header), in a monospaced font,
+    under `info`'s key-value rows (keys bold) and a blank row, if any."""
     workbook = openpyxl.Workbook()
     sheet = workbook.active
     assert sheet is not None
     sheet.title = "Plan"
-    for row in rows:
+    info = info or []
+    header_row = len(info) + 2 if info else 1
+    for row in with_info(rows, info):
         sheet.append(row)
-    for cell in (c for row in sheet.iter_rows() for c in row):
-        cell.font = Font(name="Consolas", bold=cell.row == 1)
+    for r, row in enumerate(sheet.iter_rows(), start=1):
+        for c, cell in enumerate(row, start=1):
+            bold = r == header_row or (r <= len(info) and c == 1)
+            cell.font = Font(name="Consolas", bold=bold)
+            if r <= len(info):  # Multi-line notes, on their lines.
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
     for i, column in enumerate(zip(*rows, strict=True), start=1):
         width = min(max(len(v) for v in column) + 2, 100)
         sheet.column_dimensions[get_column_letter(i)].width = width
-    sheet.freeze_panes = "A2"
+    sheet.freeze_panes = f"A{header_row + 1}"
     out = io.BytesIO()
     workbook.save(out)
     return out.getvalue()

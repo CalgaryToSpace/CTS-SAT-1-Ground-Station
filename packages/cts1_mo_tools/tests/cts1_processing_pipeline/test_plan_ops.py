@@ -35,6 +35,7 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import (
     table_rows,
     to_tsv,
     to_xlsx,
+    with_info,
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops_page import (
     _mode_updates,  # pyright: ignore[reportPrivateUsage]
@@ -622,6 +623,23 @@ def test_table_exports() -> None:
     assert sheet["F2"].value == "CTS1+a(x;y)"
     assert sheet["F2"].font.name == "Consolas"
     assert sheet["A1"].font.bold
+
+    info = [["Uplink pass AOS", "2026-12-13 06:16:29Z"], ["Notes/Context", "a\nb"]]
+    assert to_tsv(with_info(rows, info)).splitlines()[:3] == [
+        "Uplink pass AOS\t2026-12-13 06:16:29Z",
+        'Notes/Context\t"a',  # Quoted multi-line cell.
+        'b"',
+    ]
+    sheet = openpyxl.load_workbook(io.BytesIO(to_xlsx(rows, info))).active
+    assert sheet is not None
+    assert sheet["A1"].value == "Uplink pass AOS"
+    assert sheet["A1"].font.bold
+    assert not sheet["B1"].font.bold
+    assert sheet["A3"].value is None  # Blank row between.
+    assert sheet["A4"].value == "Uplink pass"
+    assert sheet["A4"].font.bold
+    assert sheet["F5"].value == "CTS1+a(x;y)"
+    assert sheet.freeze_panes == "A5"
 
 
 def test_load_incomplete_files(tmp_path: Path) -> None:
