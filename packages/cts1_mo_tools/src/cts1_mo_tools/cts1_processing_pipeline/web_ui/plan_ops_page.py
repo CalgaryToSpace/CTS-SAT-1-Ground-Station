@@ -869,7 +869,7 @@ _PLACES_COLUMNS: Final = [
     {"name": "height", "label": "Height (m)", "field": "height", "align": "right"},
     {
         "name": "look",
-        "label": "Forward off-nadir (°) ✎",
+        "label": "Forward off-nadir (°)",
         "field": "look",
         "align": "right",
     },
@@ -882,36 +882,34 @@ _PLACES_COLUMNS: Final = [
     {"name": "at", "label": "Photo at (UTC)", "field": "at", "align": "left"},
     {
         "name": "brightness",
-        "label": "Brightness ✎",
+        "label": "Brightness",
         "field": "brightness",
         "align": "left",
     },
 ]
-# Click-to-edit text cells, so they line up like the read-only ones.
+# Compact outlined boxes, so they read as editable yet keep rows short.
 _LOOK_CELL_SLOT: Final = r"""
-<q-td :props="props" class="cursor-pointer">
-  {{ props.row.look }}
-  <q-popup-edit :model-value="props.row.look" auto-save v-slot="scope"
-    @save="v => $parent.$emit('edit', {n: props.row.n, field: 'look', v: v})">
-    <q-input v-model.number="scope.value" type="number" min="0" max="90"
-      dense autofocus suffix="°" @keyup.enter="scope.set" />
-  </q-popup-edit>
+<q-td :props="props">
+  <q-input outlined dense hide-bottom-space type="number" min="0" max="90"
+    debounce="600" input-class="text-right" suffix="°"
+    style="width: 6.5rem; display: inline-block" :model-value="props.row.look"
+    @update:model-value="v => $parent.$emit(
+      'edit', {n: props.row.n, field: 'look', v: v})" />
 </q-td>
 """
 _BRIGHTNESS_CELL_SLOT: Final = r"""
-<q-td :props="props" class="cursor-pointer">
-  {{ {auto: 'auto (' + props.row.auto + ')', d: 'd (day)', m: 'm (twilight)',
-      n: 'n (night)'}[props.row.brightness] }}
-  <q-icon name="arrow_drop_down" />
-  <q-popup-edit :model-value="props.row.brightness" auto-save v-slot="scope"
-    @save="v => $parent.$emit('edit', {n: props.row.n, field: 'brightness', v: v})">
-    <q-option-group v-model="scope.value" dense @update:model-value="scope.set"
-      :options="[{label: 'auto (' + props.row.auto + ')', value: 'auto'},
-        {label: 'd (day)', value: 'd'}, {label: 'm (twilight)', value: 'm'},
-        {label: 'n (night)', value: 'n'}]" />
-  </q-popup-edit>
+<q-td :props="props">
+  <q-select outlined dense options-dense hide-bottom-space emit-value map-options
+    style="width: 9.5rem" :model-value="props.row.brightness"
+    :options="[{label: 'auto (' + props.row.auto + ')', value: 'auto'},
+      {label: 'd (day)', value: 'd'}, {label: 'm (twilight)', value: 'm'},
+      {label: 'n (night)', value: 'n'}]"
+    @update:model-value="v => $parent.$emit(
+      'edit', {n: props.row.n, field: 'brightness', v: v})" />
 </q-td>
 """
+"""camera_capture_v2's mode per place; auto's (by the Sun's elevation there)
+shown once counted."""
 
 
 def _open_autopopulate(  # noqa: C901, PLR0915
@@ -1192,7 +1190,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         "Night: Sun below (deg)", value=-12, max=0
                     ).classes("flex-1")
                     photo_folder = ui.select(
-                        _PHOTO_FOLDERS, value="month", label="Folder"
+                        _PHOTO_FOLDERS, value="day", label="Folder"
                     ).tooltip(
                         "camera/yyyy-mm-dd/ gets an fs_make_directory 5 s before "
                         "each of its first 3 photos"
@@ -1250,7 +1248,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 place_table.add_slot("body-cell-brightness", _BRIGHTNESS_CELL_SLOT)
                 place_table.add_slot("body-cell-look", _LOOK_CELL_SLOT)
                 ui.label(
-                    "As parsed; click ✎ cells to change them. Forward "
+                    "As parsed. Forward "
                     "off-nadir: the angle off straight down to aim for while "
                     "the satellite approaches the place (forward-looking): 0 "
                     f"= overhead, ~{pointing.horizon_off_nadir_deg(500):.0f} "
@@ -1443,7 +1441,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     changed = False
                     for c, p in zip(captures, place_table.rows, strict=True):
                         # As _place_photo_rows' notes put it.
-                        got = re.search(r"(\d+) deg off nadir", c["notes"])
+                        got = re.search(r"(\d+)° off-nadir", c["notes"])
                         shown = {
                             "auto": c["telecommand"][-2],
                             "at": c["tsexec_start"],

@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -547,6 +548,11 @@ def test_place_photo_rows() -> None:
     )
     _checked_tracking_rows(rows)
     assert len(rows) == 5  # Target, mode 7, setup, capture, mode 6.
+    assert re.fullmatch(
+        r"Photo of \(53\.5, -113\.5\), \d+° off-nadir, (day|twilight|night) "
+        r"\(Sun -?\d+°\)",
+        rows[3]["notes"],
+    ), rows[3]["notes"]
     assert rows[0]["telecommand"].startswith(
         "CTS1+adcs_set_tracking_controller_target_reference(-113.50,53.32,"
     )
@@ -593,9 +599,9 @@ def test_place_photo_rows_several() -> None:
     assert len(captures) == 2
     # In order, the second's commands after the first's (else 7 6 wouldn't
     # alternate, checked above); a mkdir before each (under 3 per folder).
-    assert [c["notes"].split(" at ")[0] for c in captures] == [
-        "Photo of (53.5, -113.5)",
-        "Photo of (-33.9, 151.2)",
+    assert [c["notes"].split("),")[0] for c in captures] == [
+        "Photo of (53.5, -113.5",
+        "Photo of (-33.9, 151.2, 50 m",
     ]
     assert sum("fs_make_directory" in r["telecommand"] for r in rows) == 2
     with pytest.raises(ValueError, match="Line 2"):

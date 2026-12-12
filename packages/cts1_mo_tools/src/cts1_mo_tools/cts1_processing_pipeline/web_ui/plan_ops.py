@@ -1166,6 +1166,10 @@ def _camera_mode(sun_elevation_deg: float) -> str:
     return "m" if sun_elevation_deg >= -6 else "n"  # noqa: PLR2004 -- civil twilight
 
 
+_LIGHTING_NAMES: Final = {"d": "day", "m": "twilight", "n": "night"}
+"""The place's lighting, by `_camera_mode`'s mode for it."""
+
+
 @dataclass(frozen=True, slots=True)
 class _Capture:
     at: datetime
@@ -1590,8 +1594,10 @@ def _place_photo_rows(  # noqa: PLR0913
         ),
         camera_mode=_camera_mode(sun_el),
         about=(
-            f"({latitude_deg:g}, {longitude_deg:g}) at {height_m:g} m, "
-            f"{float(off_nadir[i]):.0f} deg off nadir, Sun {sun_el:.0f} deg up there"
+            f"({latitude_deg:g}, {longitude_deg:g}"
+            f"{f', {height_m:g} m' if height_m else ''}), "
+            f"{float(off_nadir[i]):.0f}° off-nadir, "
+            f"{_LIGHTING_NAMES[_camera_mode(sun_el)]} (Sun {sun_el:.0f}°)"
         ),
     )
     return _tracking_pass_rows(
