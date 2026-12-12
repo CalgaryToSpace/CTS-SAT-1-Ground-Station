@@ -23,6 +23,7 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import (
     downlink_targets,
     format_time,
     missing_chunk_targets,
+    parse_places,
     parse_stored_time,
     place_photo_rows,
     region_photo_rows,
@@ -542,9 +543,7 @@ def test_place_photo_rows() -> None:
         TLE.to_satkit(),
         start,
         start + timedelta(days=1),
-        latitude_deg=53.5,
-        longitude_deg=-113.5,
-        look_angle_deg=60,
+        places=[(53.5, -113.5, 0, 60)],
     )
     _checked_tracking_rows(rows)
     assert len(rows) == 5  # Target, mode 7, setup, capture, mode 6.
@@ -563,8 +562,7 @@ def test_place_photo_rows() -> None:
                 TLE.to_satkit(),
                 start,
                 start + timedelta(days=1),
-                latitude_deg=53.5,
-                longitude_deg=-113.5,
+                places=[(53.5, -113.5, 0, 0)],
                 mode_lead_sec=60,
             )
         )
@@ -575,9 +573,35 @@ def test_place_photo_rows() -> None:
             TLE.to_satkit(),
             start,
             start + timedelta(minutes=5),
-            latitude_deg=-53.5,
-            longitude_deg=66.5,
+            places=[(-53.5, 66.5, 0, 0)],
         )
+
+
+def test_place_photo_rows_several() -> None:
+    start = TLE_EPOCH
+    places = parse_places("53.5\t-113.5\n\n-33.9, 151.2, 50\n")
+    assert places == [(53.5, -113.5, 0), (-33.9, 151.2, 50)]
+    rows = place_photo_rows(
+        TLE.to_satkit(),
+        start,
+        start + timedelta(days=2),
+        places=[(*p, 0) for p in places],
+        daily_folders=True,
+    )
+    _checked_tracking_rows(rows)
+    captures = [r for r in rows if "camera_capture" in r["telecommand"]]
+    assert len(captures) == 2
+    # In order, the second's commands after the first's (else 7 6 wouldn't
+    # alternate, checked above); a mkdir before each (under 3 per folder).
+    assert [c["notes"].split(" at ")[0] for c in captures] == [
+        "Photo of (53.5, -113.5)",
+        "Photo of (-33.9, 151.2)",
+    ]
+    assert sum("fs_make_directory" in r["telecommand"] for r in rows) == 2
+    with pytest.raises(ValueError, match="Line 2"):
+        parse_places("1, 2\nlat, lon")
+    with pytest.raises(ValueError, match="No places"):
+        place_photo_rows(TLE.to_satkit(), start, start, places=[])
 
 
 def test_table_exports() -> None:

@@ -30,6 +30,7 @@ __all__ = [
     "load_satnogs_windows",
     "load_users",
     "missing_chunk_targets",
+    "parse_places",
     "pass_key",
     "pass_notes_comment",
     "place_photo_rows",
@@ -94,7 +95,7 @@ from cts1_mo_tools.cts1_spreadsheet_to_agenda import (
 from cts1_mo_tools.time_str import duration_str
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable
+    from collections.abc import Callable, Generator, Iterable, Sequence
     from pathlib import Path
 
     import satkit as sk
@@ -1447,31 +1448,113 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
     return rows
 
 
+def parse_places(text: str) -> list[tuple[float, float, float]]:
+    """Places pasted one per line (from a spreadsheet, or typed): latitude,
+    longitude and optional height (m), split by tabs, commas, semicolons or
+    spaces. Blank lines are skipped.
+
+    Raises:
+        ValueError: On a line that isn't 2 or 3 numbers in range.
+    """
+    places: list[tuple[float, float, float]] = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            nums = [float(x) for x in re.split(r"[\s,;]+", line.strip())]
+        except ValueError:
+            nums = []
+        if len(nums) not in {2, 3} or not (
+            -90 <= nums[0] <= 90 and -180 <= nums[1] <= 180  # noqa: PLR2004
+        ):
+            msg = f"Line {n} isn't latitude, longitude[, height m]: {line.strip()!r}"
+            raise ValueError(msg)
+        places.append((nums[0], nums[1], nums[2] if len(nums) == 3 else 0))  # noqa: PLR2004
+    return places
+
+
 def place_photo_rows(  # noqa: PLR0913
+    tle: sk.TLE,
+    start: datetime,
+    end: datetime,
+    *,
+    places: Sequence[tuple[float, float, float, float]],
+    tolerance_deg: float = 5,
+    mode_lead_sec: float = 300,
+    daily_folders: bool = False,
+) -> list[dict[str, Any]]:
+    """A tracked photo of each of `places` (geodetic latitude, longitude,
+    height in m above the ellipsoid, and look angle off nadir), in the order
+    given: each planned (as `_place_photo_rows`) from after the one before's
+    last command. With
+    `daily_folders`, as `region_photo_rows`.
+
+    Raises:
+        ValueError: If there are no places, or the satellite never sees one.
+    """
+    if not places:
+        msg = "No places given."
+        raise ValueError(msg)
+    timing = _Timing(mode_lead_sec=mode_lead_sec)
+    filename_format = (
+        CAMERA_DAILY_FILENAME_FORMAT if daily_folders else CAMERA_FILENAME_FORMAT
+    )
+    rows: list[dict[str, Any]] = []
+    for lat, lon, height, look_angle_deg in places:
+        after = (
+            parse_stored_time(rows[-1]["tsexec_start"])
+            + timedelta(seconds=timing.min_gap_sec)
+            if rows
+            else start
+        )
+        try:
+            rows += _place_photo_rows(
+                tle,
+                after,
+                end,
+                latitude_deg=lat,
+                longitude_deg=lon,
+                height_m=height,
+                look_angle_deg=look_angle_deg,
+                tolerance_deg=tolerance_deg,
+                timing=timing,
+                filename_format=filename_format,
+            )
+        except ValueError as exc:
+            msg = f"({lat:g}, {lon:g}): {exc}"
+            raise ValueError(msg) from exc
+    if daily_folders:
+        rows = _add_make_directory_rows(rows, timing.min_gap_sec)
+    _check_tracking_rows(rows, timing.min_gap_sec)
+    return rows
+
+
+def _place_photo_rows(  # noqa: PLR0913
     tle: sk.TLE,
     start: datetime,
     end: datetime,
     *,
     latitude_deg: float,
     longitude_deg: float,
-    height_m: float = 0,
-    look_angle_deg: float = 0,
-    tolerance_deg: float = 5,
-    mode_lead_sec: float = 300,
-    daily_folders: bool = False,
+    height_m: float,
+    look_angle_deg: float,
+    tolerance_deg: float,
+    timing: _Timing,
+    filename_format: str,
 ) -> list[dict[str, Any]]:
     """A tracked photo of a place (geodetic, `height_m` above the ellipsoid)
     seen `look_angle_deg` off nadir -- larger shows more of Earth's curve, up
     to the horizon (~68 deg), past which there's space. On the first pass
     between `start` and `end` that gets within `tolerance_deg` of it (as the
     satellite approaches), else the pass that gets closest. Point tracking
-    starts `mode_lead_sec` before the capture. With `daily_folders`, as
-    `region_photo_rows`.
+    starts `timing.mode_lead_sec` before the capture.
 
     Raises:
         ValueError: If the satellite never sees the place in that time.
     """
-    timing = _Timing(mode_lead_sec=mode_lead_sec)
+    if start >= end:
+        msg = "The satellite never sees that place in the time range."
+        raise ValueError(msg)
     times, eph = _ephemeris(tle, start, end, magnetic=False)
     sat = pointing.geodetic_to_ecef_m(
         eph.latitude_deg, eph.longitude_deg, eph.altitude_km * 1000
@@ -1511,13 +1594,6 @@ def place_photo_rows(  # noqa: PLR0913
             f"{float(off_nadir[i]):.0f} deg off nadir, Sun {sun_el:.0f} deg up there"
         ),
     )
-    rows = _tracking_pass_rows(
-        [capture],
-        _sunlit_after(tle, times, eph),
-        timing,
-        CAMERA_DAILY_FILENAME_FORMAT if daily_folders else CAMERA_FILENAME_FORMAT,
+    return _tracking_pass_rows(
+        [capture], _sunlit_after(tle, times, eph), timing, filename_format
     )
-    if daily_folders:
-        rows = _add_make_directory_rows(rows, timing.min_gap_sec)
-    _check_tracking_rows(rows, timing.min_gap_sec)
-    return rows
