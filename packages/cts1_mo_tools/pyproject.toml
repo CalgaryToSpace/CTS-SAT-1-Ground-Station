@@ -24,7 +24,8 @@ dependencies = [
     "satkit>=0.22.0",
     "orjson>=3.11.9",
     "cachetools>=7.2.1",
-    "pyfracturedjson>=2.2.2"
+    "pyfracturedjson>=2.2.2",
+    "tqdm>=4.70.1",
 ]
 
 [project.scripts]
