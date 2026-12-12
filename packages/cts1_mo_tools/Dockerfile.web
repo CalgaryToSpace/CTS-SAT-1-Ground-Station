@@ -53,11 +53,14 @@ RUN uv sync --frozen --no-dev --package cts1_mo_tools
 RUN date -u +%Y-%m-%dT%H:%M:%SZ > /etc/project_build_date
 COPY --from=gitinfo /project_git_commit /etc/project_git_commit
 
-# Run unprivileged. NiceGUI persists app.storage to ./.nicegui, so that one
-# dir is writable; the rest of /repo stays root-owned.
+# NiceGUI persists app.storage (per-browser settings) here; it must live on
+# the data volume or every redeploy forgets everyone's settings.
+ENV NICEGUI_STORAGE_PATH=$CTS1_DATA_DIR/nicegui_storage
+
+# Run unprivileged; /repo stays root-owned.
 RUN useradd --uid 1000 --create-home app \
-    && mkdir -p .nicegui "$CTS1_DATA_DIR" \
-    && chown app:app .nicegui "$CTS1_DATA_DIR"
+    && mkdir -p "$CTS1_DATA_DIR" \
+    && chown app:app "$CTS1_DATA_DIR"
 USER app
 
 VOLUME ["/opt/cts1_processing_pipeline"]
