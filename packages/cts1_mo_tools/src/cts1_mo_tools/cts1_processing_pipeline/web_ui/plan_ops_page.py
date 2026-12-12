@@ -1134,6 +1134,11 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     night_sun = ui.number(
                         "Night: Sun below (deg)", value=-12, max=0
                     ).classes("flex-1")
+                    photo_daily = ui.checkbox("Daily folders").tooltip(
+                        "camera/yyyy-mm-dd/ instead of camera/yyyy-mm/, with "
+                        "an fs_make_directory 5 s before each of a folder's "
+                        "first 3 photos"
+                    )
             with ui.tab_panel(place_photo_tab):
                 ui.label(
                     "One tracked photo of a place, on the first pass in the time "
@@ -1189,6 +1194,11 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         f"~{pointing.horizon_off_nadir_deg(500):.0f} = the horizon "
                         "(Earth's curve and space behind)"
                     ).classes("text-sm")
+                    place_daily = ui.checkbox("Daily folders").tooltip(
+                        "camera/yyyy-mm-dd/ instead of camera/yyyy-mm/, with "
+                        "an fs_make_directory 5 s before each of a folder's "
+                        "first 3 photos"
+                    )
         count = ui.label().classes("text-sm")
 
         def _on(tab: ui.tab) -> bool:
@@ -1346,6 +1356,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     every_sec=float(photo_every.value or 60),
                     night_sun_elevation_deg=float(night_sun.value or 0),
                     setup_lead_sec=float(photo_setup_lead.value or 0),
+                    daily_folders=bool(photo_daily.value),
                 )
             else:
                 rows = await run.io_bound(
@@ -1358,6 +1369,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     height_m=float(place_height.value or 0),
                     look_angle_deg=float(look_angle.value or 0),
                     mode_lead_sec=float(place_mode_lead.value or 0),
+                    daily_folders=bool(place_daily.value),
                 )
             return rows or []
 
@@ -1494,11 +1506,13 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             photo_every,
             photo_setup_lead,
             night_sun,
+            photo_daily,
             place_lat,
             place_lon,
             place_height,
             place_mode_lead,
             look_angle,
+            place_daily,
         ):
             element.on_value_change(_count)
         ui.timer(0, _count, once=True)

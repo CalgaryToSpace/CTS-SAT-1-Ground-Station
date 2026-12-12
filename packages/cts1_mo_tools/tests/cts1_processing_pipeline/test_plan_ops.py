@@ -513,6 +513,29 @@ def test_region_photo_rows() -> None:
         )
 
 
+def test_region_photo_rows_daily_folders() -> None:
+    start = TLE_EPOCH
+    rows = region_photo_rows(
+        TLE.to_satkit(), start, start + timedelta(hours=12), daily_folders=True
+    )
+    _checked_tracking_rows(rows)
+    captures = [r for r in rows if "camera_capture" in r["telecommand"]]
+    assert len(captures) > 3
+    for c in captures:
+        day = c["tsexec_start"][:10]
+        assert f",camera/{day}/{day}_" in c["telecommand"], c
+    mkdirs = [r for r in rows if "fs_make_directory" in r["telecommand"]]
+    days = {c["tsexec_start"][:10] for c in captures}
+    assert len(mkdirs) == sum(
+        min(3, sum(c["tsexec_start"][:10] == d for c in captures)) for d in days
+    )
+    by_time = {r["tsexec_start"]: r["telecommand"] for r in rows}
+    for m in mkdirs[:3]:  # Each 5 s before a capture into its folder.
+        at = parse_stored_time(m["tsexec_start"]) + timedelta(seconds=5)
+        folder = m["telecommand"].removeprefix("CTS1+fs_make_directory(")[:-1]
+        assert f",{folder}/" in by_time[format_time(at)]
+
+
 def test_place_photo_rows() -> None:
     start = TLE_EPOCH
     rows = place_photo_rows(
