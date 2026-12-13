@@ -1245,7 +1245,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     score_table.props("dense virtual-scroll").style("height: 20rem")
             with ui.tab_panel(list_dirs_tab):
                 ui.label(
-                    "Lists every folder step 10 knows of on the satellite, a page "
+                    "Lists every folder the dashboard's file listing knows of on the "
+                    "satellite, a page "
                     "of entries at a time: an Interval row per listing, times "
                     "left to fill in (start them "
                     f"{plan_ops.LISTING_SPACING_SEC} s apart)."
