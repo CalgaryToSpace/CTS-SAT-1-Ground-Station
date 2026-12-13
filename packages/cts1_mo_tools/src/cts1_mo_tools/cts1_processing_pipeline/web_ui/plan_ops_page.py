@@ -1245,10 +1245,10 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     score_table.props("dense virtual-scroll").style("height: 20rem")
             with ui.tab_panel(list_dirs_tab):
                 ui.label(
-                    "Lists every folder the dashboard's file listing knows of on the "
-                    "satellite, a page "
-                    "of entries at a time: an Interval row per listing, times "
-                    "left to fill in (start them "
+                    "Lists each ticked folder the dashboard's file listing knows "
+                    "of on the satellite, a page of entries at a time (plus a "
+                    "spare page, for entries added since): an Interval row per "
+                    "listing, times left to fill in (start them "
                     f"{plan_ops.LISTING_SPACING_SEC} s apart)."
                 ).classes("text-sm")
                 list_page = ui.number(
@@ -1257,6 +1257,22 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     min=1,
                     precision=0,
                 )
+                dirs_table = ui.table(
+                    columns=[
+                        {"name": k, "label": label, "field": k, "sortable": True}
+                        for k, label in (
+                            ("path", "Folder"),
+                            ("entries", "Known entries"),
+                            ("listings", "Listings"),
+                        )
+                    ],
+                    column_defaults={"align": "left"},
+                    rows=[],
+                    row_key="path",
+                    selection="multiple",
+                ).classes("w-full")
+                dirs_table.props("dense virtual-scroll").style("height: 20rem")
+                dirs_info = ui.label().classes("text-sm text-gray-600")
             with ui.tab_panel(region_photo_tab):
                 ui.label(
                     "On each nighttime crossing of the regions (as the MPI ops "
@@ -1476,8 +1492,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     tle_params=_tle_params,
                 )
             if _on(list_dirs_tab):
+                ticked = {r["path"] for r in dirs_table.selected}
                 return plan_ops.list_directory_rows(
-                    plan_ops.load_directory_entries(data_dir),
+                    {d: n for d, n in dir_entries.items() if (d or "/") in ticked},
                     int(list_page.value or 0),
                 )
             start, end = _time_range(range_from.value or "", range_to.value or "")
@@ -1686,6 +1703,32 @@ def _open_autopopulate(  # noqa: C901, PLR0915
         _refresh_chunks()
         _refresh_recipes()
         _refresh_windows()
+        try:
+            dir_entries = plan_ops.load_directory_entries(data_dir)
+        except LookupError as exc:
+            dir_entries = {}
+            dirs_info.text = str(exc)
+
+        def _refresh_dirs() -> None:
+            """A row per folder, its listings for the page size; ticks kept."""
+            page = max(int(list_page.value or 0), 1)
+            ticked = {r["path"] for r in dirs_table.selected}
+            dirs_table.rows = [
+                {
+                    "path": d or "/",
+                    "entries": n,
+                    "listings": len(range(0, n + page, page)),
+                }
+                for d, n in dir_entries.items()
+            ]
+            dirs_table.selected = [r for r in dirs_table.rows if r["path"] in ticked]
+            dirs_table.update()
+
+        _refresh_dirs()
+        dirs_table.selected = list(dirs_table.rows)  # All ticked at first.
+        dirs_table.update()
+        list_page.on_value_change(_refresh_dirs)
+        dirs_table.on_select(_count)
         range_from.on_value_change(_refresh_windows)
         range_to.on_value_change(_refresh_windows)
         windows_table.on_select(_count)
