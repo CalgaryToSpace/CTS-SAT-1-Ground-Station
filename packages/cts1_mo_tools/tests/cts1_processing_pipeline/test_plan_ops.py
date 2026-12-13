@@ -881,11 +881,14 @@ def test_list_directory_rows(tmp_path: Path) -> None:
     rows = plan_ops.list_directory_rows(entries, page=25)
     assert [r["telecommand"] for r in rows] == [
         "CTS1+fs_list_directory_json(/,0,25)",
+        "CTS1+fs_list_directory_json(/,25,25)",  # Spare pages, for new entries.
         "CTS1+fs_list_directory_json(camera,0,25)",
+        "CTS1+fs_list_directory_json(camera,25,25)",
         "CTS1+fs_list_directory_json(camera/2026-12,0,25)",
         "CTS1+fs_list_directory_json(camera/2026-12,25,25)",
+        "CTS1+fs_list_directory_json(camera/2026-12,50,25)",
     ]
-    assert {r["interval"] for r in rows} == {"40 sec"}
+    assert {r["interval"] for r in rows} == {"70 sec"}
     assert all(r["mode"] == "Interval" and "tsexec_start" not in r for r in rows)
     with pytest.raises(ValueError, match="positive"):
         plan_ops.list_directory_rows(entries, page=0)

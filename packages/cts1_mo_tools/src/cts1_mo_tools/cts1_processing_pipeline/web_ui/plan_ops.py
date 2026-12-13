@@ -1009,10 +1009,8 @@ def list_directory_rows(
     """Interval rows listing each directory of `entries` (as
     `load_directory_entries` gives them) a page of `page` entries at a time,
     times left to fill in; each repeats every 10 s x the number of rows, so
-    started 10 s apart they take turns.
-
-    shortcut: pages only cover entries step 10 knows of, so a folder grown
-    past its last page needs another listing; add a spare page if it matters.
+    started 10 s apart they take turns. Each directory gets an extra page,
+    in case up to `page` entries were added since step 10 last saw it.
     """
     if page <= 0:
         msg = f"Entries per listing must be positive, not {page}."
@@ -1020,7 +1018,7 @@ def list_directory_rows(
     targets = [
         (directory or "/", offset, total)
         for directory, total in entries.items()
-        for offset in range(0, total, page)
+        for offset in range(0, total + page, page)  # + a spare page
     ]
     return [
         {
@@ -1031,8 +1029,8 @@ def list_directory_rows(
             ),
             "repeat": "",
             "random": "",
-            "notes": f"List {path}: entries {offset + 1}-"
-            f"{min(offset + page, total)} of ~{total}",
+            "notes": f"List {path}: entries {offset + 1}-{offset + page} "
+            f"(~{total} known)",
         }
         for path, offset, total in targets
     ]
