@@ -865,3 +865,27 @@ def test_pass_notes_comment() -> None:
         "# Notes/Context: -\n"
         "\n"
     )
+
+
+def test_list_directory_rows(tmp_path: Path) -> None:
+    pl.DataFrame(
+        {
+            "directory": ["camera/2026-12"] * 30 + ["", "mpi_data/2026-11"],
+            "listing_status": ["listed"] * 31 + ["not_in_latest_listing"],
+        }
+    ).write_parquet(tmp_path / "satellite_files.parquet")
+    entries = plan_ops.load_directory_entries(tmp_path)
+    # ./ and ../, plus files and subdirectories; the deleted file's folder
+    # is gone with it.
+    assert entries == {"": 4, "camera": 3, "camera/2026-12": 32}
+    rows = plan_ops.list_directory_rows(entries, page=25)
+    assert [r["telecommand"] for r in rows] == [
+        "CTS1+fs_list_directory_json(/,0,25)",
+        "CTS1+fs_list_directory_json(camera,0,25)",
+        "CTS1+fs_list_directory_json(camera/2026-12,0,25)",
+        "CTS1+fs_list_directory_json(camera/2026-12,25,25)",
+    ]
+    assert {r["interval"] for r in rows} == {"40 sec"}
+    assert all(r["mode"] == "Interval" and "tsexec_start" not in r for r in rows)
+    with pytest.raises(ValueError, match="positive"):
+        plan_ops.list_directory_rows(entries, page=0)

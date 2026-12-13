@@ -29,6 +29,8 @@ __all__ = [
     "downlink_all_rows",
     "downlink_targets",
     "is_locked",
+    "list_directory_rows",
+    "load_directory_entries",
     "load_incomplete_files",
     "load_satnogs_schedule",
     "load_satnogs_windows",
@@ -965,6 +967,75 @@ def downlink_targets(
                 for target in missing_chunk_targets(pl.DataFrame([row]), chunk_bytes)
             )
     return targets
+
+
+LIST_DIRECTORY_COMMAND: Final = "CTS1+fs_list_directory_json({path},{offset},{count})"
+DEFAULT_LISTING_PAGE: Final = 25
+"""Entries per listing: more can overflow the response buffer."""
+LISTING_SPACING_SEC: Final = 10
+
+
+def load_directory_entries(data_dir: Path) -> dict[str, int]:
+    """How many entries listing each known satellite directory ("" = root)
+    gives: its files (but ones most likely deleted), subdirectories, and the
+    `./` and `../` entries; from step 10's files, by path.
+    """
+    path = data_dir / step_10_pipeline.OUTPUT_FILENAME
+    if not path.exists():
+        msg = f"No satellite file list yet -- run step 10 (it writes {path.name})."
+        raise LookupError(msg)
+    files = pl.read_parquet(path, columns=["directory", "listing_status"]).filter(
+        pl.col("listing_status").ne_missing(
+            step_10_pipeline.ListingStatus.NOT_IN_LATEST_LISTING
+        )
+    )
+    counts = dict(files.group_by("directory").len().iter_rows())
+    dirs = {""}
+    for d in counts:
+        while d:
+            dirs.add(d)
+            d = d.rpartition("/")[0]  # noqa: PLW2901 -- walk up to the root
+    return {
+        d: 2
+        + counts.get(d, 0)
+        + sum(c != "" and c.rpartition("/")[0] == d for c in dirs)
+        for d in sorted(dirs)
+    }
+
+
+def list_directory_rows(
+    entries: dict[str, int], page: int = DEFAULT_LISTING_PAGE
+) -> list[dict[str, Any]]:
+    """Interval rows listing each directory of `entries` (as
+    `load_directory_entries` gives them) a page of `page` entries at a time,
+    times left to fill in; each repeats every 10 s x the number of rows, so
+    started 10 s apart they take turns.
+
+    shortcut: pages only cover entries step 10 knows of, so a folder grown
+    past its last page needs another listing; add a spare page if it matters.
+    """
+    if page <= 0:
+        msg = f"Entries per listing must be positive, not {page}."
+        raise ValueError(msg)
+    targets = [
+        (directory or "/", offset, total)
+        for directory, total in entries.items()
+        for offset in range(0, total, page)
+    ]
+    return [
+        {
+            "mode": "Interval",
+            "interval": f"{len(targets) * LISTING_SPACING_SEC} sec",
+            "telecommand": LIST_DIRECTORY_COMMAND.format(
+                path=path, offset=offset, count=page
+            ),
+            "repeat": "",
+            "random": "",
+            "notes": f"List {path}: entries {offset + 1}-"
+            f"{min(offset + page, total)} of ~{total}",
+        }
+        for path, offset, total in targets
+    ]
 
 
 def _read_satnogs_schedule(data_dir: Path) -> pl.DataFrame:
