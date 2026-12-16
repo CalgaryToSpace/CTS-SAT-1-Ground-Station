@@ -21,10 +21,10 @@ from zoneinfo import ZoneInfo
 
 from nicegui import run, ui
 
-from cts1_mo_tools.time_str import duration_str
+from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import overpasses, plan_ops
-from .layout import page_shell
+from .layout import add_live_times, page_shell
 from .plan_auth import signed_in_user
 from .plan_ops_page import build_login, passes_at
 
@@ -110,6 +110,8 @@ def pass_rows(data_dir: Path, now: datetime) -> list[dict[str, Any]]:
                     else "Past"
                 ),
                 "aos": f"{aos:%Y-%m-%d %H:%M}Z",
+                "aos_ms": int(aos.timestamp() * 1000),
+                "until": age_str(aos, now=now),  # Then ticked by `add_live_times`.
                 "local": f"{aos.astimezone(tz):%a %Y-%m-%d %H:%M}",
                 "los": f"{p.los:%H:%M}Z" if p else "?",
                 "duration": duration_str(p.duration) if p else "?",
@@ -142,6 +144,8 @@ _NOWRAP: Final = {"style": "white-space: nowrap"}
 _COLUMNS: Final = [
     _column("status", "Status", sortable=True),
     _column("aos", "AOS (UTC)", sortable=True, **_NOWRAP),
+    # Sorted by AOS; shows `until` (see its slot).
+    _column("until", "Until / Since AOS", field="aos_ms", sortable=True, **_NOWRAP),
     _column("local", "AOS (local)", **_NOWRAP),
     _column("los", "LOS", **_NOWRAP),
     _column("duration", "Duration", **_NOWRAP),
@@ -159,6 +163,7 @@ _COLUMNS: Final = [
 
 def _build_table(data_dir: Path) -> None:
     ui.add_css(_CSS)
+    add_live_times()
     with ui.row().classes("w-full items-center gap-4"):
         ui.label("Plan List").classes("text-h5")
         ui.label(
@@ -184,6 +189,15 @@ def _build_table(data_dir: Path) -> None:
         r"""
             <q-td :props="props">
                 <a :href="props.row.url" class="text-primary">{{ props.value }}</a>
+            </q-td>
+        """,
+    )
+    table.add_slot(
+        "body-cell-until",
+        r"""
+            <q-td :props="props">
+                <span class="live-age" :data-ms="props.row.aos_ms"
+                    >{{ props.row.until }}</span>
             </q-td>
         """,
     )

@@ -26,7 +26,7 @@ import zoneinfo
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
-from typing import Any, Final
+from typing import Any
 from urllib.parse import quote
 
 import polars as pl
@@ -39,7 +39,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
 from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import overpasses, plan_ops, uplinks
-from .layout import page_shell
+from .layout import add_live_times, page_shell
 from .plan_auth import signed_in_user
 
 DEFAULT_DAYS_AHEAD = 2.0
@@ -224,29 +224,6 @@ def _time_until_aos_str(p: overpasses.Overpass, now: datetime) -> str:
     return age_str(p.aos, now=now)
 
 
-_COUNTDOWN_JS: Final = """
-setInterval(() => {
-  // As `duration_str`: its two largest whole units.
-  const dur = (s) =>
-    s < 60 ? `${s}s`
-    : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s`
-    : s < 86400 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
-    : `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
-  for (const el of document.querySelectorAll(".live-age, .live-duration")) {
-    const ms = Date.now() - Number(el.dataset.ms);
-    const sec = Math.floor(Math.abs(ms) / 1000);
-    const text = el.classList.contains("live-duration") ? dur(sec)
-      : ms < 0 ? `in ${dur(sec)}` : `${dur(sec)} ago`;
-    if (el.textContent !== text) el.textContent = text;
-  }
-}, 1000);
-"""
-"""Ticks the page's countdowns in the browser: `.live-age` spans as
-`age_str`, `.live-duration` as `duration_str`, each to its `data-ms`. From the
-server, each tick would be an element update, which re-renders the whole page
-(see `mpi_strip_view`), dropping any text selected in it."""
-
-
 def _tcmds_uplinked_str(status: str, tcmds: _PassTcmds) -> str:
     if status not in _PAST_STATUSES:
         return "—"
@@ -360,7 +337,7 @@ def _pass_rows(
                 "aos_iso": p.aos.isoformat(),
                 "aos_ms": int(p.aos.timestamp() * 1000),
                 "status": status,
-                # Then ticked in the browser (`_COUNTDOWN_JS`).
+                # Then ticked in the browser (`layout.add_live_times`).
                 "time_until_aos": _time_until_aos_str(p, now),
                 "aos_utc": p.aos.strftime(_UTC_DATETIME_FORMAT),
                 "los_utc": p.los.strftime(_UTC_DATETIME_FORMAT),
@@ -573,7 +550,7 @@ def _passes_table(
                 </q-td>
             """,
         )
-        # Ticked in the browser (`_COUNTDOWN_JS`).
+        # Ticked in the browser (`layout.add_live_times`).
         table.add_slot(
             "body-cell-time_until_aos",
             r"""
@@ -653,7 +630,7 @@ def _next_pass_summary(prediction: _Prediction) -> tuple[object, str]:
 
 
 def _live_duration(until: datetime, now: datetime) -> str:
-    """The time from `now` to `until`, ticked in the browser (`_COUNTDOWN_JS`)."""
+    """The time from `now` to `until`, ticked in the browser (`add_live_times`)."""
     ms = int(until.timestamp() * 1000)
     return (
         f'<span class="live-duration" data-ms="{ms}">{duration_str(until - now)}</span>'
@@ -796,7 +773,7 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
     sent_notifications: set[tuple[datetime, str]] = set()
     app.storage.user.setdefault(_NOTIFY_LEAD_STORAGE_KEY, DEFAULT_NOTIFY_LEAD_MIN)
     ui.add_css(_ROW_CSS + _TABLE_CSS)
-    ui.add_head_html(f"<script>{_COUNTDOWN_JS}</script>")
+    add_live_times()
 
     with page_shell():
         with ui.row().classes("w-full items-center justify-between"):
@@ -942,7 +919,7 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
             # A pass that's ended since the prediction has no counts until
             # the next one loads newer beacons.
             status = _pass_status(p, now, tcmds)
-            # Not Time Until AOS: the browser ticks it (`_COUNTDOWN_JS`).
+            # Not Time Until AOS: the browser ticks it (`layout.add_live_times`).
             fresh = {
                 "status": status,
                 "tcmd_counts": _tcmd_counts_str(status, tcmds),
@@ -967,7 +944,7 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
         prediction = state["prediction"]
         if prediction is not None:
             about, content = _next_pass_summary(prediction)
-            if about != status_about[0]:  # Not every tick: see `_COUNTDOWN_JS`.
+            if about != status_about[0]:  # Not every tick: see `layout.add_live_times`.
                 status_about[0] = about
                 status_label.set_content(content)
             _refresh_pass_countdowns(prediction)
