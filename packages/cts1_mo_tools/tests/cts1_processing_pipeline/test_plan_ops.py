@@ -807,7 +807,7 @@ def test_pass_info_labels() -> None:
     info = _pass_info_html("2026-12-10 05:47:00", p)
     assert "2026-12-10 05:47:30Z" in info
     assert ">Wed 23:47<" in info
-    assert "05:57:30Z" in info
+    assert "LOS</span>05:57:30Z" in info
     assert "max 60°" in info
     assert _pass_info_html("all", None) == "<b>All rows</b>"
     assert "No pass picked" in _pass_info_html(None, None)

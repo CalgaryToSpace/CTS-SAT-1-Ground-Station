@@ -31,7 +31,7 @@ from cts1_mo_tools.plural import plural
 from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import overpasses, plan_ops, plan_recipes
-from .layout import page_shell
+from .layout import add_live_times, page_shell
 from .overpasses_page import DEFAULT_MIN_ELEVATION_DEG
 from .plan_auth import USER_KEY, signed_in_user
 from .plan_ops import PLAN_OPS_PATH
@@ -71,6 +71,7 @@ def build_plan_ops_page(
         aos = aos and plan_ops.pass_key(plan_ops.parse_stored_time(aos))
     except ValueError:  # From the URL.
         aos = None
+    add_live_times()
     # Tighter than other pages: on a laptop, the sheet needs the height.
     with page_shell().classes(remove="gap-4 p-4", add="gap-2 px-4 py-1"):
         user = signed_in_user(users_file)
@@ -229,8 +230,11 @@ def _pass_info_html(key: str | None, p: overpasses.Overpass | None) -> str:
         f'<div><span class="k">AOS</span>{plan_ops.format_time(p.aos)}Z'
         f' <span class="m" title="Local time at RAO">{local:%a %H:%M}</span></div>'
         f'<div><span class="k">LOS</span>{p.los:%H:%M:%S}Z'
-        f' <span class="m">· {duration_str(p.duration)} ·</span>'
-        f" max {p.max_elevation_deg:.0f}°</div>"
+        f' <span class="m">· max {p.max_elevation_deg:.0f}° ·</span>'
+        # Ticked in the browser (`layout.add_live_times`).
+        f' AOS <span class="live-age coarse"'
+        f' data-ms="{p.aos.timestamp() * 1000:.0f}">'
+        f"{age_str(p.aos, coarse=True)}</span></div>"
     )
 
 
