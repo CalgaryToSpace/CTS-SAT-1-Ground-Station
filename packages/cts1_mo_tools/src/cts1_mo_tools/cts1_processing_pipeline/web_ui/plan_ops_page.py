@@ -50,6 +50,8 @@ _LATER = "later"
 _POLL_SEC = 2.0
 _PASSES_BACK = timedelta(hours=12)
 _PASSES_AHEAD = timedelta(days=3)
+_SAME_PASS = timedelta(minutes=5)
+"""How far a re-predicted pass's AOS may be from its stored key's."""
 _PLAN_HORIZON = timedelta(days=1)  # Auto-populate's fallback From/To span.
 # Passes come in groups ~12 h apart; a pass this far out starts the next group.
 _NEXT_GROUP_GAP = timedelta(hours=6)
@@ -180,7 +182,7 @@ def _mode_updates(
 def _pass_label(p: overpasses.Overpass) -> str:
     local = p.aos.astimezone(ZoneInfo(overpasses.RAO.timezone))
     return (
-        f"{p.aos:%a %Y-%m-%d %H:%M}Z ({local:%H:%M} local), "
+        f"{p.aos:%Y-%m-%d %H:%M}Z ({local:%a %H:%M} local), "
         f"max {p.max_elevation_deg:.0f}°"
     )
 
@@ -972,6 +974,11 @@ def _build_planner(  # noqa: C901, PLR0915
             ui.notify(f"No pass predictions: {exc}", type="warning")
             found = []
         passes.update({_pass_key(p): p for p in found or []})
+        # Passes with rows outside that window, labelled the same way.
+        old: set[str] = {c["uplink_aos"] or "" for c in store.list_commands()}
+        old |= {link_aos or ""}
+        old -= passes.keys() | {""}
+        passes.update(await run.io_bound(_passes_at, data_dir, old) or {})
         _reload(force=True)
         # Default to planning the next pass (setting it reloads the sheet).
         upcoming = [
@@ -987,6 +994,27 @@ def _build_planner(  # noqa: C901, PLR0915
     ui.timer(0, _load_passes, once=True)
     ui.timer(_POLL_SEC, _reload)
     ui.timer(0, lambda: ui.run_javascript(_FIT_TOOLS % toolbar.id), once=True)
+
+
+def _passes_at(data_dir: Path, keys: set[str]) -> dict[str, overpasses.Overpass]:
+    """The uplink passes `keys` (stored `uplink_aos`), each re-predicted from the
+    TLE current at its AOS (as it was planned with); none for one not found."""
+    out: dict[str, overpasses.Overpass] = {}
+    for key in keys:
+        aos = plan_ops.parse_stored_time(key)
+        try:
+            tle = overpasses.load_latest_tle(
+                data_dir, overpasses.DEFAULT_NORAD_ID, before=aos
+            )
+        except LookupError:
+            continue
+        found = overpasses.compute_overpasses(
+            tle, overpasses.RAO, aos, aos + timedelta(minutes=1)
+        )
+        # The key is its AOS to the minute down; allow for TLE differences.
+        if near := [p for p in found if abs(p.aos - aos) < _SAME_PASS]:
+            out[key] = min(near, key=lambda p: abs(p.aos - aos))
+    return out
 
 
 def _plan_window(
@@ -1043,8 +1071,9 @@ def _near_pass(t: datetime, passes: dict[str, overpasses.Overpass]) -> str:
         return max(p.aos - t, t - p.los, timedelta(0))
 
     p = min(candidates, key=distance)
+    local = p.aos.astimezone(ZoneInfo(overpasses.RAO.timezone))
     name = (
-        f"the {p.aos:%a %H:%M}-{p.los:%H:%M}Z uplink pass "
+        f"the {p.aos:%H:%M}-{p.los:%H:%M}Z ({local:%a %H:%M} local) uplink pass "
         f"(max {p.max_elevation_deg:.0f}°)"
     )
     if p.aos <= t <= p.los:

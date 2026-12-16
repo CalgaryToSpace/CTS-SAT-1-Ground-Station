@@ -16,6 +16,10 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses import (
     compute_overpasses,
     load_latest_tle,
 )
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import pass_key
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops_page import (
+    _passes_at,  # pyright: ignore[reportPrivateUsage]
+)
 
 # FrontierSat's TLE from 2026-09-25, as a row of `tle_history.parquet`:
 # 1 69015U 26100AM  26267.70358655  .00007751  00000-0  33174-3 0  9993
@@ -51,6 +55,26 @@ def test_load_latest_tle_picks_latest_epoch_for_the_norad_id(tmp_path: Path) -> 
     _write_tle_history(tmp_path, [newer, TLE_ROW, other_sat])
 
     assert load_latest_tle(tmp_path, "69015").epoch == TLE_EPOCH + timedelta(days=1)
+
+
+def test_load_latest_tle_before(tmp_path: Path) -> None:
+    newer = {**TLE_ROW, "epoch": TLE_EPOCH + timedelta(days=1)}
+    _write_tle_history(tmp_path, [newer, TLE_ROW])
+    before = TLE_EPOCH + timedelta(hours=1)
+    assert load_latest_tle(tmp_path, "69015", before=before).epoch == TLE_EPOCH
+    with pytest.raises(LookupError, match="before"):
+        load_latest_tle(tmp_path, "69015", before=TLE_EPOCH - timedelta(hours=1))
+
+
+def test_passes_at_repredicts_old_passes(tmp_path: Path) -> None:
+    # A newer TLE that's wrong for START's passes: they must use TLE_ROW.
+    bogus = {**TLE_ROW, "epoch": START + timedelta(days=30), "raan": 0.0}
+    _write_tle_history(tmp_path, [TLE_ROW, bogus])
+    p = compute_overpasses(TLE, RAO, START, START + timedelta(hours=12))[0]
+    key = pass_key(p.aos)
+    no_pass = pass_key(p.los + timedelta(minutes=20))
+    no_tle = pass_key(TLE_EPOCH - timedelta(days=1))
+    assert _passes_at(tmp_path, {key, no_pass, no_tle}) == {key: p}
 
 
 def test_load_latest_tle_raises_without_history(tmp_path: Path) -> None:

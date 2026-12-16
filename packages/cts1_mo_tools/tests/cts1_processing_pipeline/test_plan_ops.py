@@ -787,15 +787,16 @@ def test_range_near_passes() -> None:
     }
     t = parse_stored_time
     assert _near_pass(t("2026-12-10 06:00:00"), passes) == (
-        "2 min after the Thu 05:47-05:57Z uplink pass (max 60°) ends"
+        "2 min after the 05:47-05:57Z (Wed 23:47 local) uplink pass (max 60°) ends"
     )
-    assert _near_pass(t("2026-12-10 05:50:00"), passes).startswith("During the Thu")
+    assert _near_pass(t("2026-12-10 05:50:00"), passes).startswith("During the 05:47")
     assert _near_pass(t("2026-12-10 14:00:00"), passes) == (
-        "2 h 10 min before the Thu 16:10-16:18Z uplink pass (max 40°) starts"
+        "2 h 10 min before the 16:10-16:18Z (Thu 10:10 local) uplink pass "
+        "(max 40°) starts"
     )
     assert _near_pass(t("2026-12-10 14:00:00"), {}) == "no uplink passes predicted"
     assert _near_pass(t("2026-12-10 16:10:00"), passes).startswith(
-        "under 1 min before the Thu 16:10"
+        "under 1 min before the 16:10-16:18Z (Thu 10:10 local)"
     )
     # + pass: on to the next uplink pass's AOS (minute down), then the next.
     to = _uplink_pass_aos(passes, t("2026-12-10 06:00:00"), forward=True)

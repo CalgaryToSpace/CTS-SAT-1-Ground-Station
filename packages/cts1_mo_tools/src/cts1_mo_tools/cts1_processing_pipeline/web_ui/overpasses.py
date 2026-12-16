@@ -120,9 +120,12 @@ class Overpass:
         return self.los - self.aos
 
 
-def load_latest_tle(data_dir: Path, norad_id: str) -> Tle:
-    """The TLE with the latest epoch for `norad_id` in `data_dir`'s
-    `tle_history.parquet` (written by step 7).
+def load_latest_tle(
+    data_dir: Path, norad_id: str, before: datetime | None = None
+) -> Tle:
+    """The TLE with the latest epoch (up to `before`, if given: the one current
+    then) for `norad_id` in `data_dir`'s `tle_history.parquet` (written by
+    step 7).
 
     Raises:
         LookupError: If there's no TLE history yet, or no TLE in it for
@@ -132,15 +135,14 @@ def load_latest_tle(data_dir: Path, norad_id: str) -> Tle:
     if not path.exists():
         msg = f"No TLE history at {path} yet -- run step 7 (fetch_tle_history)."
         raise LookupError(msg)
-    latest = (
-        pl.scan_parquet(path)
-        .filter(pl.col("norad_id") == int(norad_id))
-        .sort("epoch")
-        .last()
-        .collect()
-    )
+    tles = pl.scan_parquet(path).filter(pl.col("norad_id") == int(norad_id))
+    if before is not None:
+        tles = tles.filter(pl.col("epoch") <= before)
+    latest = tles.sort("epoch").last().collect()
     if latest.is_empty():
-        msg = f"The TLE history at {path} has no TLE for NORAD ID {norad_id}."
+        msg = f"The TLE history at {path} has no TLE for NORAD ID {norad_id}" + (
+            f" before {before}." if before else "."
+        )
         raise LookupError(msg)
     return Tle(latest.row(0, named=True))
 
