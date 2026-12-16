@@ -392,7 +392,7 @@ def _passes_table(
     tz = zoneinfo.ZoneInfo(station.timezone)
     now = datetime.now(UTC)
 
-    with ui.card().classes("w-full q-pa-sm gap-1"):
+    with ui.card().classes("w-full p-2 gap-2"):
         with ui.row().classes("w-full items-center justify-between") as title_row:
             ui.label(f"Uplink Overpasses over {station.name}").classes(
                 "text-lg font-bold"
