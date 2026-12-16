@@ -1748,7 +1748,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     )
             confirmed = await confirm == 1
             confirm.delete()
-            if confirmed:
+            if confirmed and who() is not None:  # Again: the dialog may sit open.
                 store.delete_recipe(r["name"])
                 _refresh_recipes()
 
@@ -1976,6 +1976,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 populate.props(remove="loading")
             if not rows:
                 ui.notify("Nothing to add.", type="warning")
+                return
+            if who() is None:  # Again: the build takes seconds.
                 return
             try:
                 store.add([r | {"uplink_aos": uplink_aos} for r in rows], user)
