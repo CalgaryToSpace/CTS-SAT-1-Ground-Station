@@ -15,6 +15,11 @@ trailing window to requery: an observation that was still uploading
 during one run is picked up by the next, because its window is
 re-listed until it settles.
 
+Regular runs decode with step 1's `FAST_DECODERS` only, and wake early
+for a burst of SatNOGS observations ending (see `next_pass_wake`), so new
+packets reach the dashboard soon after a pass. The other decoders catch up
+while the daemon is idle (see `idle_backfill.CatchUp`).
+
 While sleeping between requeries, the daemon polls `data_dir` for a pipeline-trigger
 request dropped there by the web UI's "Trigger Pipeline" button, and starts its
 next run immediately when it finds one. It also publishes what it's
@@ -39,12 +44,19 @@ Invoked via the top-level CLI's `daemon` subcommand -- see
 
 from __future__ import annotations
 
-__all__ = ["STEP_NAMES", "run", "run_all_steps", "sleep_until_next_run"]
+__all__ = [
+    "STEP_NAMES",
+    "next_pass_wake",
+    "run",
+    "run_all_steps",
+    "sleep_until_next_run",
+]
 
 import time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+import polars as pl
 from loguru import logger
 
 from cts1_mo_tools import satnogs_data
@@ -53,7 +65,7 @@ from cts1_mo_tools.plural import plural
 from . import daemon_signals
 from .common import parse_start_filter
 from .daemon_signals import DaemonState, StatusReporter
-from .idle_backfill import LAUNCH_MARGIN, IdleBackfill
+from .idle_backfill import LAUNCH_MARGIN, CatchUp, IdleBackfill
 from .step_0_list_observations import pipeline as step_0_pipeline
 from .step_1_download_and_demodulate import pipeline as step_1_pipeline
 from .step_2_deduplicate_packets import pipeline as step_2_pipeline
@@ -70,7 +82,7 @@ from .step_12_detect_tx_outages import pipeline as step_12_pipeline
 from .step_13_fetch_satnogs_schedule import pipeline as step_13_pipeline
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
 # What each step is announced as, both in the log ("Starting step 2/5:
@@ -99,6 +111,39 @@ LAST_STEP = max(STEP_NAMES)
 # request from the web UI. Matched to the status heartbeat so one poll loop
 # serves both directions -- see `daemon_signals`.
 TRIGGER_POLL_INTERVAL_SEC = daemon_signals.HEARTBEAT_INTERVAL_SEC
+
+# Waking for observations ending (`next_pass_wake`): how long after one
+# ends its upload is expected; ends closer together than BURST_GAP are one
+# burst (several stations on one pass), waited out for at most BURST_MAX.
+PASS_UPLOAD_GRACE = timedelta(minutes=2)
+PASS_BURST_GAP = timedelta(minutes=3)
+PASS_BURST_MAX = timedelta(minutes=10)
+
+
+def next_pass_wake(ends: Sequence[datetime], after: datetime) -> datetime | None:
+    """When to run next for the observations ending at `ends` (sorted): a
+    `PASS_UPLOAD_GRACE` after the burst of ends following the first one
+    whose upload wasn't expected yet at `after` (when the last run began).
+    None if there's none.
+    """
+    pending = [end for end in ends if end + PASS_UPLOAD_GRACE > after]
+    if not pending:
+        return None
+    last = pending[0]
+    for end in pending[1:]:
+        if end - last > PASS_BURST_GAP or end - pending[0] > PASS_BURST_MAX:
+            break
+        last = end
+    return last + PASS_UPLOAD_GRACE
+
+
+def _scheduled_observation_ends(data_dir: Path) -> list[datetime]:
+    """Sorted ends of the observations in step 13's schedule, if any."""
+    path = data_dir / step_13_pipeline.OUTPUT_FILENAME
+    try:
+        return pl.read_parquet(path, columns=["end"])["end"].sort().to_list()
+    except Exception:  # noqa: BLE001 -- no schedule (yet): no early wakes.
+        return []
 
 
 def run_all_steps(  # noqa: PLR0913
@@ -208,8 +253,10 @@ def sleep_until_next_run(
     interval: float,
     reporter: StatusReporter,
     idle_work: Callable[[StatusReporter], bool] | None = None,
+    wake_at: datetime | None = None,
 ) -> bool:
-    """Sleep `interval` minutes, waking early for a web UI trigger request.
+    """Sleep `interval` minutes, waking early for a web UI trigger request,
+    or at `wake_at` if that's sooner.
 
     Returns True if a trigger request cut the sleep short, False if the
     full interval elapsed. Consumes (deletes) the request before returning,
@@ -223,6 +270,8 @@ def sleep_until_next_run(
     -- keep chunks short.
     """
     interval_sec = timedelta(minutes=interval).total_seconds()
+    if wake_at is not None:
+        interval_sec = min(interval_sec, (wake_at - datetime.now(UTC)).total_seconds())
     deadline = time.monotonic() + interval_sec
     has_idle_work = idle_work is not None
 
@@ -287,8 +336,10 @@ def run(  # noqa: PLR0913
         force_rerun: Passed through to every step-1 run -- see
             `step_1_download_and_demodulate.pipeline.run`.
         tools: Which step-1 decoders to run, from step 1's DECODERS. None
-            (the default) runs all of them. Passed through to every step-1
-            run.
+            (the default) runs all of them. Regular runs only run the
+            `FAST_DECODERS` among them, leaving the rest to idle catch-up
+            (see `step_1_pipeline.split_fast_tools`); idle backfill runs
+            them all.
         idle_backfill: While waiting between runs, backfill steps 0 and 1
             for the history before `start` -- see `idle_backfill`.
 
@@ -304,6 +355,7 @@ def run(  # noqa: PLR0913
     # every run, rather than a window that slides forward and stops
     # covering observations listed/decoded on earlier runs.
     start_at = parse_start_filter(start).isoformat()
+    fast_tools, catch_up_tools = step_1_pipeline.split_fast_tools(tools)
 
     def run_once(run_label: str, *, incremental: bool) -> None:
         run_all_steps(
@@ -314,7 +366,7 @@ def run(  # noqa: PLR0913
             workers=workers,
             temp_dir=temp_dir,
             force_rerun=force_rerun,
-            tools=tools,
+            tools=fast_tools,
             reporter=reporter,
             run_label=run_label,
             incremental=incremental,
@@ -341,20 +393,41 @@ def run(  # noqa: PLR0913
         daemon_signals.clear_trigger_request(data_dir)
 
         logger.info(f"Daemon: initial backfill, start={start!r} ({start_at})")
+        last_run_at = datetime.now(UTC)
         # Always in full: a new deploy may have changed how any step
         # processes its data, so nothing already written is trusted.
         run_once("backfill", incremental=False)
 
         while True:
+            wake_at = next_pass_wake(_scheduled_observation_ends(data_dir), last_run_at)
             logger.info(
                 f"Daemon: sleeping up to {plural(interval, 'minute')} until next run"
+                + (f" (observations end by {wake_at.isoformat()})" if wake_at else "")
             )
+            catch_up = CatchUp(
+                norad_id=norad_id,
+                data_dir=data_dir,
+                start=start_at,
+                workers=workers,
+                temp_dir=temp_dir,
+                tools=catch_up_tools,
+            )
+
+            def idle_work(
+                reporter: StatusReporter, catch_up: CatchUp = catch_up
+            ) -> bool:
+                return catch_up.run_next_chunk(reporter) or (
+                    backfiller is not None and backfiller.run_next_chunk(reporter)
+                )
+
             was_triggered = sleep_until_next_run(
                 data_dir=data_dir,
                 interval=interval,
                 reporter=reporter,
-                idle_work=backfiller.run_next_chunk if backfiller else None,
+                idle_work=idle_work,
+                wake_at=wake_at,
             )
+            last_run_at = datetime.now(UTC)
 
             logger.info(f"Daemon: requerying since {start_at}")
             run_once(

@@ -302,3 +302,103 @@ def test_a_trigger_request_interrupts_idle_work_between_chunks(
 
     assert was_triggered
     assert chunks_run == [1]
+
+
+# ---------------------------------------------------------------------------
+# Fast decoders up front, the rest caught up on while idle.
+# ---------------------------------------------------------------------------
+
+
+def test_split_fast_tools() -> None:
+    fast, rest = step_1_pipeline.split_fast_tools(None)
+    assert set(fast) == set(step_1_pipeline.FAST_DECODERS)
+    assert set(fast) | set(rest) == set(step_1_pipeline.DECODERS)
+    assert step_1_pipeline.split_fast_tools(("sso_rx_replay",)) == (
+        ("sso_rx_replay",),
+        (),
+    )
+
+
+def test_catch_up_skips_what_it_attempted_and_stops_on_a_short_chunk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending = list(range(idle_backfill.CATCH_UP_CHUNK + 1))
+    skips: list[set[int]] = []
+
+    def fake_run(*, limit: int, skip_observation_ids: set[int], **_: Any) -> list[int]:
+        skips.append(set(skip_observation_ids))
+        return [i for i in pending if i not in skip_observation_ids][:limit]
+
+    monkeypatch.setattr(step_1_pipeline, "run", fake_run)
+    catch_up = idle_backfill.CatchUp(
+        norad_id="69015",
+        data_dir=tmp_path,
+        start=_DAY.isoformat(),
+        workers=1,
+        temp_dir=None,
+        tools=("sso_rx_replay",),
+    )
+
+    with StatusReporter(tmp_path, interval_sec=0.05) as reporter:
+        assert catch_up.run_next_chunk(reporter)  # A full chunk: maybe more.
+        assert not catch_up.run_next_chunk(reporter)  # The last one.
+
+    assert skips == [set(), set(range(idle_backfill.CATCH_UP_CHUNK))]
+
+
+def test_catch_up_with_no_tools_does_nothing(tmp_path: Path) -> None:
+    catch_up = idle_backfill.CatchUp(
+        norad_id="69015",
+        data_dir=tmp_path,
+        start=_DAY.isoformat(),
+        workers=1,
+        temp_dir=None,
+        tools=(),
+    )
+    with StatusReporter(tmp_path, interval_sec=0.05) as reporter:
+        assert not catch_up.run_next_chunk(reporter)
+
+
+# ---------------------------------------------------------------------------
+# Waking for observations ending.
+# ---------------------------------------------------------------------------
+
+
+def _min(minutes: float) -> datetime:
+    return _DAY + timedelta(minutes=minutes)
+
+
+def test_next_pass_wake_waits_out_a_burst_of_ends() -> None:
+    ends = [_min(0), _min(1), _min(2.5), _min(30)]  # A burst, then a later pass.
+    assert daemon.next_pass_wake(ends, after=_min(-5)) == (
+        _min(2.5) + daemon.PASS_UPLOAD_GRACE
+    )
+
+
+def test_next_pass_wake_caps_a_long_chain_of_ends() -> None:
+    ends = [_min(m) for m in range(0, 60, 2)]
+    wake = daemon.next_pass_wake(ends, after=_min(-5))
+    assert wake is not None
+    assert wake <= _min(0) + daemon.PASS_BURST_MAX + daemon.PASS_UPLOAD_GRACE
+
+
+def test_next_pass_wake_skips_ends_the_last_run_already_had() -> None:
+    ends = [_min(0), _min(30)]
+    # Started 2+ minutes after the first ended: its upload was there.
+    assert daemon.next_pass_wake(ends, after=_min(3)) == (
+        _min(30) + daemon.PASS_UPLOAD_GRACE
+    )
+    assert daemon.next_pass_wake(ends, after=_min(40)) is None
+
+
+def test_sleep_wakes_at_wake_at(tmp_path: Path) -> None:
+    with StatusReporter(tmp_path, interval_sec=0.05) as reporter:
+        started_at = datetime.now(UTC)
+        was_triggered = daemon.sleep_until_next_run(
+            data_dir=tmp_path,
+            interval=60.0,
+            reporter=reporter,
+            wake_at=started_at + timedelta(seconds=0.2),
+        )
+    assert not was_triggered
+    assert datetime.now(UTC) - started_at < timedelta(seconds=10)

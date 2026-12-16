@@ -1,18 +1,18 @@
 """Wrapper around `gr_satellites --kiss_out` (CTS-SAT-1 / FrontierSat config).
 
-A separate decoding path from `decode_gr_satellites.py`'s `--hexdump` one:
 KISS output is the only gr_satellites mode that carries a per-packet
-timestamp. Per `pdu_to_kiss.py` in gr-satellites, every decoded PDU is
-preceded by a KISS control frame (control byte 0x09) holding a big-endian
-64-bit UTC Unix timestamp in milliseconds, derived from `--start_time` plus
-the amount of the WAV consumed so far. Passing a fixed epoch `--start_time`
-(see below) makes that timestamp file-relative without needing to decode at
-real playback speed, so this runs just as fast as `--hexdump`.
+timestamp (the `--hexdump` stdout path, `gr_satellites_pdu`, was dropped:
+none of its frames ever survived step 2's filters). Per `pdu_to_kiss.py` in
+gr-satellites, every decoded PDU is preceded by a KISS control frame
+(control byte 0x09) holding a big-endian 64-bit UTC Unix timestamp in
+milliseconds, derived from `--start_time` plus the amount of the WAV
+consumed so far. Passing a fixed epoch `--start_time` (see below) makes that
+timestamp file-relative without needing to decode at real playback speed.
 
 `--hexdump` is still passed alongside `--kiss_out`: it's what makes the
 yaml's `telemetry: hexdump` datasink valid at startup (gr_satellites raises
 an `AttributeError` without it), even though that stdout output is not
-parsed here — see `decode_gr_satellites.py` for the module that does.
+parsed.
 """
 
 from __future__ import annotations
@@ -28,7 +28,8 @@ from loguru import logger
 from cts1_mo_tools.plural import plural
 
 from . import _subprocess_registry
-from .decode_gr_satellites import DEFAULT_SATCFG_PATH
+
+DEFAULT_SATCFG_PATH = Path(__file__).parent / "gr_satellites_frontiersat.yml"
 
 DECODER_NAME = "gr_satellites_kiss"
 

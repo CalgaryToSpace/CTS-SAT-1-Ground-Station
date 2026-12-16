@@ -1,13 +1,18 @@
-"""Month-partitioned parquet outputs.
+"""Day-partitioned parquet outputs.
 
 The pipeline's biggest outputs (`raw_packets`, `distinct_packets_over_time`,
 `everything_decoded`) are each a *directory* under the name the single file
 used to have (e.g. `everything_decoded.parquet/`), holding one parquet file
-per UTC month of `received_at` (`2026-11.parquet`). Polars reads a directory
-like that exactly as it reads a single file -- `pl.scan_parquet(path)` -- so
-readers don't need to know, while writers only rewrite the months that
-changed. When partitioning another output, also exclude it from the looser
-raw-export rate limit in `nginx/nginx.conf`.
+per UTC day of `received_at` (`2026-11-05.parquet`). Partitions used to be
+months, and the names here (`month_files`, `months=`...) still say so: a
+"month" below is a partition, which is now a day. Days rather than months
+keep the incremental work of each run (step 1's export, steps 2 and 3) to
+roughly what's new, rather than growing until the month rolls over.
+
+Polars reads a directory like that exactly as it reads a single file --
+`pl.scan_parquet(path)` -- so readers don't need to know, while writers only
+rewrite the months that changed. When partitioning another output, also
+exclude it from the looser raw-export rate limit in `nginx/nginx.conf`.
 
 Polars only reads such a directory if:
   - it holds nothing but the partition files (no temp files: they're written
@@ -46,16 +51,18 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 PARTITION_COLUMN = "received_at"
+# strftime format of a partition's name, shared with step 1's DuckDB export.
+PARTITION_FORMAT = "%Y-%m-%d"
 # The partition rows with a null `received_at` go in.
 NO_MONTH = "none"
 
 
 def month_expr(column: str = PARTITION_COLUMN) -> pl.Expr:
-    """The partition (`YYYY-MM`, UTC) each row of a frame belongs in."""
+    """The partition (`YYYY-MM-DD`, UTC) each row of a frame belongs in."""
     return (
         pl.col(column)
         .dt.convert_time_zone("UTC")
-        .dt.strftime("%Y-%m")
+        .dt.strftime(PARTITION_FORMAT)
         .fill_null(NO_MONTH)
     )
 

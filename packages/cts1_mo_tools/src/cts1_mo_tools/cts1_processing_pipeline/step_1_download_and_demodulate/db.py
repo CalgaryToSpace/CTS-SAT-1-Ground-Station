@@ -210,8 +210,8 @@ def record_decoder_runs(
 
 def export_parquets(con: duckdb.DuckDBPyConnection, db_path: Path) -> None:
     """Copy raw_packets/decoder_runs out to Parquet next to db_path:
-    decoder_runs as one file, raw_packets month-partitioned (see
-    `partitions`) -- only the months whose rows changed are rewritten.
+    decoder_runs as one file, raw_packets day-partitioned (see
+    `partitions`) -- only the days whose rows changed are rewritten.
     """
     out_dir = db_path.parent
     if table_exists(con, RAW_PACKETS_TABLE):
@@ -227,7 +227,8 @@ def export_parquets(con: duckdb.DuckDBPyConnection, db_path: Path) -> None:
 
 # `partitions.month_expr`, in DuckDB.
 _MONTH_SQL = (
-    "coalesce(strftime(received_at AT TIME ZONE 'UTC', '%Y-%m'), "
+    "coalesce(strftime(received_at AT TIME ZONE 'UTC', "
+    f"{quote_literal(partitions.PARTITION_FORMAT)}), "
     f"{quote_literal(partitions.NO_MONTH)})"
 )
 

@@ -578,9 +578,9 @@ def test_incremental_run_matches_a_full_one(
     partitions.write_frame(pl.DataFrame(before).sort("received_at"), raw_path)
     step_2_pipeline.run(data_dir=incremental_dir)
     partitions.write_frame(
-        everything.filter(partitions.month_expr() == "2026-09"),
+        everything.filter(partitions.month_expr() == "2026-09-01"),
         raw_path,
-        months={"2026-09"},
+        months={"2026-09-01"},
     )
     step_2_pipeline.run(data_dir=incremental_dir, incremental=True)
     partitions.write_frame(everything, full_dir / "raw_packets.parquet")

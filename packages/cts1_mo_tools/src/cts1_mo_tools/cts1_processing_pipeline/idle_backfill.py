@@ -31,14 +31,20 @@ out in the past hour -- see `satnogs_data.listing_requests_in_last_hour`.
 
 Enabled with the daemon's `--idle-backfill`, or `CTS1_IDLE_BACKFILL=1` --
 see `ENV_VAR`.
+
+Before any of that, idle time goes to `CatchUp`: running the step-1
+decoders the regular runs leave out for speed (everything but
+`FAST_DECODERS`) over the observations those runs cover. It's always on.
 """
 
 from __future__ import annotations
 
 __all__ = [
+    "CATCH_UP_CHUNK",
     "ENV_VAR",
     "LAUNCH_MARGIN",
     "LISTING_REQUESTS_PER_HOUR_LIMIT",
+    "CatchUp",
     "IdleBackfill",
     "enabled_by_env",
 ]
@@ -73,6 +79,9 @@ LISTING_REQUESTS_PER_HOUR_LIMIT: Final = 240 - 50
 
 # How far before the satellite's launch date backfill reaches.
 LAUNCH_MARGIN: Final = timedelta(days=3)
+
+# Observations per `CatchUp` chunk: about a minute's decoding on 2 vCPUs.
+CATCH_UP_CHUNK: Final = 4
 
 
 def enabled_by_env() -> bool:
@@ -197,3 +206,50 @@ class IdleBackfill:
         except Exception:  # noqa: BLE001
             logger.exception(f"Daemon: {label} failed; moving on")
         return True
+
+
+@dataclass(slots=True)
+class CatchUp:
+    """Runs step 1's slower `tools` over the observations starting at or
+    after `start`, `CATCH_UP_CHUNK` at a time -- see the module docstring.
+
+    Like `IdleBackfill`, each observation is attempted at most once by an
+    instance (else one whose audio keeps failing to download would be
+    retried back to back); the daemon makes a new one for each sleep.
+    Packets it lands reach steps 2+ on the next regular run.
+    """
+
+    norad_id: str
+    data_dir: Path
+    start: str
+    workers: int
+    temp_dir: Path | None
+    tools: tuple[str, ...]
+    _attempted: set[int] = field(default_factory=set[int])
+
+    def run_next_chunk(self, reporter: StatusReporter) -> bool:
+        """Decode the next chunk. Returns False once there's nothing left,
+        or `tools` is empty. A failure is logged, not raised."""
+        if not self.tools:
+            return False
+        label = f"catching up {', '.join(self.tools)}"
+        reporter.set(DaemonState.PROCESSING, detail=label)
+        try:
+            decoded = step_1_pipeline.run(
+                norad_id=self.norad_id,
+                data_dir=self.data_dir,
+                start=self.start,
+                limit=CATCH_UP_CHUNK,
+                workers=self.workers,
+                temp_dir=self.temp_dir,
+                tools=self.tools,
+                on_progress=lambda done, total: reporter.set_progress(
+                    done, total, "observations"
+                ),
+                skip_observation_ids=self._attempted,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception(f"Daemon: {label} failed")
+            return False
+        self._attempted.update(decoded)
+        return len(decoded) == CATCH_UP_CHUNK
