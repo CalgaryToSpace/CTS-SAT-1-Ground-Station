@@ -611,11 +611,12 @@ def _build_planner(  # noqa: C901, PLR0915
             else ""
         )
         pass_window.set_visibility(p is not None)
+        aos = _selected_aos()
         agenda_counts.set_text(
             ""
-            if view.value in {_ALL, _LATER}
+            if aos is None
             else plan_ops.agenda_counts_str(
-                shown, plan_ops.parse_stored_time(view.value), "\n", rows=False
+                shown, plan_ops.parse_stored_time(aos), "\n", rows=False
             )
         )
         _show_notes()
