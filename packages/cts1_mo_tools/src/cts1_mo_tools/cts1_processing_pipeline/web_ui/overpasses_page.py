@@ -41,9 +41,7 @@ from .layout import add_live_times, page_shell
 from .plan_auth import signed_in_user
 
 DEFAULT_DAYS_AHEAD = 2.0
-DEFAULT_DAYS_BACK = 1.0
-MAX_DAYS_BACK = 14
-EARLIER_DAYS_STEP = 2
+DEFAULT_DAYS_BACK = 2.0
 DEFAULT_MIN_ELEVATION_DEG = 5.0
 COUNTDOWN_REFRESH_INTERVAL_SEC = 1.0
 
@@ -390,7 +388,6 @@ def _plan_fields(key: str, counts: str, notes: dict[str, str]) -> dict[str, str]
 def _passes_table(
     prediction: _Prediction,
     on_notify_toggle: events.Handler[events.GenericEventArguments],
-    on_show_earlier: events.Handler[events.ClickEventArguments] | None,
 ) -> ui.table | None:
     station = prediction.station
     tz = zoneinfo.ZoneInfo(station.timezone)
@@ -401,12 +398,6 @@ def _passes_table(
             ui.label(f"Uplink Overpasses over {station.name}").classes(
                 "text-lg font-bold"
             )
-            if on_show_earlier is not None:
-                ui.button(
-                    f"Show {EARLIER_DAYS_STEP} more days back",
-                    icon="history",
-                    on_click=on_show_earlier,
-                ).props("flat dense")
 
         if not prediction.passes:
             ui.label("No passes in the selected window.").classes(
@@ -814,7 +805,7 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
                     "Days back",
                     value=DEFAULT_DAYS_BACK,
                     min=0,
-                    max=MAX_DAYS_BACK,
+                    max=14,
                     step=1,
                 ).classes("w-28")
                 days_ahead = ui.number(
@@ -1000,18 +991,9 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
         state["prediction"] = prediction
         results.clear()
         with results:
-            tables["passes"] = _passes_table(
-                prediction,
-                _on_notify_toggle,
-                _show_earlier if (days_back.value or 0) < MAX_DAYS_BACK else None,
-            )
+            tables["passes"] = _passes_table(prediction, _on_notify_toggle)
             _tle_card(prediction)
         _update_status()
-
-    async def _show_earlier() -> None:
-        days = float(days_back.value or 0) + EARLIER_DAYS_STEP
-        days_back.value = min(days, MAX_DAYS_BACK)
-        await _predict()
 
     test_button.on(
         "click", _on_test_notification, js_handler=_TEST_NOTIFICATION_JS_HANDLER
