@@ -216,8 +216,9 @@ def _build_planner(  # noqa: C901, PLR0915
     # focused; `_mark_more` flags the hidden lines.
     ui.add_css(
         ".pass-note textarea { max-height: 1lh; overflow: hidden; }"
-        " .pass-note.q-field--focused textarea { max-height: none; }"
-        " .pass-note.q-field--focused .q-field__suffix { display: none; }"
+        # :focus-within, as Quasar doesn't mark a read-only (locked) field focused.
+        " .pass-note:focus-within textarea { max-height: none; }"
+        " .pass-note:focus-within .q-field__suffix { display: none; }"
     )
     seen_revision = -1
 
@@ -533,7 +534,13 @@ def _build_planner(  # noqa: C901, PLR0915
         for tool in (insert_above, insert_below, delete, move_to, autopop):
             tool.set_enabled(view_lock is None)
         for field, note in note_inputs.items():
-            note.set_enabled(plan_ops.note_editable(field, view_lock or ""))
+            editable = plan_ops.note_editable(field, view_lock or "")
+            if isinstance(note, ui.textarea):
+                # Read-only, not disabled: it can still be focused to show every line.
+                note.props(remove="readonly" if editable else None)
+                note.props(None if editable else "readonly")
+            else:
+                note.set_enabled(editable)
         download.set_enabled(view.value not in {_ALL, _LATER})
         copy_with_header.set_enabled(view.value not in {_ALL, _LATER})
         png.set_enabled(view.value not in {_ALL, _LATER})
