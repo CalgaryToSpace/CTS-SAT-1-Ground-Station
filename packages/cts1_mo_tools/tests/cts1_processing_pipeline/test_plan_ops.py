@@ -45,6 +45,7 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops_page import (
     _pass_info_html,  # pyright: ignore[reportPrivateUsage]
     _pass_stats_html,  # pyright: ignore[reportPrivateUsage]
     _plan_window,  # pyright: ignore[reportPrivateUsage]
+    _sheet_columns,  # pyright: ignore[reportPrivateUsage]
     _time_range,  # pyright: ignore[reportPrivateUsage]
     _uplink_pass_aos,  # pyright: ignore[reportPrivateUsage]
     _uplink_pass_los,  # pyright: ignore[reportPrivateUsage]
@@ -800,6 +801,15 @@ def _pass(aos: str, minutes: int, elevation: float) -> Overpass:
         aos_azimuth_deg=0,
         los_azimuth_deg=180,
     )
+
+
+def test_sheet_columns_uplink_last_for_one_pass() -> None:
+    names = [c["name"] for c in _sheet_columns("2026-12-10 05:47:00")]
+    assert names[-1] == "uplink"
+    assert names[0] == "id"
+    for view in ("all", "later", None):
+        assert [c["name"] for c in _sheet_columns(view)][1] == "uplink"
+    assert sorted(names) == sorted(c["name"] for c in _sheet_columns("all"))
 
 
 def test_pass_info_labels() -> None:

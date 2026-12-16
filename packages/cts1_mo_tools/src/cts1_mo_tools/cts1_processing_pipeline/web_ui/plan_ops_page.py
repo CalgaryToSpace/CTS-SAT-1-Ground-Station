@@ -142,6 +142,14 @@ _SHEET_COLUMNS: list[dict[str, Any]] = [
 Mode (see `plan_sheet.js`), and blanks it when a row's Mode changes to one."""
 
 
+def _sheet_columns(view: str | None) -> list[dict[str, Any]]:
+    """`_SHEET_COLUMNS` for the view picked: for one pass, its Uplink pass
+    column (the same on every row) last, out of the way."""
+    if view in {_ALL, _LATER, None}:
+        return _SHEET_COLUMNS
+    return sorted(_SHEET_COLUMNS, key=lambda col: col["name"] == "uplink")
+
+
 def _unused_fields(mode: str) -> set[str]:
     """The fields a command of Mode `mode` doesn't use (greyed in the sheet);
     none for a blank Mode."""
@@ -655,7 +663,9 @@ def _build_planner(  # noqa: C901, PLR0915
         ]
         view_lock = locked.get(view.value)
         sheet.props["locked"] = view_lock is not None  # Its spare row too.
-        sheet.set_rows([[c[col["name"]] for col in _SHEET_COLUMNS] for c in shown])
+        columns = _sheet_columns(view.value)
+        sheet.props["columns"] = columns
+        sheet.set_rows([[c[col["name"]] for col in columns] for c in shown])
         note_inputs["agenda_lock"].classes(
             add="agenda-locked" if view_lock else None,
             remove=None if view_lock else "agenda-locked",
