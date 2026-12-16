@@ -20,7 +20,6 @@ from __future__ import annotations
 
 __all__ = ["build_overpasses_page"]
 
-import html
 import json
 import zoneinfo
 from dataclasses import dataclass
@@ -42,7 +41,7 @@ from .layout import add_live_times, page_shell
 from .plan_auth import signed_in_user
 
 DEFAULT_DAYS_AHEAD = 2.0
-DEFAULT_DAYS_BACK = 3.0
+DEFAULT_DAYS_BACK = 2.0
 DEFAULT_MIN_ELEVATION_DEG = 5.0
 COUNTDOWN_REFRESH_INTERVAL_SEC = 1.0
 
@@ -52,6 +51,9 @@ DEFAULT_NOTIFY_LEAD_MIN = 5.0
 # page reloads and later visits.
 _NOTIFY_AOS_STORAGE_KEY = "overpass_notify_aos"
 _NOTIFY_LEAD_STORAGE_KEY = "overpass_notify_lead_min"
+_SHOW_EXTRA_COLUMNS_STORAGE_KEY = "overpass_show_extra_columns"
+_EXTRA_COLUMNS = ("duration", "direction")
+"""Hidden unless the switch above the passes table shows them."""
 # A ticked pass is matched to freshly-predicted passes by AOS: a newer TLE
 # shifts a pass's AOS by seconds, while consecutive passes are ~90 min apart.
 _NOTIFY_MATCH_TOLERANCE = timedelta(minutes=5)
@@ -82,6 +84,10 @@ _ROW_CSS = """
 _TABLE_CSS = """
     .overpass-table table.q-table { width: 1px; }
     .overpass-table thead th { white-space: normal; }
+    /* The group labels' row: one short line, not Quasar's 48px row. */
+    .overpass-table thead tr.group-row { height: auto; }
+    .overpass-table thead tr.group-row th { padding-top: 2px; padding-bottom: 2px; }
+    .overpass-table th.group-divider { border-left: 1px solid #8886; }
     /* Long pass notes: their first lines, then "…"; all of it on hover. */
     .overpass-table .note-clamp {
         display: -webkit-box;
@@ -102,22 +108,23 @@ _AGENDA_ROLES = {
 # The table's column groups, each by its first column (in order); labelled in
 # a header row above the columns', styled as on the MPI Data page.
 _COLUMN_GROUPS = {
-    "index": "",
+    "status": "",
     "plan": "Plan (from the Plan page)",
     "tcmd_counts": "Uplinked TCMDs (from beacons)",
     "max_elevation": "Orbit (predicted from the TLE)",
+    "notify": "Browser",  # Not "": the header spans each group by its label.
 }
 _ROW_CLASS_FN = """
     row => ({
         'In Pass': 'overpass-row-in-progress',
         'Upcoming': 'overpass-row-upcoming',
         'Over': 'overpass-row-done',
-        'Used': 'overpass-row-used',
+        'Uplinked': 'overpass-row-used',
     })[row.status] || ''
 """
-# Statuses of a pass that's over: "Used" if telecommands were uplinked during
+# Statuses of a pass that's over: "Uplinked" if telecommands were uplinked during
 # it, else "Over".
-_PAST_STATUSES = ("Over", "Used")
+_PAST_STATUSES = ("Over", "Uplinked")
 
 _UTC_DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 _LOCAL_DATETIME_FORMAT = "%a %Y-%m-%d %H:%M"
@@ -215,7 +222,7 @@ def _pass_status(p: overpasses.Overpass, now: datetime, tcmds: _PassTcmds) -> st
         return "In Pass"
     if p.los <= now:
         delta = tcmds.tcmd_count_delta
-        return "Used" if delta is not None and delta > 0 else "Over"
+        return "Uplinked" if delta is not None and delta > 0 else "Over"
     return "Upcoming"
 
 
@@ -386,17 +393,11 @@ def _passes_table(
     tz = zoneinfo.ZoneInfo(station.timezone)
     now = datetime.now(UTC)
 
-    with ui.card().classes("w-full"):
-        ui.label(f"Uplink Overpasses over {station.name}").classes("text-lg font-bold")
-        ui.label(
-            f"{station.latitude_deg:.4f}°, {station.longitude_deg:.4f}°, "
-            f"{station.altitude_m:.0f} m -- AOS/LOS are when "
-            f"{prediction.tle.name} crosses the horizon. TCMDs Uplinked is the change "
-            "in the beacons' total "
-            "telecommand count from beacons before AOS vs. after LOS. The Pending "
-            "columns show the peak of the pending telecommand "
-            "counts from AOS until the next pass."
-        ).classes("text-caption text-grey")
+    with ui.card().classes("w-full p-2 gap-2"):
+        with ui.row().classes("w-full items-center justify-between") as title_row:
+            ui.label(f"Uplink Overpasses over {station.name}").classes(
+                "text-lg font-bold"
+            )
 
         if not prediction.passes:
             ui.label("No passes in the selected window.").classes(
@@ -405,8 +406,6 @@ def _passes_table(
             return None
 
         columns = [
-            {"name": "index", "label": "#", "field": "index", "align": "right"},
-            {"name": "notify", "label": "Notify", "field": "notify"},
             {"name": "status", "label": "Status", "field": "status"},
             {
                 "name": "max_elevation",
@@ -435,9 +434,13 @@ def _passes_table(
             },
             {
                 "name": "tcmd_counts",
-                "label": "Total TCMD Count (Before → After)",
+                "label": "Total TCMDs (Before → After)",
                 "field": "tcmd_counts",
                 "align": "right",
+                # The table is min-content wide (see _TABLE_CSS): without this
+                # the header wraps a word a line.
+                "headerStyle": "min-width: 8rem",
+                "style": "white-space: nowrap",
             },
             {
                 "name": "tcmds_uplinked",
@@ -484,32 +487,54 @@ def _passes_table(
                     if f in _CLAMPED_NOTES
                 ),
             ]
-        groups: list[dict[str, Any]] = []
+        columns.append({"name": "notify", "label": "Notify", "field": "notify"})
+        group = ""
         for column in columns:
             column.setdefault("align", "left")  # Quasar right-aligns by default.
-            if (label := _COLUMN_GROUPS.get(column["name"])) is not None:
-                groups.append({"label": label, "span": 0})
-            groups[-1]["span"] += 1
-        table = ui.table(
-            columns=columns,
-            rows=_pass_rows(prediction, tz, now, _load_notify_aos()),
-            row_key="index",
-            pagination=0,
-        ).classes("w-full overpass-table")
-        table.props(f":table-row-class-fn={json.dumps(_ROW_CLASS_FN.strip())}")
-        group_cells = "".join(
-            f'<q-th colspan="{g["span"]}" class="text-center text-weight-bold"'
-            + (' style="border-left: 1px solid rgba(128, 128, 128, 0.4)"' if i else "")
-            + f">{g['label']}</q-th>"
-            for i, g in enumerate(groups)
+            column["group"] = group = _COLUMN_GROUPS.get(column["name"], group)
+        table = (
+            ui.table(
+                columns=columns,
+                rows=_pass_rows(prediction, tz, now, _load_notify_aos()),
+                row_key="index",
+                pagination=0,
+            )
+            .classes("w-full overpass-table")
+            .props("dense")
         )
+        table.props(f":table-row-class-fn={json.dumps(_ROW_CLASS_FN.strip())}")
+
+        def _show_extra_columns() -> None:
+            show = app.storage.user.get(_SHOW_EXTRA_COLUMNS_STORAGE_KEY, False)
+            table.props["visible-columns"] = [
+                c["name"] for c in columns if show or c["name"] not in _EXTRA_COLUMNS
+            ]
+
+        with title_row:
+            ui.switch(
+                "Show Duration and Direction", on_change=_show_extra_columns
+            ).props("dense").bind_value(
+                app.storage.user, _SHOW_EXTRA_COLUMNS_STORAGE_KEY
+            )
+        _show_extra_columns()
+        # A group's header spans its visible columns: computed in the browser.
         table.add_slot(
             "header",
-            f"""
-                <q-tr>{group_cells}</q-tr>
+            r"""
+                <q-tr class="group-row">
+                    <template v-for="(col, i) in props.cols" :key="col.name">
+                        <q-th
+                            v-if="i === 0 || props.cols[i - 1].group !== col.group"
+                            :colspan="props.cols.filter(
+                                c => c.group === col.group).length"
+                            class="text-center text-weight-bold"
+                            :class="{ 'group-divider': i }"
+                        >{{ col.group }}</q-th>
+                    </template>
+                </q-tr>
                 <q-tr :props="props">
                     <q-th v-for="col in props.cols" :key="col.name" :props="props">
-                        {{{{ col.label }}}}
+                        {{ col.label }}
                     </q-th>
                 </q-tr>
             """,
@@ -542,7 +567,7 @@ def _passes_table(
                         'In Pass': 'positive',
                         'Upcoming': 'primary',
                         'Over': 'grey',
-                        'Used': 'teal',
+                        'Uplinked': 'teal',
                     }[props.value] || 'grey'">
                         {{ props.value }}
                     </q-badge>
@@ -576,7 +601,7 @@ def _passes_table(
                     <q-checkbox
                         dense
                         :model-value="props.value"
-                        :disable="['Over', 'Used'].includes(props.row.status)"
+                        :disable="['Over', 'Uplinked'].includes(props.row.status)"
                         @update:model-value="value => $parent.$emit(
                             'notify_toggle', {aos: props.row.aos_iso, value}
                         )"
@@ -594,7 +619,7 @@ def _passes_table(
                 f"{len(prediction.passes) - n_done:,} in pass or upcoming."
             )
             for color, label in [
-                ("teal", "Used (TCMDs uplinked)"),
+                ("teal", "Uplinked (TCMDs sent)"),
                 ("grey", "Over"),
                 ("positive", "In Pass"),
                 ("primary", "Upcoming"),
@@ -603,37 +628,6 @@ def _passes_table(
                     ui.icon("square", color=color, size="xs")
                     ui.label(label)
     return table
-
-
-def _next_pass_summary(prediction: _Prediction) -> tuple[object, str]:
-    """(What it's about, as HTML): the HTML only changes with the former, as
-    its countdown ticks in the browser (`_live_duration`)."""
-    now = datetime.now(UTC)
-    tz = zoneinfo.ZoneInfo(prediction.station.timezone)
-    station = html.escape(prediction.station.name)
-    for p in prediction.passes:
-        if p.aos <= now < p.los:
-            return (prediction.station, p.aos, "in progress"), (
-                f"Pass in progress over {station}: LOS in "
-                f"{_live_duration(p.los, now)} (max elevation "
-                f"{p.max_elevation_deg:.1f}°)."
-            )
-        if now < p.aos:
-            return (prediction.station, p.aos, "next"), (
-                f"Next pass over {station}: AOS in "
-                f"{_live_duration(p.aos, now)}, at "
-                f"{p.aos.astimezone(tz):%a %H:%M:%S %Z} (max elevation "
-                f"{p.max_elevation_deg:.1f}°, {duration_str(p.duration)} long)."
-            )
-    return prediction.station, "No upcoming passes in the selected window."
-
-
-def _live_duration(until: datetime, now: datetime) -> str:
-    """The time from `now` to `until`, ticked in the browser (`add_live_times`)."""
-    ms = int(until.timestamp() * 1000)
-    return (
-        f'<span class="live-duration" data-ms="{ms}">{duration_str(until - now)}</span>'
-    )
 
 
 def _tle_card(prediction: _Prediction) -> None:
@@ -774,14 +768,12 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
     ui.add_css(_ROW_CSS + _TABLE_CSS)
     add_live_times()
 
-    with page_shell():
-        with ui.row().classes("w-full items-center justify-between"):
+    with page_shell().classes(remove="gap-4 p-4", add="gap-2 px-4 py-2"):
+        with ui.row().classes("w-full items-start no-wrap gap-4"):
             ui.label("Overpasses").classes("text-2xl font-bold")
-            refresh_button = ui.button("Refresh", icon="refresh")
-
-        with ui.card().classes("w-full"):
-            ui.label("Prediction settings").classes("text-lg font-bold")
-            with ui.row().classes("gap-4 flex-wrap items-end mt-2"):
+            settings = ui.expansion("Prediction settings", icon="tune", value=False)
+        with settings.classes("grow border rounded").props("dense dense-toggle"):
+            with ui.row().classes("gap-4 flex-wrap items-end"):
                 norad_id = ui.input(
                     "Satellite NORAD ID", value=overpasses.DEFAULT_NORAD_ID
                 ).classes("w-36")
@@ -810,7 +802,11 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
                     with_input=True,
                 ).classes("w-56")
                 days_back = ui.number(
-                    "Days back", value=DEFAULT_DAYS_BACK, min=0, max=14, step=1
+                    "Days back",
+                    value=DEFAULT_DAYS_BACK,
+                    min=0,
+                    max=14,
+                    step=1,
                 ).classes("w-28")
                 days_ahead = ui.number(
                     "Days ahead", value=DEFAULT_DAYS_AHEAD, min=0.1, max=14, step=1
@@ -838,6 +834,9 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
                     on_click=_reset_station,
                 ).props("flat")
 
+        error_label = ui.label("").classes("text-negative")
+        results = ui.column().classes("w-full gap-4")
+
         with ui.card().classes("w-full"):
             ui.label("Notifications").classes("text-lg font-bold")
             with ui.row().classes("gap-4 flex-wrap items-center mt-2"):
@@ -848,11 +847,6 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
                     "Send test notification", icon="notifications"
                 ).props("outline")
                 permission_label = ui.label("").classes("text-caption")
-
-        status_label = ui.html("", sanitize=False).classes("text-body1 font-bold")
-        status_about: list[object] = [False]  # What it's showing; never False.
-        error_label = ui.label("").classes("text-negative")
-        results = ui.column().classes("w-full gap-4")
 
     def _show_permission(permission: str) -> None:
         permission_label.text = _PERMISSION_DESCRIPTIONS.get(
@@ -942,10 +936,6 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
     def _update_status() -> None:
         prediction = state["prediction"]
         if prediction is not None:
-            about, content = _next_pass_summary(prediction)
-            if about != status_about[0]:  # Not every tick: see `layout.add_live_times`.
-                status_about[0] = about
-                status_label.set_content(content)
             _refresh_pass_countdowns(prediction)
         _check_notifications()
 
@@ -977,7 +967,6 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
             ui.spinner(size="md")
             ui.label("Loading TLE and predicting passes...")
         predict_button.disable()
-        refresh_button.disable()
         try:
             prediction = await run.io_bound(
                 _fetch_and_predict,
@@ -996,7 +985,6 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
             return
         finally:
             predict_button.enable()
-            refresh_button.enable()
         if prediction is None:  # Only when the server's shutting down.
             return
 
@@ -1011,7 +999,6 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
         "click", _on_test_notification, js_handler=_TEST_NOTIFICATION_JS_HANDLER
     )
     predict_button.on_click(_predict)
-    refresh_button.on_click(_predict)
     ui.timer(COUNTDOWN_REFRESH_INTERVAL_SEC, _update_status)
     ui.timer(0.0, _predict, once=True)
     ui.timer(0.0, _refresh_permission, once=True)
