@@ -392,7 +392,7 @@ def _passes_table(
     tz = zoneinfo.ZoneInfo(station.timezone)
     now = datetime.now(UTC)
 
-    with ui.card().classes("w-full"):
+    with ui.card().classes("w-full q-pa-sm gap-1"):
         with ui.row().classes("w-full items-center justify-between") as title_row:
             ui.label(f"Uplink Overpasses over {station.name}").classes(
                 "text-lg font-bold"
@@ -515,7 +515,9 @@ def _passes_table(
         with title_row:
             ui.switch(
                 "Show Duration and Direction", on_change=_show_extra_columns
-            ).bind_value(app.storage.user, _SHOW_EXTRA_COLUMNS_STORAGE_KEY)
+            ).props("dense").bind_value(
+                app.storage.user, _SHOW_EXTRA_COLUMNS_STORAGE_KEY
+            )
         _show_extra_columns()
         # A group's header spans its visible columns: computed in the browser.
         table.add_slot(
@@ -768,11 +770,11 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
     ui.add_css(_ROW_CSS + _TABLE_CSS)
     add_live_times()
 
-    with page_shell():
+    with page_shell().classes(remove="gap-4 p-4", add="gap-2 px-4 py-2"):
         with ui.row().classes("w-full items-start no-wrap gap-4"):
             ui.label("Overpasses").classes("text-2xl font-bold")
             settings = ui.expansion("Prediction settings", icon="tune", value=False)
-        with settings.classes("grow border rounded"):
+        with settings.classes("grow border rounded").props("dense dense-toggle"):
             with ui.row().classes("gap-4 flex-wrap items-end"):
                 norad_id = ui.input(
                     "Satellite NORAD ID", value=overpasses.DEFAULT_NORAD_ID
