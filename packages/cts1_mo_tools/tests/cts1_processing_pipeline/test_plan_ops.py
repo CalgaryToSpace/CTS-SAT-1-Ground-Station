@@ -697,13 +697,48 @@ def test_check_command() -> None:
     los = AOS + timedelta(minutes=10)
 
     def check(tsexec: str, uplink_los: datetime | None = los) -> str:
-        return plan_ops.check_command({"tsexec_start": tsexec}, uplink_los)
+        command = plan_ops.FIELD_DEFAULTS | {
+            "telecommand": "hello_world",
+            "tsexec_start": tsexec,
+        }
+        return plan_ops.check_command(command, uplink_los)
 
     assert check("2026-10-25 17:19:59") == "⚠ runs before LOS (17:20:00Z)"
     assert check("2026-10-25 17:20:00") == ""  # Right at LOS is fine.
     assert check("") == check("0") == ""  # "Run at once" is deliberate.
     assert check("2026-10-25 17:00:00", None) == ""  # Not on a pass yet.
     assert check("tomorrow-ish", None) == "⚠ unreadable tsexec start"
+
+
+def test_invalid_fields() -> None:
+    ok = plan_ops.FIELD_DEFAULTS | {"telecommand": "hello_world"}
+    interval = ok | {
+        "mode": "Interval",
+        "tsexec_start": "2026-10-25 17:30:00",
+        "tsexec_end": "2026-10-25 17:40:00",
+        "interval": "30 sec",
+        "repeat": "",
+        "random": "",
+    }
+
+    def bad(command: dict[str, str]) -> set[str]:
+        return set(plan_ops.invalid_fields(command, None))
+
+    assert bad(ok) == bad(interval) == set()
+    assert bad(ok | {"mode": "Sometimes", "telecommand": " "}) == {
+        "mode",
+        "telecommand",
+    }
+    assert bad(ok | {"repeat": "1.5", "random": "-1"}) == {"repeat", "random"}
+    assert bad(ok | {"repeat": ""}) == {"repeat"}
+    assert bad(ok | {"tsexec_start": "soon"}) == {"tsexec_start"}
+    assert bad(interval | {"tsexec_start": "0", "tsexec_end": ""}) == {
+        "tsexec_start",
+        "tsexec_end",
+    }
+    assert bad(interval | {"tsexec_end": "2026-10-25 17:00:00"}) == {"tsexec_end"}
+    for step in ("", "30", "0 sec", "5 hours"):
+        assert bad(interval | {"interval": step}) == {"interval"}
 
 
 def _pass(aos: str, minutes: int, elevation: float) -> Overpass:

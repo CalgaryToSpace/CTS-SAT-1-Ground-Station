@@ -125,6 +125,7 @@ _SHEET_COLUMNS: list[dict[str, Any]] = [
     {"name": "updated", "title": "Last edit", "width": 260, "readOnly": True},
     {"name": "check", "title": "Check", "width": 260, "readOnly": True},
     {"name": "locked", "type": "hidden"},  # "1": its pass's agenda is locked.
+    {"name": "bad", "type": "hidden"},  # Fields shown red: "mode,interval".
 ]
 """The sheet's columns (Jspreadsheet column options), by command field. Each
 `width` is the most the sheet sizes it to fit its contents, `minWidth` (default
@@ -555,7 +556,8 @@ def _build_planner(  # noqa: C901, PLR0915
             | {
                 "locked": "1" if c["uplink_aos"] in locked else "",
                 "uplink": f"{c['uplink_aos'][5:16]}Z" if c["uplink_aos"] else "Later",
-                "check": plan_ops.check_command(c, _uplink_los(c["uplink_aos"])),
+                "check": plan_ops.check_command(c, los := _uplink_los(c["uplink_aos"])),
+                "bad": ",".join(plan_ops.invalid_fields(c, los)),
                 "updated": f"{c['updated_by']} @ {c['updated_at']}",
             }
             for c in store.list_commands()
