@@ -17,12 +17,12 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses import (
     compute_overpasses,
     load_latest_tle,
 )
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_list_page import (
+    pass_rows,
+)
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import pass_key
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops_page import (
     passes_at,
-)
-from cts1_mo_tools.cts1_processing_pipeline.web_ui.uplink_passes_page import (
-    pass_rows,
 )
 
 # FrontierSat's TLE from 2026-09-25, as a row of `tle_history.parquet`:

@@ -57,7 +57,7 @@ _SETTLED_AFTER = timedelta(days=2)
 re-prediction is final, and kept in `_settled_passes`."""
 _settled_passes: dict[tuple[Path, str], overpasses.Overpass] = {}
 """`passes_at`'s final ones, by (data dir, key): it's ~3 ms a pass otherwise,
-and the Uplink Passes page asks for every pass in the plan."""
+and the Plan List page asks for every pass in the plan."""
 _PLAN_HORIZON = timedelta(days=1)  # Auto-populate's fallback From/To span.
 # Passes come in groups ~12 h apart; a pass this far out starts the next group.
 _NEXT_GROUP_GAP = timedelta(hours=6)

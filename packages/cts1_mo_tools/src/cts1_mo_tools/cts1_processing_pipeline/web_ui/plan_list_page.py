@@ -1,4 +1,4 @@
-"""The Uplink Passes page: every RAO uplink pass in the (live) plan -- those
+"""The Plan List page: every RAO uplink pass in the (live) plan -- those
 with rows or notes, never ones only predicted -- newest first: its times, peak,
 Agenda lock, people, summary, notes and agenda counts. Sign-in only, as the
 Plan page, whose sign-in it shows.
@@ -11,7 +11,7 @@ Passes are re-predicted from the TLE current at each (`passes_at`).
 
 from __future__ import annotations
 
-__all__ = ["UPLINK_PASSES_PATH", "build_uplink_passes_page", "pass_rows"]
+__all__ = ["PLAN_LIST_PATH", "build_plan_list_page", "pass_rows"]
 
 from datetime import UTC, datetime
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
@@ -28,15 +28,15 @@ from .layout import page_shell
 from .plan_auth import signed_in_user
 from .plan_ops_page import build_login, passes_at
 
-UPLINK_PASSES_PATH: Final = "/uplink-passes"
+PLAN_LIST_PATH: Final = "/plan-list"
 
 _NOTES: Final = ("summary", "notes")
 """The note columns cut to a few lines (see `_CSS`)."""
 
 _CSS = """
-    .uplink-passes thead th { white-space: normal; }
+    .plan-list thead th { white-space: normal; }
     /* Long notes: their first lines, then "…"; all of it on hover. */
-    .uplink-passes .note-clamp {
+    .plan-list .note-clamp {
         display: -webkit-box;
         -webkit-box-orient: vertical;
         -webkit-line-clamp: 3;
@@ -48,7 +48,7 @@ _CSS = """
 """
 
 
-def build_uplink_passes_page(data_dir: Path, users_file: Path) -> None:
+def build_plan_list_page(data_dir: Path, users_file: Path) -> None:
     with page_shell():
         if signed_in_user(users_file) is None:
             build_login(users_file)
@@ -145,7 +145,7 @@ _COLUMNS: Final = [
 def _build_table(data_dir: Path) -> None:
     ui.add_css(_CSS)
     with ui.row().classes("w-full items-center gap-4"):
-        ui.label("Uplink Passes").classes("text-h5")
+        ui.label("Plan List").classes("text-h5")
         ui.label(
             "Every RAO uplink pass in the plan (with rows or notes), newest "
             "first. Click a pass's AOS to open it on the Plan page."
@@ -161,7 +161,7 @@ def _build_table(data_dir: Path) -> None:
         rows=[],
         row_key="key",
         pagination={"rowsPerPage": 50, "sortBy": "aos", "descending": True},
-    ).classes("w-full uplink-passes")
+    ).classes("w-full plan-list")
     table.props("dense wrap-cells :rows-per-page-options=[25,50,100,0] loading")
     search.bind_value(table, "filter")
     table.add_slot(
