@@ -193,6 +193,24 @@ def _commands_str(n: int) -> str:
     return f" · {n} command{'' if n == 1 else 's'}" if n else ""
 
 
+_FIT_TOOLS = """
+const bar = getHtmlElement(%d);
+const fit = () => {
+  bar.classList.remove("icons-only");
+  bar.classList.toggle("icons-only", bar.scrollWidth > bar.clientWidth);
+};
+const watch = new ResizeObserver(fit);
+watch.observe(bar);
+for (const child of bar.children) watch.observe(child);
+"""
+"""Show the toolbar's labels only while they fit on one row: re-checked as
+the window, or anything on it (e.g. the pass's AOS/LOS), changes size."""
+
+
+def _min_peak_tip(value: float | None) -> str:
+    return f"Listing passes peaking above {value or 0:.0f}° (and passes with commands)"
+
+
 _KEEP_SELECTION = "(e) => e.stopPropagation()"
 """For a `mousedown` outside the sheet: don't let it reach the document, where
 Jspreadsheet would clear the sheet's selection (that the toolbar acts on)."""
@@ -220,12 +238,17 @@ def _build_planner(  # noqa: C901, PLR0915
         # :focus-within, as Quasar doesn't mark a read-only (locked) field focused.
         " .pass-note:focus-within textarea { max-height: none; }"
         " .pass-note:focus-within .q-field__suffix { display: none; }"
-        # Below ~1900px: tools show icons only (each has a tooltip), so the
-        # pass picker fits on their row. In the first layer: Quasar's `.block`
-        # is a layered !important, which beats any unlayered one.
-        " @layer theme { @media (max-width: 1899px) {"
-        " .plan-tools .q-btn .q-btn__content > .block { display: none !important; }"
-        " .plan-tools .q-btn .q-icon.on-left { margin-right: 0; } } }"
+        # Tools show icons only (each has a tooltip) when their labels don't
+        # fit on one row (`_FIT_TOOLS` decides). In the first layer: Quasar's
+        # `.block` is a layered !important, which beats any unlayered one.
+        " @layer theme {"
+        " .plan-tools.icons-only .q-btn .q-btn__content > .block"
+        " { display: none !important; }"
+        " .plan-tools.icons-only .q-btn .q-icon.on-left { margin-right: 0; } }"
+        # Items keep their width (else labels wrap in place), so an overflow
+        # shows `_FIT_TOOLS` that they don't fit.
+        " .plan-tools > * { flex-shrink: 0; }"
+        " .plan-tools.icons-only { flex-wrap: wrap; }"
         # A locked pass's Agenda lock: as the old banner, in place of it.
         " .agenda-locked .q-field__control { background: #546e7a;"
         " border-radius: 4px; padding: 0 6px; }"
@@ -282,33 +305,41 @@ def _build_planner(  # noqa: C901, PLR0915
 
     with (
         ui.row()
-        .classes("plan-tools w-full items-center gap-1 rounded px-1 py-1")
+        .classes("plan-tools w-full items-center gap-1 no-wrap rounded px-1 py-1")
         # Grey (light and dark mode); amber in training.
         .style(
             "background: "
             + ("rgba(255, 193, 7, 0.25)" if training else "rgba(128, 128, 128, 0.12)")
         )
         .on("mousedown", js_handler=_KEEP_SELECTION)
-    ):
+    ) as toolbar:
         # The pass, first: the notes below and the sheet are of it.
         view = (
             ui.select({_ALL: "All commands"}, label="Uplink pass", value=_ALL)
             .props("dense")
-            .classes("w-80")
+            .classes("w-80 shrink-0")
         )
-        min_peak = (
-            ui.number(
-                "Min elev. (°)",
-                value=20,
-                min=0,
-                max=90,
-                precision=0,
-                on_change=lambda: _reload(force=True),
-            )
-            .props("dense")
-            .classes("w-24")
-            .tooltip("Only list passes peaking above this (and passes with commands)")
-        )
+
+        def _min_peak_changed() -> None:
+            min_peak_tip.set_text(_min_peak_tip(min_peak.value))
+            _reload(force=True)
+
+        # A filter seldom changed: an icon, its value in a menu.
+        with ui.button(icon="filter_alt").props("flat dense color=grey-7"):
+            min_peak_tip = ui.tooltip(_min_peak_tip(20))
+            with ui.menu(), ui.card().classes("p-2"):
+                min_peak = (
+                    ui.number(
+                        "Min peak elevation (°)",
+                        value=20,
+                        min=0,
+                        max=90,
+                        precision=0,
+                        on_change=_min_peak_changed,
+                    )
+                    .props("dense autofocus")
+                    .classes("w-44")
+                )
         pass_window = ui.label().classes(
             "text-xs leading-tight whitespace-pre-line text-gray-600"
         )
@@ -940,6 +971,7 @@ def _build_planner(  # noqa: C901, PLR0915
 
     ui.timer(0, _load_passes, once=True)
     ui.timer(_POLL_SEC, _reload)
+    ui.timer(0, lambda: ui.run_javascript(_FIT_TOOLS % toolbar.id), once=True)
 
 
 def _plan_window(
