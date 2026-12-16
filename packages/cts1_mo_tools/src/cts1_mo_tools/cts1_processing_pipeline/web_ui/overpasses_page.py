@@ -107,10 +107,11 @@ _AGENDA_ROLES = {
 # The table's column groups, each by its first column (in order); labelled in
 # a header row above the columns', styled as on the MPI Data page.
 _COLUMN_GROUPS = {
-    "index": "",
+    "status": "",
     "plan": "Plan (from the Plan page)",
     "tcmd_counts": "Uplinked TCMDs (from beacons)",
     "max_elevation": "Orbit (predicted from the TLE)",
+    "notify": "Browser",  # Not "": the header spans each group by its label.
 }
 _ROW_CLASS_FN = """
     row => ({
@@ -411,8 +412,6 @@ def _passes_table(
             return None
 
         columns = [
-            {"name": "index", "label": "#", "field": "index", "align": "right"},
-            {"name": "notify", "label": "Notify", "field": "notify"},
             {"name": "status", "label": "Status", "field": "status"},
             {
                 "name": "max_elevation",
@@ -494,6 +493,7 @@ def _passes_table(
                     if f in _CLAMPED_NOTES
                 ),
             ]
+        columns.append({"name": "notify", "label": "Notify", "field": "notify"})
         group = ""
         for column in columns:
             column.setdefault("align", "left")  # Quasar right-aligns by default.
