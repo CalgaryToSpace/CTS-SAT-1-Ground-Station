@@ -14,7 +14,7 @@ from __future__ import annotations
 __all__ = ["build_beacon_stats_page"]
 
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
 from typing import TYPE_CHECKING, Any
@@ -27,7 +27,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
 from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import data as beacon_data
-from . import uplinks
+from . import overpasses
 from .attitude_view import AttitudePlayer
 from .charts import (
     BEACON_CHART_GROUPS,
@@ -43,7 +43,15 @@ from .export_page import (
     RANGE_INPUT_PLACEHOLDER,
     _parse_range_input,
 )
-from .layout import page_shell
+from .layout import add_live_times, page_shell
+from .overpasses_page import (
+    _ROW_CSS,
+    _TABLE_CSS,
+    DEFAULT_MIN_ELEVATION_DEG,
+    _fetch_and_predict,
+    _passes_table,
+    _Prediction,
+)
 
 if TYPE_CHECKING:
     import polars as pl
@@ -52,6 +60,14 @@ if TYPE_CHECKING:
     from .charts import ChartSpec
 
 REFRESH_INTERVAL_SEC = 30.0
+
+# The "RAO Overpasses" card shows this many of the latest finished RAO
+# passes, found in the last `RECENT_UPLINK_PASSES_LOOKBACK`, then this many
+# upcoming ones (or in pass), found in the next `UPCOMING_PASSES_LOOKAHEAD`.
+RECENT_UPLINK_PASSES = 3
+RECENT_UPLINK_PASSES_LOOKBACK = timedelta(days=2)
+UPCOMING_PASSES = 2
+UPCOMING_PASSES_LOOKAHEAD = timedelta(days=2)
 
 # How long a chart group's "Loading charts..." indicator waits for the
 # browser to finish mounting its charts before giving up and hiding anyway.
@@ -99,14 +115,42 @@ class _LiveData:
 
     latest: pl.DataFrame
     latest_extended: pl.DataFrame
-    local_max_pending: tuple[int, datetime] | None
-    latest_uplink: uplinks.FinishedUplink | None
+    # Or why they couldn't be predicted.
+    recent_passes: _Prediction | str
     # From the latest beacon, or filled forward from a recent earlier one.
     friendly_message: tuple[str, datetime] | None
 
 
-def _load_live_data(path: Path) -> _LiveData:
+def _load_recent_passes(data_dir: Path) -> _Prediction | str:
+    """The last `RECENT_UPLINK_PASSES` finished RAO passes, with their
+    uplinked telecommand counts, as on the Overpasses page, then the next
+    `UPCOMING_PASSES`.
+    """
+    now = datetime.now(UTC)
+    try:
+        prediction = _fetch_and_predict(
+            data_dir,
+            overpasses.DEFAULT_NORAD_ID,
+            overpasses.RAO,
+            now - RECENT_UPLINK_PASSES_LOOKBACK,
+            now + UPCOMING_PASSES_LOOKAHEAD,
+            min_max_elevation_deg=DEFAULT_MIN_ELEVATION_DEG,
+            with_plan=False,
+        )
+    except (OSError, LookupError, ValueError, RuntimeError) as e:
+        return f"Couldn't predict passes: {e}"
+    pairs = list(zip(prediction.passes, prediction.tcmds, strict=True))
+    shown = [(p, t) for p, t in pairs if p.los <= now][-RECENT_UPLINK_PASSES:] + [
+        (p, t) for p, t in pairs if p.los > now
+    ][:UPCOMING_PASSES]
+    return replace(
+        prediction, passes=[p for p, _ in shown], tcmds=[t for _, t in shown]
+    )
+
+
+def _load_live_data(data_dir: Path) -> _LiveData:
     """Blocking -- run it via `run.io_bound`."""
+    path = data_dir / step_3_pipeline.OUTPUT_FILENAME
     latest = beacon_data.latest_beacons(path, n=1)
     friendly_message = (
         None
@@ -121,20 +165,8 @@ def _load_live_data(path: Path) -> _LiveData:
         latest_extended=beacon_data.latest_beacons(
             path, n=1, packet_types=beacon_data.BEACON_EXTENDED_PACKET_TYPES
         ),
-        local_max_pending=beacon_data.latest_local_max_pending_tcmd_count(path),
-        latest_uplink=uplinks.latest_finished_uplink(path, window=timedelta(hours=24)),
+        recent_passes=_load_recent_passes(data_dir),
     )
-
-
-def _local_max_pending_str(local_max: tuple[int, datetime] | None) -> str:
-    """`pending_queued_tcmd_count` at its most recent local max -- see
-    `beacon_data.latest_local_max_pending_tcmd_count` -- with that beacon's
-    onboard-clock time.
-    """
-    if local_max is None:
-        return "?"
-    count, beacon_time = local_max
-    return f"{count} (at {beacon_time:%Y-%m-%d %H:%M:%S} UTC, {age_str(beacon_time)})"
 
 
 def _beacon_time_caption(row: dict[str, Any]) -> str:
@@ -143,33 +175,14 @@ def _beacon_time_caption(row: dict[str, Any]) -> str:
     return f"{beacon_time:%Y-%m-%d %H:%M:%S} UTC ({age_str(beacon_time)})"
 
 
-def _latest_uplink_stats(
-    latest_uplink: uplinks.FinishedUplink | None,
-) -> list[tuple[str, Any]]:
-    """The newest finished uplink pass in the last 24h -- see
-    `uplinks.detect_finished_uplinks` -- and how many telecommands it
-    uplinked ("?" when there's no beacon from before the pass to compare
-    against).
-    """
-    if latest_uplink is None:
-        return [
-            ("Latest Uplink Finished", "None in last 24h"),
-            ("TCMDs in Latest Uplink", "?"),
-        ]
-    finished_at = latest_uplink.uplink_finished_at
-    before = latest_uplink.tcmd_count_before
-    delta = latest_uplink.tcmd_count_delta
-    return [
-        (
-            "Latest Uplink Finished",
-            f"{finished_at:%Y-%m-%d %H:%M:%S} UTC ({age_str(finished_at)})",
-        ),
-        (
-            "TCMDs in Latest Uplink",
-            f"{'?' if before is None else before} → "
-            f"{latest_uplink.tcmd_count_after} = {'?' if delta is None else delta}",
-        ),
-    ]
+def _telecommand_uplinks_card(recent_passes: _Prediction | str) -> None:
+    title = "RAO Overpasses"
+    if isinstance(recent_passes, str):
+        with ui.card().classes("w-full"):
+            ui.label(title).classes("text-lg font-bold")
+            ui.label(recent_passes).classes("text-negative")
+    else:
+        _passes_table(recent_passes, None, title=title, compact=True)
 
 
 def _channel_chips(title: str, states: pl.DataFrame) -> None:
@@ -226,8 +239,6 @@ def _friendly_message_label(
 
 def _latest_beacon_card(
     latest: pl.DataFrame,
-    local_max_pending: tuple[int, datetime] | None,
-    latest_uplink: uplinks.FinishedUplink | None,
     friendly_message: tuple[str, datetime] | None,
 ) -> None:
     with ui.card().classes("w-full"):
@@ -254,11 +265,6 @@ def _latest_beacon_card(
             ("OBC State", row.get("cts1_operation_state")),
             ("Total TCMD Count", row.get("total_tcmd_queued_count", "?")),
             ("Pending TCMD Count", row.get("pending_queued_tcmd_count", "?")),
-            (
-                "Latest Local Max Pending TCMD Count",
-                _local_max_pending_str(local_max_pending),
-            ),
-            *_latest_uplink_stats(latest_uplink),
             ("Time Sync Source", row.get("last_time_sync_source")),
             ("RF Switch Control Mode", row.get("active_rf_switch_control_mode")),
         ]
@@ -549,13 +555,9 @@ def build_beacon_stats_page(data_dir: Path, hours: float) -> None:
                 "pipeline (step_1, step_2, step_3) first."
             ).classes("text-lg text-warning")
             return
-        _latest_beacon_card(
-            live.latest,
-            live.local_max_pending,
-            live.latest_uplink,
-            live.friendly_message,
-        )
+        _latest_beacon_card(live.latest, live.friendly_message)
         _latest_extended_beacon_card(live.latest_extended)
+        _telecommand_uplinks_card(live.recent_passes)
         _power_channels_card(live.latest, live.latest_extended)
 
     @ui.refreshable
@@ -585,6 +587,8 @@ def build_beacon_stats_page(data_dir: Path, hours: float) -> None:
         ):
             chart_section.refresh()
 
+    ui.add_css(_ROW_CSS + _TABLE_CSS)
+    add_live_times()
     with page_shell():
         with ui.row().classes("w-full items-center justify-between"):
             ui.label("Beacon Data").classes("text-2xl font-bold")
@@ -613,7 +617,7 @@ def build_beacon_stats_page(data_dir: Path, hours: float) -> None:
                 ui.button(
                     "Refresh charts", icon="refresh", on_click=chart_section.refresh
                 )
-        initial_live = _load_live_data(parquet_path)
+        initial_live = _load_live_data(data_dir)
         live_status(initial_live)
         # Not a refreshable: the 3D scene is built once and re-posed in
         # place, so the 30s refresh doesn't remount WebGL, reset the user's
@@ -629,7 +633,7 @@ def build_beacon_stats_page(data_dir: Path, hours: float) -> None:
     async def _refresh_live() -> None:
         # Load in a thread, then rebuild synchronously -- see
         # `pipeline_status_page.build_pipeline_status_page._reload`.
-        live = await run.io_bound(_load_live_data, parquet_path)
+        live = await run.io_bound(_load_live_data, data_dir)
         if live is None:  # Only when the server's shutting down.
             return
         live_status.refresh(live)
