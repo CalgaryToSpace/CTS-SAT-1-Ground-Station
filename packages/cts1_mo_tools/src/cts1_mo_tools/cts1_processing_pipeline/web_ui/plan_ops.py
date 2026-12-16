@@ -28,6 +28,7 @@ __all__ = [
     "check_login",
     "downlink_all_rows",
     "downlink_targets",
+    "invalid_fields",
     "is_locked",
     "list_directory_rows",
     "load_directory_entries",
@@ -103,6 +104,7 @@ from cts1_mo_tools.cts1_satnogs_interval import (
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import (
     build_agenda,
     build_summary_comment,
+    parse_interval,
 )
 from cts1_mo_tools.plural import plural
 from cts1_mo_tools.time_str import duration_str
@@ -662,21 +664,65 @@ def _sheet_time(text: str, pass_start: datetime, label: str) -> str:
     return format_time(dt)
 
 
-def check_command(command: dict[str, Any], uplink_los: datetime | None) -> str:
-    """A warning for a command that would run before its uplink pass's LOS
-    (so before it's even been uplinked), or with an unreadable tsexec;
-    "" if none. A blank or "0" tsexec (run at once) is deliberate.
+def _invalid_times(
+    command: dict[str, str], uplink_los: datetime | None
+) -> dict[str, str]:
+    """`invalid_fields`' for the tsexec Start and End of `command` (stripped)."""
+    interval = command["mode"].lower() == "interval"
+    bad: dict[str, str] = {}
+    times: dict[str, datetime] = {}
+    for field in ("tsexec_start", "tsexec_end") if interval else ("tsexec_start",):
+        label = field.removeprefix("tsexec_")
+        if command[field] in {"", "0", "past"}:
+            if interval:
+                bad[field] = f"Interval needs a tsexec {label}"
+            continue
+        try:
+            times[field] = parse_stored_time(command[field])
+        except ValueError:
+            bad[field] = f"unreadable tsexec {label}"
+    start, end = times.get("tsexec_start"), times.get("tsexec_end")
+    if start and uplink_los and start < uplink_los:
+        bad["tsexec_start"] = f"runs before LOS ({uplink_los:%H:%M:%S}Z)"
+    if start and end and end < start:
+        bad["tsexec_end"] = "tsexec end is before its start"
+    return bad
+
+
+def invalid_fields(
+    command: dict[str, Any], uplink_los: datetime | None
+) -> dict[str, str]:
+    """Each field of `command` its agenda can't be built with (or that would
+    run before its uplink pass's LOS, so before it's even been uplinked) ->
+    why; {} if none. A blank or "0" tsexec Start (run at once) is deliberate
+    on a Single command.
     """
-    text = command["tsexec_start"].strip()
-    if text in {"", "0", "past"}:
-        return ""
-    try:
-        tsexec = parse_stored_time(text)
-    except ValueError:
-        return "⚠ unreadable tsexec start"
-    if uplink_los is not None and tsexec < uplink_los:
-        return f"⚠ runs before LOS ({uplink_los:%H:%M:%S}Z)"
-    return ""
+    command = {f: str(command.get(f) or "").strip() for f in FIELD_DEFAULTS}
+    mode = command["mode"].lower()
+    bad: dict[str, str] = {}
+    if mode not in {"single", "interval"}:
+        bad["mode"] = "Mode isn't Single or Interval"
+    if not command["telecommand"]:
+        bad["telecommand"] = "no telecommand"
+    bad |= _invalid_times(command, uplink_los)
+    if mode == "interval":
+        try:
+            step = parse_interval(command["interval"])
+        except ValueError:
+            step = None
+        if not step or step <= timedelta(0):  # 0 would never end.
+            bad["interval"] = "Interval isn't like 30 sec or 5 min"
+    if mode == "single":
+        for field in ("repeat", "random"):
+            if not command[field].isdigit():
+                bad[field] = f"{field.capitalize()} isn't a whole number"
+    return bad
+
+
+def check_command(command: dict[str, Any], uplink_los: datetime | None) -> str:
+    """`invalid_fields`' reasons, as one warning; "" if none."""
+    reasons = invalid_fields(command, uplink_los).values()
+    return "; ".join(f"⚠ {r}" for r in reasons)
 
 
 def pass_info_rows(

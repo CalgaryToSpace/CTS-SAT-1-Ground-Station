@@ -232,12 +232,15 @@ export default {
       // Also: tint the whole row if it has a Check warning, or is locked.
       this.ws.rows[y]?.element.classList.toggle("plan-issue", !!at("check"));
       this.ws.rows[y]?.element.classList.toggle("plan-locked", locked);
+      // Its fields that won't build an agenda (comma-separated `bad`), in red.
+      const bad = new Set(String(at("bad") ?? "").split(","));
       this.columns.forEach((col, x) => {
         const td = col.type !== "hidden" && this.ws.records[y]?.[x]?.element;
         if (!td) return;
         const unused = !!col.modes && !!mode && !col.modes.some((m) => m.toLowerCase() === mode);
         this.ws.setReadOnly(td, !!col.readOnly || locked || unused);
         td.classList.toggle("plan-unused", unused);
+        td.classList.toggle("plan-bad", bad.has(col.name));
       });
     },
 

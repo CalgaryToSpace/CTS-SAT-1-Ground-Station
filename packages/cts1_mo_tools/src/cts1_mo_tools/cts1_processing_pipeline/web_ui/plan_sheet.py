@@ -61,6 +61,16 @@ _CSS = """
 .body--dark .plan-sheet .jss_worksheet tr > td.plan-unused:not(.highlight) {
     background-color: rgba(255, 255, 255, 0.07);
 }
+/* A cell that won't build an agenda (after plan-issue, to win on its rows):
+   opaque and outlined, so it doesn't read as a greyed cell on a red row. */
+.plan-sheet .jss_worksheet tr > td.plan-bad:not(.highlight) {
+    background-color: #ffcdd2;
+    box-shadow: inset 0 0 0 2px #e53935;
+}
+.body--dark .plan-sheet .jss_worksheet tr > td.plan-bad:not(.highlight) {
+    background-color: #7f1d1d;
+    box-shadow: inset 0 0 0 2px #ef5350;
+}
 .body--dark .plan-sheet {
     --border_color: #555;
     --header_background: #2a2a2a;
@@ -80,8 +90,10 @@ class PlanSheet(ui.element, component="plan_sheet.js"):
 
     `columns` are Jspreadsheet column options (each with a `name`), the first
     `{"type": "hidden", "name": "id"}`; a `locked` column's truthy value makes
-    its row read-only, as the `locked` prop does every row. Edits arrive as a
-    `cells_changed` event: a list of `{id, row, field, value}`, `id` null for a new row.
+    its row read-only, as the `locked` prop does every row, and a `bad` column's
+    comma-separated column names show red on its row. Edits arrive as a
+    `cells_changed` event: a list of `{id, row, field, value}`, `id` null for
+    a new row.
     """
 
     def __init__(self, columns: list[dict[str, Any]]) -> None:
