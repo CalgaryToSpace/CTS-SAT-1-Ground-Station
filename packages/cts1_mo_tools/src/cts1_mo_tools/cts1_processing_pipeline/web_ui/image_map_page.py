@@ -347,7 +347,8 @@ def build_image_map_page(data_dir: Path) -> None:
                     _PROJECTIONS, value=next(iter(_PROJECTIONS)), label="Map"
                 ).classes("w-40")
                 lighting = ui.select(
-                    list(downlinked_files.GALLERY_LIGHTING),
+                    # Unknown lighting means no capture time or TLE: not mappable.
+                    [k for k in downlinked_files.GALLERY_LIGHTING if k != "Unknown"],
                     value="Night",
                     label="Day/night",
                 ).classes("w-32")

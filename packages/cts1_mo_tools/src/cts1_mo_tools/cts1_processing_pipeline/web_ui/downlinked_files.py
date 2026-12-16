@@ -96,11 +96,13 @@ GALLERY_SORTS = {
 }
 
 # Where the Sun is under the satellite at capture: above the horizon (day) or
-# not (night). An image with no capture time (or TLE) is in neither.
+# not (night). An image with no capture time (or TLE) is in neither: it's
+# "Unknown".
 GALLERY_LIGHTING = {
     "All": pl.lit(value=True),
     "Day": pl.col("sun_elevation_deg") >= 0,
     "Night": pl.col("sun_elevation_deg") < 0,
+    "Unknown": pl.col("sun_elevation_deg").is_null(),
 }
 
 
