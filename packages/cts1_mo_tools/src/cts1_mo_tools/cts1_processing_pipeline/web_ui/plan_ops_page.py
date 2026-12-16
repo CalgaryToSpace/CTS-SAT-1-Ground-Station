@@ -418,13 +418,14 @@ def _build_planner(  # noqa: C901, PLR0915
         with ui.dropdown_button("Export", icon="download", auto_close=True).props(
             "flat dense no-caps"
         ):
-            download, copy, copy_with_header, excel = (
+            download, copy, copy_with_header, excel, excel_all = (
                 ui.menu_item(text).on("mousedown", js_handler=_KEEP_SELECTION)
                 for text in (
                     "Download agenda (.txt)",
                     "Copy table body",
                     "Copy table with header (pass info)",
                     "Download Excel",
+                    "Download Excel of all agendas (a sheet per pass)",
                 )
             )
         autopop = _tool("Auto-populate…", "auto_fix_high")
@@ -811,6 +812,30 @@ def _build_planner(  # noqa: C901, PLR0915
         )
 
     excel.on_click(_excel)
+
+    def _excel_all() -> None:
+        by_aos: dict[str | None, list[dict[str, Any]]] = {}
+        for c in store.list_commands():  # In the sheet's row order.
+            uplink = f"{c['uplink_aos'][5:16]}Z" if c["uplink_aos"] else "Later"
+            by_aos.setdefault(c["uplink_aos"], []).append(c | {"uplink": uplink})
+        if not by_aos:
+            ui.notify("No commands to export.", type="warning")
+            return
+        sheets = {
+            # Sheet titles can't hold ":" (and max 31 chars).
+            (aos[:16].replace(":", "") + "Z" if aos else "Later"): (
+                plan_ops.table_rows(commands),
+                plan_ops.pass_info_rows(*_pass_info_args(aos)) if aos else [],
+            )
+            for aos, commands in sorted(by_aos.items(), key=lambda i: i[0] or "")
+        }
+        ui.download.content(
+            plan_ops.to_xlsx_sheets(sheets),
+            f"{'TRAINING_' if training else ''}plan_ops_all_agendas.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+    excel_all.on_click(_excel_all)
 
     autopop.on_click(
         lambda: _open_autopopulate(data_dir, store, _who, _selected_aos(), passes)
