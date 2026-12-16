@@ -51,6 +51,9 @@ DEFAULT_NOTIFY_LEAD_MIN = 5.0
 # page reloads and later visits.
 _NOTIFY_AOS_STORAGE_KEY = "overpass_notify_aos"
 _NOTIFY_LEAD_STORAGE_KEY = "overpass_notify_lead_min"
+_SHOW_EXTRA_COLUMNS_STORAGE_KEY = "overpass_show_extra_columns"
+_EXTRA_COLUMNS = ("duration", "direction")
+"""Hidden unless the switch above the passes table shows them."""
 # A ticked pass is matched to freshly-predicted passes by AOS: a newer TLE
 # shifts a pass's AOS by seconds, while consecutive passes are ~90 min apart.
 _NOTIFY_MATCH_TOLERANCE = timedelta(minutes=5)
@@ -81,6 +84,7 @@ _ROW_CSS = """
 _TABLE_CSS = """
     .overpass-table table.q-table { width: 1px; }
     .overpass-table thead th { white-space: normal; }
+    .overpass-table th.group-divider { border-left: 1px solid #8886; }
     /* Long pass notes: their first lines, then "…"; all of it on hover. */
     .overpass-table .note-clamp {
         display: -webkit-box;
@@ -386,7 +390,10 @@ def _passes_table(
     now = datetime.now(UTC)
 
     with ui.card().classes("w-full"):
-        ui.label(f"Uplink Overpasses over {station.name}").classes("text-lg font-bold")
+        with ui.row().classes("w-full items-center justify-between") as title_row:
+            ui.label(f"Uplink Overpasses over {station.name}").classes(
+                "text-lg font-bold"
+            )
 
         if not prediction.passes:
             ui.label("No passes in the selected window.").classes(
@@ -478,12 +485,10 @@ def _passes_table(
                     if f in _CLAMPED_NOTES
                 ),
             ]
-        groups: list[dict[str, Any]] = []
+        group = ""
         for column in columns:
             column.setdefault("align", "left")  # Quasar right-aligns by default.
-            if (label := _COLUMN_GROUPS.get(column["name"])) is not None:
-                groups.append({"label": label, "span": 0})
-            groups[-1]["span"] += 1
+            column["group"] = group = _COLUMN_GROUPS.get(column["name"], group)
         table = ui.table(
             columns=columns,
             rows=_pass_rows(prediction, tz, now, _load_notify_aos()),
@@ -491,16 +496,33 @@ def _passes_table(
             pagination=0,
         ).classes("w-full overpass-table")
         table.props(f":table-row-class-fn={json.dumps(_ROW_CLASS_FN.strip())}")
-        group_cells = "".join(
-            f'<q-th colspan="{g["span"]}" class="text-center text-weight-bold"'
-            + (' style="border-left: 1px solid rgba(128, 128, 128, 0.4)"' if i else "")
-            + f">{g['label']}</q-th>"
-            for i, g in enumerate(groups)
-        )
+
+        def _show_extra_columns() -> None:
+            show = app.storage.user.get(_SHOW_EXTRA_COLUMNS_STORAGE_KEY, False)
+            table.props["visible-columns"] = [
+                c["name"] for c in columns if show or c["name"] not in _EXTRA_COLUMNS
+            ]
+
+        with title_row:
+            ui.switch(
+                "Show Duration and Direction", on_change=_show_extra_columns
+            ).bind_value(app.storage.user, _SHOW_EXTRA_COLUMNS_STORAGE_KEY)
+        _show_extra_columns()
+        # A group's header spans its visible columns: computed in the browser.
         table.add_slot(
             "header",
             f"""
-                <q-tr>{group_cells}</q-tr>
+                <q-tr>
+                    <template v-for="(col, i) in props.cols" :key="col.name">
+                        <q-th
+                            v-if="i === 0 || props.cols[i - 1].group !== col.group"
+                            :colspan="props.cols.filter(
+                                c => c.group === col.group).length"
+                            class="text-center text-weight-bold"
+                            :class="{"group-divider": i }"
+                        >{{{{ col.group }}}}</q-th>
+                    </template>
+                </q-tr>
                 <q-tr :props="props">
                     <q-th v-for="col in props.cols" :key="col.name" :props="props">
                         {{{{ col.label }}}}
@@ -738,13 +760,10 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
     add_live_times()
 
     with page_shell():
-        with ui.row().classes("w-full items-center justify-between"):
+        with ui.row().classes("w-full items-start no-wrap gap-4"):
             ui.label("Overpasses").classes("text-2xl font-bold")
-            refresh_button = ui.button("Refresh", icon="refresh")
-
-        with ui.expansion("Prediction settings", icon="tune", value=False).classes(
-            "w-full border rounded"
-        ):
+            settings = ui.expansion("Prediction settings", icon="tune", value=False)
+        with settings.classes("grow border rounded"):
             with ui.row().classes("gap-4 flex-wrap items-end"):
                 norad_id = ui.input(
                     "Satellite NORAD ID", value=overpasses.DEFAULT_NORAD_ID
@@ -935,7 +954,6 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
             ui.spinner(size="md")
             ui.label("Loading TLE and predicting passes...")
         predict_button.disable()
-        refresh_button.disable()
         try:
             prediction = await run.io_bound(
                 _fetch_and_predict,
@@ -954,7 +972,6 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
             return
         finally:
             predict_button.enable()
-            refresh_button.enable()
         if prediction is None:  # Only when the server's shutting down.
             return
 
@@ -969,7 +986,6 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
         "click", _on_test_notification, js_handler=_TEST_NOTIFICATION_JS_HANDLER
     )
     predict_button.on_click(_predict)
-    refresh_button.on_click(_predict)
     ui.timer(COUNTDOWN_REFRESH_INTERVAL_SEC, _update_status)
     ui.timer(0.0, _predict, once=True)
     ui.timer(0.0, _refresh_permission, once=True)
