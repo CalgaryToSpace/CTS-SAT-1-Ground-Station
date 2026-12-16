@@ -106,6 +106,12 @@ export default {
         e.stopImmediatePropagation(); // Else Jspreadsheet opens the editor.
         return;
       }
+      // F2 opens Jspreadsheet's editor; keep the browser's own F2 out of it.
+      if (e.key === "F2" && this.ws.selectedCell && !document.querySelector(".q-dialog")) {
+        const field = e.target.closest?.("input, textarea, select, [contenteditable]");
+        if (!field || this.$el.contains(field)) e.preventDefault();
+        return;
+      }
       const key = e.key.toLowerCase();
       if (!(e.ctrlKey || e.metaKey) || !["z", "y"].includes(key)) return;
       if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
