@@ -71,6 +71,12 @@ _CSS = """
     background-color: #7f1d1d;
     box-shadow: inset 0 0 0 2px #ef5350;
 }
+/* Selection in blue: Jspreadsheet's grey looks like the unused cells'. */
+.plan-sheet {
+    --selection: rgba(25, 118, 210, 0.14);
+    --cursor: rgba(25, 118, 210, 0.22);
+    --border_color_highlighted: #1976d2;
+}
 .body--dark .plan-sheet {
     --border_color: #555;
     --header_background: #2a2a2a;
@@ -79,7 +85,8 @@ _CSS = """
     --header_color_highlighted: #fff;
     --content_background: #1d1d1d;
     --content_color: #ddd;
-    --selection: rgba(255, 255, 255, 0.08);
+    --selection: rgba(144, 202, 249, 0.18);
+    --cursor: rgba(144, 202, 249, 0.28);
     --border_color_highlighted: #90caf9;
 }
 """
