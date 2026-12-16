@@ -45,10 +45,9 @@ def _single(start: str, telecommand: str, notes: str = "") -> dict[str, str]:
 
 
 def _interval(telecommand: str, notes: str = "") -> dict[str, str]:
-    """An Interval row every 100 s, its times left to fill in."""
+    """An Interval row, its times (tsexec and Interval) left to fill in."""
     return {
         "mode": "Interval",
-        "interval": "100 sec",
         "telecommand": f"CTS1+{telecommand}",
         "repeat": "",
         "random": "",
@@ -169,8 +168,8 @@ BUILTIN_RECIPES: Final[list[dict[str, Any]]] = [
         "name": "Fortnightly stats and healthchecks",
         "notes": (
             "Do around the 1st and 15th of each month. Set each row's tsexec "
-            "Start and End. Also: inspect the first large file for corruption, "
-            "and delete any unnecessary/accidental files."
+            "Start, End and Interval. Also: inspect the first large file for "
+            "corruption, and delete any unnecessary/accidental files."
         ),
         "rows": [
             _interval("fs_list_directory_json(/,0,0)"),
