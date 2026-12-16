@@ -1689,6 +1689,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 files_ = len({r["telecommand"] for r in rows})
                 where = f" in {all_paths.value}" if all_paths.value else ""
                 return f"🪄 Downlink all: {plural(files_, 'missing file chunk')}{where}"
+            if _on(windows_tab):
+                return ""  # Its rows have no telecommand yet.
             pics = sum(
                 r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX) for r in rows
             )
