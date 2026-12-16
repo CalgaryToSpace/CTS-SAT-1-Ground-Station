@@ -31,7 +31,7 @@ from cts1_mo_tools.plural import plural
 from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import overpasses, plan_ops, plan_recipes
-from .layout import page_shell
+from .layout import add_live_times, page_shell
 from .overpasses_page import DEFAULT_MIN_ELEVATION_DEG
 from .plan_auth import USER_KEY, signed_in_user
 from .plan_ops import PLAN_OPS_PATH
@@ -68,9 +68,10 @@ def build_plan_ops_page(
 ) -> None:
     """`aos`: the uplink pass (its `plan_ops.pass_key`) to show first."""
     try:
-        aos = aos and plan_ops.pass_key(plan_ops.parse_stored_time(aos))
+        aos = aos and plan_ops.pass_key(plan_ops.parse_pass_url_time(aos))
     except ValueError:  # From the URL.
         aos = None
+    add_live_times()
     # Tighter than other pages: on a laptop, the sheet needs the height.
     with page_shell().classes(remove="gap-4 p-4", add="gap-2 px-4 py-1"):
         user = signed_in_user(users_file)
@@ -139,6 +140,14 @@ _SHEET_COLUMNS: list[dict[str, Any]] = [
 `width` is the most the sheet sizes it to fit its contents, `minWidth` (default
 50) the least; `modes` makes a column read-only and greyed on rows of any other
 Mode (see `plan_sheet.js`), and blanks it when a row's Mode changes to one."""
+
+
+def _sheet_columns(view: str | None) -> list[dict[str, Any]]:
+    """`_SHEET_COLUMNS` for the view picked: for one pass, its Uplink pass
+    column (the same on every row) last, out of the way."""
+    if view in {_ALL, _LATER, None}:
+        return _SHEET_COLUMNS
+    return sorted(_SHEET_COLUMNS, key=lambda col: col["name"] == "uplink")
 
 
 def _unused_fields(mode: str) -> set[str]:
@@ -229,8 +238,11 @@ def _pass_info_html(key: str | None, p: overpasses.Overpass | None) -> str:
         f'<div><span class="k">AOS</span>{plan_ops.format_time(p.aos)}Z'
         f' <span class="m" title="Local time at RAO">{local:%a %H:%M}</span></div>'
         f'<div><span class="k">LOS</span>{p.los:%H:%M:%S}Z'
-        f' <span class="m">· {duration_str(p.duration)} ·</span>'
-        f" max {p.max_elevation_deg:.0f}°</div>"
+        f' <span class="m">· max {p.max_elevation_deg:.0f}° ·</span>'
+        # Ticked in the browser (`layout.add_live_times`).
+        f' AOS <span class="live-age coarse"'
+        f' data-ms="{p.aos.timestamp() * 1000:.0f}">'
+        f"{age_str(p.aos, coarse=True)}</span></div>"
     )
 
 
@@ -651,7 +663,9 @@ def _build_planner(  # noqa: C901, PLR0915
         ]
         view_lock = locked.get(view.value)
         sheet.props["locked"] = view_lock is not None  # Its spare row too.
-        sheet.set_rows([[c[col["name"]] for col in _SHEET_COLUMNS] for c in shown])
+        columns = _sheet_columns(view.value)
+        sheet.props["columns"] = columns
+        sheet.set_rows([[c[col["name"]] for col in columns] for c in shown])
         note_inputs["agenda_lock"].classes(
             add="agenda-locked" if view_lock else None,
             remove=None if view_lock else "agenda-locked",
@@ -710,7 +724,16 @@ def _build_planner(  # noqa: C901, PLR0915
                 note.value = value
                 _mark_more(field)
 
-    view.on_value_change(lambda: _reload(force=True))
+    def _view_changed() -> None:
+        _reload(force=True)
+        # The picked pass's link in the address bar, to share; no new history.
+        aos = _selected_aos()
+        url = plan_ops.pass_url(aos) if aos else PLAN_OPS_PATH
+        ui.run_javascript(
+            f"history.replaceState(null, '', {orjson.dumps(url).decode()})"
+        )
+
+    view.on_value_change(_view_changed)
 
     def _selected_aos() -> str | None:
         return None if view.value in {_ALL, _LATER} else view.value

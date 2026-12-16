@@ -28,64 +28,7 @@ export default {
   props: { columns: Array, rows: Array, locked: Boolean },
 
   mounted() {
-    this.ws = jspreadsheet(this.$el, {
-      worksheets: [
-        {
-          data: sheetData(this.rows, this.columns.length),
-          columns: this.columns.map((c) => ({
-            align: "left",
-            ...c,
-            // Warnings (`check`) in red.
-            ...(c.name === "check" && {
-              render: (td, value) => td.classList.toggle("plan-check", !!value),
-            }),
-          })),
-          minSpareRows: 1, // Typing in the last, blank row adds a command.
-          allowInsertColumn: false,
-          allowDeleteColumn: false,
-          allowRenameColumn: false,
-          allowManualInsertRow: false,
-          allowDeleteRow: false,
-          columnDrag: false,
-          rowDrag: false,
-          columnSorting: false,
-          parseFormulas: false, // A cell starting with "=" is just text.
-          tableOverflow: true,
-          tableHeight: "65vh",
-          tableWidth: "100%",
-        },
-      ],
-      // Clicking a button outside the sheet clears its selection, so keep
-      // the last one for `selectedIds`.
-      onselection: (ws, x1, y1, x2, y2) => {
-        this.selectedRows = [Math.min(y1, y2), Math.max(y1, y2)];
-        this.selectedCols = [Math.min(x1, x2), Math.max(x1, x2)];
-      },
-      // Apply any server update held back while this cell was being edited
-      // -- after the edit's own change event, once its editor's gone.
-      oneditionend: () => setTimeout(() => this.applyPending()),
-      // Returning a value replaces the one being set (undefined: keep it).
-      onbeforechange: (ws, td, x, y) => this.fillTime(Number(x), Number(y)),
-      // Its default menu inserts/deletes rows behind the server's back.
-      contextMenu: () => false,
-      // Per cell, mid-paste/fill too: a row pasted in as Interval gets its
-      // tsexec End, since Mode is to its left.
-      onchange: (ws, td, x, y) => {
-        if (this.columns[Number(x)].name === "mode") this.lockRow(Number(y));
-      },
-      onafterchanges: (ws, changes) => {
-        const data = ws.options.data;
-        const out = changes
-          .filter((c) => Number(c.x) !== 0)
-          .map((c) => ({
-            id: data[Number(c.y)][0] || null,
-            row: Number(c.y),
-            field: this.columns[Number(c.x)].name,
-            value: c.value == null ? "" : String(c.value),
-          }));
-        if (out.length) this.$emit("cells_changed", out);
-      },
-    })[0];
+    this.createSheet();
     // Grabbing the fill handle: remember what's being filled from, until the
     // fill (run in Jspreadsheet's own mouseup) is done.
     this.$el.addEventListener(
@@ -144,6 +87,19 @@ export default {
     locked() {
       this.lockRows();
     },
+    // A new column order (`_sheet_columns`): rebuild with it.
+    columns(columns, old) {
+      const names = (cols) => cols.map((c) => c.name).join();
+      if (names(columns) === names(old)) return;
+      jspreadsheet.destroy(this.$el);
+      jspreadsheet.current = null; // Else its keys still go to the old one.
+      this.selectedRows = this.selectedCols = this.pendingRows = null;
+      this.createSheet();
+      this.widths = [];
+      this.lockRows();
+      this.autosize();
+      this.fitHeight();
+    },
     rows(rows) {
       this.pendingRows = rows;
       // Rebuilding under an open editor would throw away what's being typed.
@@ -152,6 +108,68 @@ export default {
   },
 
   methods: {
+    // (Re)build the Jspreadsheet: from scratch, as it can't reorder columns.
+    createSheet() {
+      this.ws = jspreadsheet(this.$el, {
+        worksheets: [
+          {
+            data: sheetData(this.rows, this.columns.length),
+            columns: this.columns.map((c) => ({
+              align: "left",
+              ...c,
+              // Warnings (`check`) in red.
+              ...(c.name === "check" && {
+                render: (td, value) => td.classList.toggle("plan-check", !!value),
+              }),
+            })),
+            minSpareRows: 1, // Typing in the last, blank row adds a command.
+            allowInsertColumn: false,
+            allowDeleteColumn: false,
+            allowRenameColumn: false,
+            allowManualInsertRow: false,
+            allowDeleteRow: false,
+            columnDrag: false,
+            rowDrag: false,
+            columnSorting: false,
+            parseFormulas: false, // A cell starting with "=" is just text.
+            tableOverflow: true,
+            tableHeight: "65vh",
+            tableWidth: "100%",
+          },
+        ],
+        // Clicking a button outside the sheet clears its selection, so keep
+        // the last one for `selectedIds`.
+        onselection: (ws, x1, y1, x2, y2) => {
+          this.selectedRows = [Math.min(y1, y2), Math.max(y1, y2)];
+          this.selectedCols = [Math.min(x1, x2), Math.max(x1, x2)];
+        },
+        // Apply any server update held back while this cell was being edited
+        // -- after the edit's own change event, once its editor's gone.
+        oneditionend: () => setTimeout(() => this.applyPending()),
+        // Returning a value replaces the one being set (undefined: keep it).
+        onbeforechange: (ws, td, x, y) => this.fillTime(Number(x), Number(y)),
+        // Its default menu inserts/deletes rows behind the server's back.
+        contextMenu: () => false,
+        // Per cell, mid-paste/fill too: a row pasted in as Interval gets its
+        // tsexec End, since Mode is to its left.
+        onchange: (ws, td, x, y) => {
+          if (this.columns[Number(x)].name === "mode") this.lockRow(Number(y));
+        },
+        onafterchanges: (ws, changes) => {
+          const data = ws.options.data;
+          const out = changes
+            .filter((c) => Number(c.x) !== 0)
+            .map((c) => ({
+              id: data[Number(c.y)][0] || null,
+              row: Number(c.y),
+              field: this.columns[Number(c.x)].name,
+              value: c.value == null ? "" : String(c.value),
+            }));
+          if (out.length) this.$emit("cells_changed", out);
+        },
+      })[0];
+    },
+
     // A letter typed on selected dropdown cells (Mode) picks the option it
     // starts ("i" -> Interval), the next such option on a repeat; all the
     // selected cells in one change. True if it did.

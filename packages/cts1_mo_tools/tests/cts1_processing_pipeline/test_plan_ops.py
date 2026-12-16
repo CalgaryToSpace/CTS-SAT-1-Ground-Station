@@ -45,6 +45,7 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops_page import (
     _pass_info_html,  # pyright: ignore[reportPrivateUsage]
     _pass_stats_html,  # pyright: ignore[reportPrivateUsage]
     _plan_window,  # pyright: ignore[reportPrivateUsage]
+    _sheet_columns,  # pyright: ignore[reportPrivateUsage]
     _time_range,  # pyright: ignore[reportPrivateUsage]
     _uplink_pass_aos,  # pyright: ignore[reportPrivateUsage]
     _uplink_pass_los,  # pyright: ignore[reportPrivateUsage]
@@ -802,12 +803,21 @@ def _pass(aos: str, minutes: int, elevation: float) -> Overpass:
     )
 
 
+def test_sheet_columns_uplink_last_for_one_pass() -> None:
+    names = [c["name"] for c in _sheet_columns("2026-12-10 05:47:00")]
+    assert names[-1] == "uplink"
+    assert names[0] == "id"
+    for view in ("all", "later", None):
+        assert [c["name"] for c in _sheet_columns(view)][1] == "uplink"
+    assert sorted(names) == sorted(c["name"] for c in _sheet_columns("all"))
+
+
 def test_pass_info_labels() -> None:
     p = _pass("2026-12-10 05:47:30", 10, 60)
     info = _pass_info_html("2026-12-10 05:47:00", p)
     assert "2026-12-10 05:47:30Z" in info
     assert ">Wed 23:47<" in info
-    assert "05:57:30Z" in info
+    assert "LOS</span>05:57:30Z" in info
     assert "max 60°" in info
     assert _pass_info_html("all", None) == "<b>All rows</b>"
     assert "No pass picked" in _pass_info_html(None, None)
@@ -1029,3 +1039,12 @@ def test_list_directory_rows(tmp_path: Path) -> None:
     assert all(r["mode"] == "Interval" and "tsexec_start" not in r for r in rows)
     with pytest.raises(ValueError, match="positive"):
         plan_ops.list_directory_rows(entries, page=0)
+
+
+def test_pass_url_round_trips() -> None:
+    assert plan_ops.pass_url("2026-12-10 16:30:00") == "/plan?aos=2026-12-10T16-30-00Z"
+    aos = datetime(2026, 12, 10, 16, 30, tzinfo=UTC)
+    assert plan_ops.parse_pass_url_time("2026-12-10T16-30-00Z") == aos
+    assert plan_ops.parse_pass_url_time("2026-12-10 16:30:00") == aos  # Older links.
+    with pytest.raises(ValueError, match="does not match"):
+        plan_ops.parse_pass_url_time("nonsense")
