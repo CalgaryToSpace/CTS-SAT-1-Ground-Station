@@ -438,11 +438,14 @@ def _build_planner(  # noqa: C901, PLR0915
         )
         ui.separator().props("vertical")
         sort_rows = _tool("Sort", "sort", "By uplink pass, then tsexec Start")
-        save_recipe = _tool(
-            "Save as recipe…",
-            "bookmark_add",
-            "Save the selected rows as a recipe, timed from their pass's LOS",
-        )
+        # Seldom-used tools, out of the way: a tool's width, no dropdown arrow.
+        with _tool("More", "more_horiz", "More tools"), ui.menu().props("auto-close"):
+            save_recipe = ui.menu_item("Save selected rows as a recipe…").on(
+                "mousedown", js_handler=_KEEP_SELECTION
+            )
+            save_recipe.tooltip(
+                "Timed from their pass's LOS, to add with Auto-populate"
+            )
         ui.space()
         with (
             ui.dropdown_button("Export", icon="download", auto_close=True)
