@@ -63,7 +63,8 @@ def build_plan_ops_page(
         aos = aos and plan_ops.pass_key(plan_ops.parse_stored_time(aos))
     except ValueError:  # From the URL.
         aos = None
-    with page_shell():
+    # Tighter than other pages: on a laptop, the sheet needs the height.
+    with page_shell().classes(remove="gap-4 p-4", add="gap-2 px-4 py-1"):
         user = signed_in_user(users_file)
         if user is None:
             _build_login(users_file)
@@ -192,6 +193,24 @@ def _commands_str(n: int) -> str:
     return f" · {n} command{'' if n == 1 else 's'}" if n else ""
 
 
+_FIT_TOOLS = """
+const bar = getHtmlElement(%d);
+const fit = () => {
+  bar.classList.remove("icons-only");
+  bar.classList.toggle("icons-only", bar.scrollWidth > bar.clientWidth);
+};
+const watch = new ResizeObserver(fit);
+watch.observe(bar);
+for (const child of bar.children) watch.observe(child);
+"""
+"""Show the toolbar's labels only while they fit on one row: re-checked as
+the window, or anything on it (e.g. the pass's AOS/LOS), changes size."""
+
+
+def _min_peak_tip(value: float | None) -> str:
+    return f"Listing passes peaking above {value or 0:.0f}° (and passes with commands)"
+
+
 _KEEP_SELECTION = "(e) => e.stopPropagation()"
 """For a `mousedown` outside the sheet: don't let it reach the document, where
 Jspreadsheet would clear the sheet's selection (that the toolbar acts on)."""
@@ -216,8 +235,25 @@ def _build_planner(  # noqa: C901, PLR0915
     # focused; `_mark_more` flags the hidden lines.
     ui.add_css(
         ".pass-note textarea { max-height: 1lh; overflow: hidden; }"
-        " .pass-note.q-field--focused textarea { max-height: none; }"
-        " .pass-note.q-field--focused .q-field__suffix { display: none; }"
+        # :focus-within, as Quasar doesn't mark a read-only (locked) field focused.
+        " .pass-note:focus-within textarea { max-height: none; }"
+        " .pass-note:focus-within .q-field__suffix { display: none; }"
+        # Tools show icons only (each has a tooltip) when their labels don't
+        # fit on one row (`_FIT_TOOLS` decides). In the first layer: Quasar's
+        # `.block` is a layered !important, which beats any unlayered one.
+        " @layer theme {"
+        " .plan-tools.icons-only .q-btn .q-btn__content > .block"
+        " { display: none !important; }"
+        " .plan-tools.icons-only .q-btn .q-icon.on-left { margin-right: 0; } }"
+        # Items keep their width (else labels wrap in place), so an overflow
+        # shows `_FIT_TOOLS` that they don't fit.
+        " .plan-tools > * { flex-shrink: 0; }"
+        " .plan-tools.icons-only { flex-wrap: wrap; }"
+        # A locked pass's Agenda lock: as the old banner, in place of it.
+        " .agenda-locked .q-field__control { background: #546e7a;"
+        " border-radius: 4px; padding: 0 6px; }"
+        " .agenda-locked .q-field__native, .agenda-locked .q-field__label,"
+        " .agenda-locked .q-icon { color: white; font-weight: bold; }"
     )
     seen_revision = -1
 
@@ -261,28 +297,103 @@ def _build_planner(  # noqa: C901, PLR0915
                 "Reset from real plan", icon="restart_alt", on_click=_reset
             ).props("flat dense no-caps").classes("text-black")
 
-    # Compact: two dense rows above the sheet, so it gets the height.
-    with ui.row().classes("w-full items-center gap-3 no-wrap"):
+    def _tool(text: str, icon: str, tip: str = "", **kwargs: Any) -> ui.button:
+        button = ui.button(text, icon=icon, **kwargs).props("flat dense no-caps")
+        if tip:
+            button.tooltip(tip)
+        return button
+
+    with (
+        ui.row()
+        .classes("plan-tools w-full items-center gap-1 no-wrap rounded px-1 py-1")
+        # Grey (light and dark mode); amber in training.
+        .style(
+            "background: "
+            + ("rgba(255, 193, 7, 0.25)" if training else "rgba(128, 128, 128, 0.12)")
+        )
+        .on("mousedown", js_handler=_KEEP_SELECTION)
+    ) as toolbar:
+        # The pass, first: the notes below and the sheet are of it.
         view = (
             ui.select({_ALL: "All commands"}, label="Uplink pass", value=_ALL)
             .props("dense")
-            .classes("w-80")
+            .classes("w-80 shrink-0")
         )
-        min_peak = (
-            ui.number(
-                "Min peak elev. (°)",
-                value=20,
-                min=0,
-                max=90,
-                precision=0,
-                on_change=lambda: _reload(force=True),
-            )
-            .props("dense")
-            .classes("w-32")
-            .tooltip("Only list passes peaking above this (and passes with commands)")
+
+        def _min_peak_changed() -> None:
+            min_peak_tip.set_text(_min_peak_tip(min_peak.value))
+            _reload(force=True)
+
+        # A filter seldom changed: an icon, its value in a menu.
+        with ui.button(icon="filter_alt").props("flat dense color=grey-7"):
+            min_peak_tip = ui.tooltip(_min_peak_tip(20))
+            with ui.menu(), ui.card().classes("p-2"):
+                min_peak = (
+                    ui.number(
+                        "Min peak elevation (°)",
+                        value=20,
+                        min=0,
+                        max=90,
+                        precision=0,
+                        on_change=_min_peak_changed,
+                    )
+                    .props("dense autofocus")
+                    .classes("w-44")
+                )
+        pass_window = ui.label().classes(
+            "text-xs leading-tight whitespace-pre-line text-gray-600"
         )
-        pass_window = ui.label().classes("text-gray-600")
+        ui.separator().props("vertical")
+        undo = _tool(
+            "Undo",
+            "undo",
+            "Your last change -- if nobody else has changed the plan since (Ctrl+Z)",
+        )
+        ui.separator().props("vertical")
+        insert_above = _tool("Above", "vertical_align_top", "Insert a row above")
+        insert_below = _tool("Below", "vertical_align_bottom", "Insert a row below")
+        delete = _tool("Delete", "delete", "Delete the selected rows", color="negative")
+        ui.separator().props("vertical")
+        # Their passes are filled in by `_reload`.
+        move_to = ui.dropdown_button("Move to", icon="move_down", auto_close=True)
+        move_to.props("flat dense no-caps").tooltip(
+            "Move the selected rows to another uplink pass"
+        )
+        copy_to = ui.dropdown_button("Copy to", icon="content_copy", auto_close=True)
+        copy_to.props("flat dense no-caps").tooltip(
+            "Copy the selected rows to an uplink pass (at the end, times unchanged)"
+        )
+        ui.separator().props("vertical")
+        sort_rows = _tool("Sort", "sort", "By uplink pass, then tsexec Start")
+        save_recipe = _tool(
+            "Save as recipe…",
+            "bookmark_add",
+            "Save the selected rows as a recipe, timed from their pass's LOS",
+        )
         ui.space()
+        with (
+            ui.dropdown_button("Export", icon="download", auto_close=True)
+            .props("flat dense no-caps")
+            .tooltip("Download or copy the agenda")
+        ):
+            download, copy, copy_with_header, excel, png, copy_png = (
+                ui.menu_item(text).on("mousedown", js_handler=_KEEP_SELECTION)
+                for text in (
+                    "Download agenda (.txt)",
+                    "Copy table body",
+                    "Copy table with header (pass info)",
+                    "Download Excel",
+                    "Download as image (.png)",
+                    "Copy as image",
+                )
+            )
+            ui.separator()
+            excel_all = ui.menu_item(
+                "Download Excel of all agendas (a sheet per pass)"
+            ).on("mousedown", js_handler=_KEEP_SELECTION)
+        autopop = _tool(
+            "Auto-populate…", "auto_fix_high", "Add rows from a recipe, windows, ..."
+        )
 
         def _toggle_training(e: Any) -> None:
             app.storage.user[_TRAINING_KEY] = e.value
@@ -350,16 +461,21 @@ def _build_planner(  # noqa: C901, PLR0915
                 note.props(remove="suffix")
 
     with ui.row().classes("w-full items-start gap-2 no-wrap") as notes_panel:
+        # The Agenda lock (the first field): a picklist, saved on pick; no
+        # rules on who moves it where.
+        lock = ui.select(
+            list(plan_ops.AGENDA_LOCK_VALUES),
+            label=plan_ops.PASS_NOTE_FIELDS["agenda_lock"],
+            on_change=lambda e: _set_lock(e.value),
+        ).props("dense options-dense")
+        lock.classes("w-56")
+        with lock.add_slot("prepend"):
+            lock_icon = ui.icon("lock", size="xs")
+        with lock:
+            lock_tip = ui.tooltip()
+        note_inputs["agenda_lock"] = lock
         for field, label in plan_ops.PASS_NOTE_FIELDS.items():
             if field == "agenda_lock":
-                # A picklist, saved on pick; no rules on who moves it where.
-                note = ui.select(
-                    list(plan_ops.AGENDA_LOCK_VALUES),
-                    label=label,
-                    on_change=lambda e: _set_lock(e.value),
-                ).props("dense options-dense")
-                note.classes("w-56")
-                note_inputs[field] = note
                 continue
             if field in {"summary", "notes"}:
                 note = ui.textarea(label).props("dense autogrow rows=1")
@@ -378,77 +494,6 @@ def _build_planner(  # noqa: C901, PLR0915
             note.on("blur", lambda _, f=field: _set_note(f, note_inputs[f].value or ""))
             note_inputs[field] = note
     notes_panel.set_visibility(False)  # Until a pass is selected.
-    with ui.row().classes(
-        "w-full items-center gap-2 no-wrap rounded px-3 py-1 bg-blue-grey-7 text-white"
-    ) as locked_banner:
-        ui.icon("lock")
-        locked_status = ui.label().classes("font-bold")
-        locked_label = ui.label()
-    locked_banner.set_visibility(False)
-
-    def _tool(text: str, icon: str, tip: str = "", **kwargs: Any) -> ui.button:
-        button = ui.button(text, icon=icon, **kwargs).props("flat dense no-caps")
-        if tip:
-            button.tooltip(tip)
-        return button
-
-    with (
-        ui.row()
-        .classes("w-full items-center gap-1 no-wrap rounded px-1")
-        # Grey (light and dark mode); amber in training.
-        .style(
-            "background: "
-            + ("rgba(255, 193, 7, 0.25)" if training else "rgba(128, 128, 128, 0.12)")
-        )
-        .on("mousedown", js_handler=_KEEP_SELECTION)
-    ):
-        undo = _tool(
-            "Undo",
-            "undo",
-            "Your last change -- if nobody else has changed the plan since (Ctrl+Z)",
-        )
-        ui.separator().props("vertical")
-        insert_above = _tool("Above", "vertical_align_top", "Insert a row above")
-        insert_below = _tool("Below", "vertical_align_bottom", "Insert a row below")
-        delete = _tool("Delete", "delete", "Delete the selected rows", color="negative")
-        ui.separator().props("vertical")
-        # Their passes are filled in by `_reload`.
-        move_to = ui.dropdown_button("Move to", icon="move_down", auto_close=True)
-        move_to.props("flat dense no-caps").tooltip(
-            "Move the selected rows to another uplink pass"
-        )
-        copy_to = ui.dropdown_button("Copy to", icon="content_copy", auto_close=True)
-        copy_to.props("flat dense no-caps").tooltip(
-            "Copy the selected rows to an uplink pass (at the end, times unchanged)"
-        )
-        ui.separator().props("vertical")
-        sort_rows = _tool("Sort", "sort", "By uplink pass, then tsexec Start")
-        save_recipe = _tool(
-            "Save as recipe…",
-            "bookmark_add",
-            "Save the selected rows as a recipe, timed from their pass's LOS",
-        )
-        ui.space()
-        with ui.dropdown_button("Export", icon="download", auto_close=True).props(
-            "flat dense no-caps"
-        ):
-            download, copy, copy_with_header, excel, png, copy_png = (
-                ui.menu_item(text).on("mousedown", js_handler=_KEEP_SELECTION)
-                for text in (
-                    "Download agenda (.txt)",
-                    "Copy table body",
-                    "Copy table with header (pass info)",
-                    "Download Excel",
-                    "Download as image (.png)",
-                    "Copy as image",
-                )
-            )
-            ui.separator()
-            excel_all = ui.menu_item(
-                "Download Excel of all agendas (a sheet per pass)"
-            ).on("mousedown", js_handler=_KEEP_SELECTION)
-        autopop = _tool("Auto-populate…", "auto_fix_high")
-
     sheet = PlanSheet(_SHEET_COLUMNS)
     shown: list[dict[str, Any]] = []  # The commands in the sheet, in order.
 
@@ -519,21 +564,32 @@ def _build_planner(  # noqa: C901, PLR0915
         view_lock = locked.get(view.value)
         sheet.props["locked"] = view_lock is not None  # Its spare row too.
         sheet.set_rows([[c[col["name"]] for col in _SHEET_COLUMNS] for c in shown])
-        locked_banner.set_visibility(view_lock is not None)
-        locked_status.set_text(view_lock or "")
-        locked_label.set_text(
+        note_inputs["agenda_lock"].classes(
+            add="agenda-locked" if view_lock else None,
+            remove=None if view_lock else "agenda-locked",
+        )
+        lock_icon.set_visibility(view_lock is not None)
+        lock_tip.set_text(
             "This agenda is read-only. Set its Agenda lock back to "
             f'"{plan_ops.AGENDA_LOCK_VALUES[0]}" to change it.'
             + (
                 " Uplinker and Approved by can still be filled in."
-                if plan_ops.note_editable("approved_by", view_lock or "") and view_lock
+                if plan_ops.note_editable("approved_by", view_lock or "")
                 else ""
             )
+            if view_lock
+            else "Lock it when it's ready for review: locked, it's read-only."
         )
         for tool in (insert_above, insert_below, delete, move_to, autopop):
             tool.set_enabled(view_lock is None)
         for field, note in note_inputs.items():
-            note.set_enabled(plan_ops.note_editable(field, view_lock or ""))
+            editable = plan_ops.note_editable(field, view_lock or "")
+            if isinstance(note, ui.textarea):
+                # Read-only, not disabled: it can still be focused to show every line.
+                note.props(remove="readonly" if editable else None)
+                note.props(None if editable else "readonly")
+            else:
+                note.set_enabled(editable)
         download.set_enabled(view.value not in {_ALL, _LATER})
         copy_with_header.set_enabled(view.value not in {_ALL, _LATER})
         png.set_enabled(view.value not in {_ALL, _LATER})
@@ -544,8 +600,7 @@ def _build_planner(  # noqa: C901, PLR0915
         undo.set_enabled(store.can_undo(user))
         p = passes.get(view.value)
         pass_window.set_text(
-            f"Uplink pass: AOS {plan_ops.format_time(p.aos)}Z -- "
-            f"LOS {plan_ops.format_time(p.los)}Z"
+            f"AOS {plan_ops.format_time(p.aos)}Z\nLOS {plan_ops.format_time(p.los)}Z"
             if p
             else ""
         )
@@ -917,6 +972,7 @@ def _build_planner(  # noqa: C901, PLR0915
 
     ui.timer(0, _load_passes, once=True)
     ui.timer(_POLL_SEC, _reload)
+    ui.timer(0, lambda: ui.run_javascript(_FIT_TOOLS % toolbar.id), once=True)
 
 
 def _plan_window(
@@ -1682,6 +1738,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 files_ = len({r["telecommand"] for r in rows})
                 where = f" in {all_paths.value}" if all_paths.value else ""
                 return f"🪄 Downlink all: {plural(files_, 'missing file chunk')}{where}"
+            if _on(windows_tab):
+                return ""  # Its rows have no telecommand yet.
             pics = sum(
                 r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX) for r in rows
             )

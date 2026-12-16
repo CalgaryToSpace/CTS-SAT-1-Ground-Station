@@ -6,7 +6,9 @@ blank (to fill in). Its telecommand may hold placeholders, filled in when
 it's added:
 
 * `{tsexec:FORMAT}`: the row's tsexec Start (or, if none, the pass's LOS)
-  as `strftime` formats it -- e.g. `{tsexec:%Y-%m}` for its month.
+  as `strftime` formats it -- e.g. `{tsexec:%Y-%m}` for its month. A row's
+  `placeholders_at` (a time like tsexec's, not a command field) is used
+  instead, if set: e.g. to name another row's file in an Interval row.
 * `{prev_month}`: the month before that, as "YYYY-MM".
 * `{tle_params}`: the latest TLE, as `CTS1+adcs_set_sgp4_orbit_params`'
   arguments.
@@ -44,16 +46,23 @@ def _single(start: str, telecommand: str, notes: str = "") -> dict[str, str]:
     }
 
 
-def _interval(telecommand: str, notes: str = "") -> dict[str, str]:
-    """An Interval row every 100 s, its times left to fill in."""
+def _interval(
+    telecommand: str, notes: str = "", placeholders_at: str = ""
+) -> dict[str, str]:
+    """An Interval row, its times (tsexec and Interval) left to fill in."""
     return {
         "mode": "Interval",
-        "interval": "100 sec",
         "telecommand": f"CTS1+{telecommand}",
         "repeat": "",
         "random": "",
         "notes": notes,
+        "placeholders_at": placeholders_at,
     }
+
+
+# The MPI ops recipe's data file, named for when mpi_enable_active_mode runs.
+_MPI_FILE_AT = "LOS + 2m 45s"
+_MPI_FILE = "mpi_data/{tsexec:%Y-%m/%Y-%m-%d_%H%M%SZ}.mpi"
 
 
 BUILTIN_RECIPES: Final[list[dict[str, Any]]] = [
@@ -169,8 +178,8 @@ BUILTIN_RECIPES: Final[list[dict[str, Any]]] = [
         "name": "Fortnightly stats and healthchecks",
         "notes": (
             "Do around the 1st and 15th of each month. Set each row's tsexec "
-            "Start and End. Also: inspect the first large file for corruption, "
-            "and delete any unnecessary/accidental files."
+            "Start, End and Interval. Also: inspect the first large file for "
+            "corruption, and delete any unnecessary/accidental files."
         ),
         "rows": [
             _interval("fs_list_directory_json(/,0,0)"),
@@ -197,7 +206,8 @@ BUILTIN_RECIPES: Final[list[dict[str, Any]]] = [
         "name": "MPI ops with attitude operation(s) within",
         "notes": (
             "Shift it so mpi_enable_active_mode runs when wanted: unshifted, "
-            "it's at LOS + 2m 45s."
+            f"it's at {_MPI_FILE_AT}. Then set the analysis and downlink rows' "
+            "tsexec Start, End and Interval."
         ),
         "rows": [
             _single("LOS + 50s", "adcs_attitude_control_mode(5,0)"),
@@ -209,14 +219,22 @@ BUILTIN_RECIPES: Final[list[dict[str, Any]]] = [
                 "mpi_send_command_get_response_hex(54 43 05 03 E8)",
                 "Integration mode 1000 (0x03E8)",
             ),
-            _single(
-                "LOS + 2m 45s",
-                "mpi_enable_active_mode(mpi_data/{tsexec:%Y-%m/%Y-%m-%d_%H%M%SZ}.mpi)",
-            ),
+            _single(_MPI_FILE_AT, f"mpi_enable_active_mode({_MPI_FILE})"),
             _single("LOS + 2m 55s", "adcs_set_commanded_attitude_angles(0,-60,0)"),
             _single("LOS + 3m 55s", "adcs_set_commanded_attitude_angles(0,0,0)"),
             _single("LOS + 4m 25s", "mpi_disable_active_mode()"),
             _single("LOS + 5m 25s", "adcs_attitude_control_mode(6,0)"),
+            _interval(
+                f"exec_blob_from_fs(blobs/analyze_mpi_data_v2.blob,0,{_MPI_FILE})",
+                "Analyze the MPI data",
+                _MPI_FILE_AT,
+            ),
+            _interval(
+                "exec_blob_from_fs(blobs/bulk_downlink_start_v3.blob,0,"
+                f"{_MPI_FILE};0;0)",
+                "Downlink the MPI data",
+                _MPI_FILE_AT,
+            ),
         ],
     },
 ]
@@ -251,20 +269,24 @@ def recipe_rows(
     Raises:
         ValueError: If a relative time has no pass, or can't be read.
     """
+
+    def _resolve(text: str) -> str:
+        """A recipe time as stored, shifted (blank, "0" and "past" as they are)."""
+        text = plan_ops.resolve_pass_time(text, aos, los)
+        if text.strip() in {"", "0", "past"}:
+            return text
+        return plan_ops.format_time(
+            plan_ops.parse_stored_time(text) + timedelta(seconds=shift_sec)
+        )
+
     rows: list[dict[str, str]] = []
     for row in recipe["rows"]:
         command = {f: str(row.get(f, d)) for f, d in plan_ops.FIELD_DEFAULTS.items()}
         for field in ("tsexec_start", "tsexec_end"):
-            text = plan_ops.resolve_pass_time(command[field], aos, los)
-            if text.strip() not in {"", "0", "past"}:
-                text = plan_ops.format_time(
-                    plan_ops.parse_stored_time(text) + timedelta(seconds=shift_sec)
-                )
-            command[field] = text
-        start = command["tsexec_start"].strip()
-        when = (
-            plan_ops.parse_stored_time(start) if start not in {"", "0", "past"} else los
-        )
+            command[field] = _resolve(command[field])
+        at = _resolve(row.get("placeholders_at", "")).strip()
+        at = at if at not in {"", "0", "past"} else command["tsexec_start"].strip()
+        when = plan_ops.parse_stored_time(at) if at not in {"", "0", "past"} else los
 
         def _fill(m: re.Match[str], when: datetime | None = when) -> str:
             if m[1] == "tle_params":
