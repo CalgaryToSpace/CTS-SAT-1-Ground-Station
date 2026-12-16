@@ -7,6 +7,7 @@ import pytest
 from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
     pipeline as step_7_pipeline,
 )
+from cts1_mo_tools.cts1_processing_pipeline.web_ui import plan_ops
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses import (
     RAO,
     Tle,
@@ -18,7 +19,10 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses import (
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import pass_key
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops_page import (
-    _passes_at,  # pyright: ignore[reportPrivateUsage]
+    passes_at,
+)
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.uplink_passes_page import (
+    pass_rows,
 )
 
 # FrontierSat's TLE from 2026-09-25, as a row of `tle_history.parquet`:
@@ -74,7 +78,34 @@ def test_passes_at_repredicts_old_passes(tmp_path: Path) -> None:
     key = pass_key(p.aos)
     no_pass = pass_key(p.los + timedelta(minutes=20))
     no_tle = pass_key(TLE_EPOCH - timedelta(days=1))
-    assert _passes_at(tmp_path, {key, no_pass, no_tle}) == {key: p}
+    assert passes_at(tmp_path, {key, no_pass, no_tle}) == {key: p}
+
+
+def test_uplink_pass_rows(tmp_path: Path) -> None:
+    _write_tle_history(tmp_path, [TLE_ROW])
+    p = compute_overpasses(TLE, RAO, START, START + timedelta(hours=12))[0]
+    key = pass_key(p.aos)
+    noted = pass_key(p.aos + timedelta(days=1))  # Notes only; not predicted.
+    store = plan_ops.PlanOpsStore(tmp_path / plan_ops.DB_FILENAME)
+    row = dict(plan_ops.FIELD_DEFAULTS, uplink_aos=key, telecommand="CTS1+a()!")
+    store.add([row, {**row, "repeat": "2", "random": "0"}], "alice")
+    store.add([{"uplink_aos": None, "telecommand": "CTS1+later()!"}], "alice")
+    store.set_pass_note(noted, "summary", "Just notes", "alice")
+
+    rows = {r["key"]: r for r in pass_rows(tmp_path, p.los + timedelta(hours=1))}
+    assert rows.keys() == {key, noted}  # Not "Uplink later".
+    assert rows[key]["status"] == "Past"
+    assert rows[key]["max_elevation"] == round(p.max_elevation_deg)
+    assert rows[key]["agenda_lock"] == plan_ops.AGENDA_LOCK_VALUES[0]
+    # The first command's 5 copies, a once + 5 random, a twice.
+    assert (rows[key]["rows"], rows[key]["distinct"], rows[key]["uplink"]) == (
+        2,
+        3,
+        13,
+    )
+    assert rows[noted]["summary"] == "Just notes"
+    assert rows[noted]["status"] == "Upcoming"
+    assert (rows[noted]["rows"], rows[noted]["uplink"]) == (0, 0)
 
 
 def test_load_latest_tle_raises_without_history(tmp_path: Path) -> None:

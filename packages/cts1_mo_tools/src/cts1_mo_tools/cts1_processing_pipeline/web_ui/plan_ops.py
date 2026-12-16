@@ -24,6 +24,7 @@ __all__ = [
     "PlanLockedError",
     "PlanOpsStore",
     "agenda_counts_str",
+    "agenda_tcmd_counts",
     "build_pass_agenda",
     "check_command",
     "check_login",
@@ -783,6 +784,28 @@ def build_pass_agenda(commands: list[dict[str, Any]], pass_aos: datetime) -> str
     return build_summary_comment(rows) + "\n\n" + "\n".join(agenda) + "\n"
 
 
+def agenda_tcmd_counts(
+    commands: list[dict[str, Any]], pass_aos: datetime
+) -> tuple[int, int]:
+    """The telecommands in `commands`' agenda for the pass at `pass_aos`:
+    (distinct, uplink) -- without and with repeats (Repeat, Random, the first
+    command's copies); (0, 0) for none.
+
+    Raises:
+        ValueError: If the agenda can't be built.
+    """
+    if not commands:
+        return 0, 0
+    # shortcut: silences its "tsexec in the past" warnings process-wide while
+    # this builds, so a concurrent download may lose its (logged-only) ones.
+    logger.disable(_AGENDA_LOGGER)
+    try:
+        lines = build_agenda(pass_aos, _agenda_rows(commands, pass_aos))
+    finally:
+        logger.enable(_AGENDA_LOGGER)
+    return len(set(lines)), len(lines)
+
+
 def agenda_counts_str(
     commands: list[dict[str, Any]],
     pass_aos: datetime | None,
@@ -791,27 +814,17 @@ def agenda_counts_str(
     rows: bool = True,
 ) -> str:
     """Like "3 rows · 4 distinct TCMDs · 12 uplink TCMDs": the rows (unless
-    not `rows`), then the telecommands in their agenda for the pass at
-    `pass_aos`, without and with repeats (Repeat, Random, the first command's
-    copies). No TCMDs with no pass or rows; "?" if the agenda can't be built."""
+    not `rows`), then `agenda_tcmd_counts`. No TCMDs with no pass or rows; "?"
+    if the agenda can't be built."""
     parts = [plural(len(commands), "row")] if rows else []
     if pass_aos is None or not commands:
         return sep.join(parts)
-    # shortcut: silences its "tsexec in the past" warnings process-wide while
-    # this builds, so a concurrent download may lose its (logged-only) ones.
-    logger.disable(_AGENDA_LOGGER)
     try:
-        lines = build_agenda(pass_aos, _agenda_rows(commands, pass_aos))
+        distinct, uplink = agenda_tcmd_counts(commands, pass_aos)
     except ValueError:
         return sep.join([*parts, "? TCMDs (the agenda has an error)"])
-    finally:
-        logger.enable(_AGENDA_LOGGER)
     return sep.join(
-        [
-            *parts,
-            plural(len(set(lines)), "distinct TCMD"),
-            plural(len(lines), "uplink TCMD"),
-        ]
+        [*parts, plural(distinct, "distinct TCMD"), plural(uplink, "uplink TCMD")]
     )
 
 

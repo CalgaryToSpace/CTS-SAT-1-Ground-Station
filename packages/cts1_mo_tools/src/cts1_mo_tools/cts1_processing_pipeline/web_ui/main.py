@@ -59,6 +59,7 @@ from .plan_ops_page import PLAN_OPS_PATH, build_plan_ops_page
 from .preview_image_route import register_preview_image_route
 from .satellite_events_page import build_satellite_events_page
 from .time_series_page import build_time_series_page
+from .uplink_passes_page import UPLINK_PASSES_PATH, build_uplink_passes_page
 
 # Signs the cookie `app.storage.user` uses to remember each browser (its dark
 # mode preference, and who's signed in to Plan). The signed-in name
@@ -91,7 +92,14 @@ NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("File Reassembler", "/file-reassembler"),
         ),
     ),
-    ("Ops", (("Overpasses", "/overpasses"), ("Plan", PLAN_OPS_PATH))),
+    (
+        "Ops",
+        (
+            ("Overpasses", "/overpasses"),
+            ("Plan", PLAN_OPS_PATH),
+            ("Uplink Passes", UPLINK_PASSES_PATH),
+        ),
+    ),
     (
         "Data",
         (
@@ -288,6 +296,11 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
             users_file,
             aos,
         )
+
+    @ui.page(UPLINK_PASSES_PATH, title=_page_title(UPLINK_PASSES_PATH))
+    def uplink_passes_page() -> None:
+        _nav()
+        build_uplink_passes_page(args.data_dir, users_file)
 
     register_raw_export_route(app, args.data_dir)
     register_preview_image_route(app)

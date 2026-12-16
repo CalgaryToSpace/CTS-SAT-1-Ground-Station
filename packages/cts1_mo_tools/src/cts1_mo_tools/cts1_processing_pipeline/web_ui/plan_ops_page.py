@@ -9,7 +9,7 @@ downloadable per pass as an agenda file. See `plan_ops` for the data layer.
 
 from __future__ import annotations
 
-__all__ = ["PLAN_OPS_PATH", "build_plan_ops_page"]
+__all__ = ["PLAN_OPS_PATH", "build_login", "build_plan_ops_page", "passes_at"]
 
 import asyncio
 import re
@@ -52,6 +52,12 @@ _PASSES_BACK = timedelta(hours=12)
 _PASSES_AHEAD = timedelta(days=3)
 _SAME_PASS = timedelta(minutes=5)
 """How far a re-predicted pass's AOS may be from its stored key's."""
+_SETTLED_AFTER = timedelta(days=2)
+"""After this, no TLE from before a pass's AOS is still to come: its
+re-prediction is final, and kept in `_settled_passes`."""
+_settled_passes: dict[tuple[Path, str], overpasses.Overpass] = {}
+"""`passes_at`'s final ones, by (data dir, key): it's ~3 ms a pass otherwise,
+and the Uplink Passes page asks for every pass in the plan."""
 _PLAN_HORIZON = timedelta(days=1)  # Auto-populate's fallback From/To span.
 # Passes come in groups ~12 h apart; a pass this far out starts the next group.
 _NEXT_GROUP_GAP = timedelta(hours=6)
@@ -69,12 +75,12 @@ def build_plan_ops_page(
     with page_shell().classes(remove="gap-4 p-4", add="gap-2 px-4 py-1"):
         user = signed_in_user(users_file)
         if user is None:
-            _build_login(users_file)
+            build_login(users_file)
         else:
             _build_planner(data_dir, users_file, user, aos or None)
 
 
-def _build_login(users_file: Path) -> None:
+def build_login(users_file: Path) -> None:
     with ui.card().classes("mx-auto w-80"):
         ui.label("Plan sign-in").classes("text-lg font-bold")
         name = ui.input("Name").props("autocomplete=username").classes("w-full")
@@ -978,7 +984,7 @@ def _build_planner(  # noqa: C901, PLR0915
         old: set[str] = {c["uplink_aos"] or "" for c in store.list_commands()}
         old |= {link_aos or ""}
         old -= passes.keys() | {""}
-        passes.update(await run.io_bound(_passes_at, data_dir, old) or {})
+        passes.update(await run.io_bound(passes_at, data_dir, old) or {})
         _reload(force=True)
         # Default to planning the next pass (setting it reloads the sheet).
         upcoming = [
@@ -996,11 +1002,15 @@ def _build_planner(  # noqa: C901, PLR0915
     ui.timer(0, lambda: ui.run_javascript(_FIT_TOOLS % toolbar.id), once=True)
 
 
-def _passes_at(data_dir: Path, keys: set[str]) -> dict[str, overpasses.Overpass]:
+def passes_at(data_dir: Path, keys: set[str]) -> dict[str, overpasses.Overpass]:
     """The uplink passes `keys` (stored `uplink_aos`), each re-predicted from the
     TLE current at its AOS (as it was planned with); none for one not found."""
     out: dict[str, overpasses.Overpass] = {}
+    settled_before = datetime.now(UTC) - _SETTLED_AFTER
     for key in keys:
+        if p := _settled_passes.get((data_dir, key)):
+            out[key] = p
+            continue
         aos = plan_ops.parse_stored_time(key)
         try:
             tle = overpasses.load_latest_tle(
@@ -1014,6 +1024,8 @@ def _passes_at(data_dir: Path, keys: set[str]) -> dict[str, overpasses.Overpass]
         # The key is its AOS to the minute down; allow for TLE differences.
         if near := [p for p in found if abs(p.aos - aos) < _SAME_PASS]:
             out[key] = min(near, key=lambda p: abs(p.aos - aos))
+            if aos < settled_before:
+                _settled_passes[(data_dir, key)] = out[key]
     return out
 
 
