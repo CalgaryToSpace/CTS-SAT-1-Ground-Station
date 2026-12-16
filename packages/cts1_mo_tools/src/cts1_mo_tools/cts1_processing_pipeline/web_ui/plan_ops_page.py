@@ -461,20 +461,21 @@ def _build_planner(  # noqa: C901, PLR0915
                 note.props(remove="suffix")
 
     with ui.row().classes("w-full items-start gap-2 no-wrap") as notes_panel:
+        # The Agenda lock (the first field): a picklist, saved on pick; no
+        # rules on who moves it where.
+        lock = ui.select(
+            list(plan_ops.AGENDA_LOCK_VALUES),
+            label=plan_ops.PASS_NOTE_FIELDS["agenda_lock"],
+            on_change=lambda e: _set_lock(e.value),
+        ).props("dense options-dense")
+        lock.classes("w-56")
+        with lock.add_slot("prepend"):
+            lock_icon = ui.icon("lock", size="xs")
+        with lock:
+            lock_tip = ui.tooltip()
+        note_inputs["agenda_lock"] = lock
         for field, label in plan_ops.PASS_NOTE_FIELDS.items():
             if field == "agenda_lock":
-                # A picklist, saved on pick; no rules on who moves it where.
-                note = ui.select(
-                    list(plan_ops.AGENDA_LOCK_VALUES),
-                    label=label,
-                    on_change=lambda e: _set_lock(e.value),
-                ).props("dense options-dense")
-                note.classes("w-56")
-                with note.add_slot("prepend"):
-                    lock_icon = ui.icon("lock", size="xs")
-                with note:
-                    lock_tip = ui.tooltip()
-                note_inputs[field] = note
                 continue
             if field in {"summary", "notes"}:
                 note = ui.textarea(label).props("dense autogrow rows=1")
