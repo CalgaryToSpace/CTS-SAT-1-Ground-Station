@@ -11,6 +11,8 @@ from typing import Any, Final
 import requests
 from loguru import logger
 
+from cts1_mo_tools.plural import plural
+
 SATNOGS_BASE = "https://network.satnogs.org/api"
 SATNOGS_DB_BASE = "https://db.satnogs.org/api"
 _LINK_NEXT_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
@@ -200,8 +202,8 @@ def fetch_all_observations(  # noqa: PLR0913
             obs_count += len(page)
             yield page
         logger.info(
-            f"  status={status!r}: {obs_count} observation(s) across "
-            f"{page_count} page(s)"
+            f"  status={status!r}: {plural(obs_count, 'observation')} across "
+            f"{plural(page_count, 'page')}"
         )
 
 

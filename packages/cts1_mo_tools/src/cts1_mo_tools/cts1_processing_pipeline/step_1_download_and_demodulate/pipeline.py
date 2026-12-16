@@ -39,6 +39,7 @@ from loguru import logger
 from cts1_mo_tools.cts1_decode_satnogs_packets import verify_csp_packet_crc32c
 from cts1_mo_tools.cts1_processing_pipeline import landing_db
 from cts1_mo_tools.cts1_processing_pipeline.common import parse_start_filter
+from cts1_mo_tools.plural import plural
 
 from . import db
 from ._subprocess_registry import ToolExitError
@@ -515,7 +516,7 @@ def run(  # noqa: C901, PLR0913, PLR0915
         nonlocal last_checkpoint_at
         started_at = time.monotonic()
         logger.debug(
-            f"Checkpointing after {total_decoded} observation(s) "
+            f"Checkpointing after {plural(total_decoded, 'observation')} "
             f"({started_at - last_checkpoint_at:.1f}s since the last one)"
         )
         con.execute("CHECKPOINT")
@@ -540,8 +541,8 @@ def run(  # noqa: C901, PLR0913, PLR0915
             observations, done=done, limit=limit, tools=enabled_tools
         )
         logger.info(
-            f"{len(candidates)} of {len(observations)} listed observation(s) for "
-            f"NORAD {norad_id}"
+            f"{len(candidates)} of "
+            f"{plural(len(observations), 'listed observation')} for NORAD {norad_id}"
             + (f" starting after {start_gte.isoformat()}" if start_gte else "")
             + (f" and before {start_lt.isoformat()}" if start_lt else "")
             + " need decoding"
@@ -558,8 +559,8 @@ def run(  # noqa: C901, PLR0913, PLR0915
         def dispatch(batch: list[dict[str, Any]]) -> None:
             nonlocal total_decoded
             logger.info(
-                f"Dispatching a batch of {len(batch)} observation(s) "
-                f"across {workers} worker(s)..."
+                f"Dispatching a batch of {plural(len(batch), 'observation')} "
+                f"across {plural(workers, 'worker')}..."
             )
             futures = {
                 fast_executor.submit(
@@ -628,4 +629,4 @@ def run(  # noqa: C901, PLR0913, PLR0915
         # back above still lands before the run ends.
         write_checkpoint(con)
 
-    logger.info(f"Done. {total_decoded} observation(s) decoded.")
+    logger.info(f"Done. {plural(total_decoded, 'observation')} decoded.")

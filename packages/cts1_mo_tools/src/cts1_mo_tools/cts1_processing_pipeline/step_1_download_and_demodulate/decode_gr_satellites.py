@@ -27,6 +27,8 @@ from typing import Any
 
 from loguru import logger
 
+from cts1_mo_tools.plural import plural
+
 from . import _subprocess_registry
 
 DECODER_NAME = "gr_satellites_pdu"
@@ -97,5 +99,5 @@ def run_gr_satellites_pdu(
         )
 
     rows = parse_hexdump_stdout(proc.stdout)
-    logger.debug(f"gr_satellites_pdu: {len(rows)} PDU(s) for {wav_path}")
+    logger.debug(f"gr_satellites_pdu: {plural(len(rows), 'PDU')} for {wav_path}")
     return rows

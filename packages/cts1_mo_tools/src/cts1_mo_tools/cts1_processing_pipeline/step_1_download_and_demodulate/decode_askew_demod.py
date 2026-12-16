@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any
 import orjson
 from loguru import logger
 
+from cts1_mo_tools.plural import plural
+
 from . import _subprocess_registry
 
 if TYPE_CHECKING:
@@ -74,5 +76,7 @@ def run_askew_demod_from_file(audio_path: Path) -> list[dict[str, Any]]:
         )
 
     rows = [row for line in proc.stdout.splitlines() if (row := parse_askew_line(line))]
-    logger.debug(f"askew_demod_from_file: {len(rows)} frame(s) for {audio_path}")
+    logger.debug(
+        f"askew_demod_from_file: {plural(len(rows), 'frame')} for {audio_path}"
+    )
     return rows

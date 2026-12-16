@@ -27,6 +27,7 @@ from nicegui import run, ui
 
 from cts1_mo_tools.cts1_processing_pipeline import daemon_signals
 from cts1_mo_tools.cts1_processing_pipeline.daemon_signals import DaemonState
+from cts1_mo_tools.plural import plural
 from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import pipeline_status as status_data
@@ -174,7 +175,8 @@ def _counts_section(
             with ui.row().classes("items-center gap-2 mt-2"):
                 ui.icon("warning", color="warning")
                 ui.label(
-                    f"{counts.decode_backlog:,} distinct packet(s) haven't been "
+                    f"{plural(counts.decode_backlog, 'distinct packet')} "
+                    f"{'has' if counts.decode_backlog == 1 else 'have'}n't been "
                     "run through step 3 (decoding) yet."
                 ).classes("text-warning")
 

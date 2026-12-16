@@ -57,6 +57,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
 from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files import (
     pipeline as step_10_pipeline,
 )
+from cts1_mo_tools.plural import plural
 
 from . import data as beacon_data
 from . import mpi_collection_fields as fields
@@ -648,9 +649,9 @@ def _adcs_labels(adcs: pl.DataFrame) -> None:
                 ui.label(title).classes("text-xs font-bold")
                 for (column, name), color in zip(columns, _ADCS_COLORS, strict=True):
                     count = adcs[column].count()
-                    ui.label(f"{name}: {count:,} beacon(s)").classes("text-xs").style(
-                        f"color: {color}"
-                    )
+                    ui.label(f"{name}: {plural(count, 'beacon')}").classes(
+                        "text-xs"
+                    ).style(f"color: {color}")
 
 
 def _metadata_group(label: str, items: list[tuple[str, Any]]) -> None:

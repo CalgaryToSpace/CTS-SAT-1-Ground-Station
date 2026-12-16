@@ -161,6 +161,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
 from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files import (
     pipeline as step_10_pipeline,
 )
+from cts1_mo_tools.plural import plural
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -1381,15 +1382,15 @@ def _log_summary(attributed: pl.DataFrame, downlinked: pl.DataFrame) -> None:
     named = downlinked.filter(pl.col("downlink_count") > 0)
     unnamed = attributed.filter(pl.col("file_path").is_null()).height
     logger.info(
-        f"{named.height:,} named file(s) downlinked: "
+        f"{plural(named.height, 'named file')} downlinked: "
         f"{named['is_complete'].sum():,} complete, "
         f"{named['sha256_verified'].sum():,} verified by SHA-256 "
         f"({(named['sha256_verified'] == False).sum():,} mismatched); "  # noqa: E712
-        f"{downlinked.height - named.height:,} known file(s) never "
-        f"downlinked; {unnamed:,} chunk(s) of no named file left out. "
-        f"{named['rejected_downlink_count'].sum():,} downlink(s) rejected as "
+        f"{plural(downlinked.height - named.height, 'known file')} never "
+        f"downlinked; {plural(unnamed, 'chunk')} of no named file left out. "
+        f"{plural(named['rejected_downlink_count'].sum(), 'downlink')} rejected as "
         "not matching the rest of their file; "
-        f"{named['rescued_chunk_count'].sum():,} unattributed chunk(s) rescued "
+        f"{plural(named['rescued_chunk_count'].sum(), 'unattributed chunk')} rescued "
         "into files' gaps."
     )
 
@@ -1467,6 +1468,6 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
 
     _log_summary(attributed, downlinked)
     logger.info(
-        f"Done. {downlinks.height:,} downlink(s) of {downlinked.height:,} "
+        f"Done. {plural(downlinks.height, 'downlink')} of {downlinked.height:,} "
         f"file(s) written to {out_path}."
     )

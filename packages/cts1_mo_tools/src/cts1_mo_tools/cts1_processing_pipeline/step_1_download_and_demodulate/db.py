@@ -52,6 +52,7 @@ from cts1_mo_tools.cts1_processing_pipeline.landing_db import (
 from cts1_mo_tools.cts1_processing_pipeline.step_0_list_observations.db import (
     RAW_OBSERVATIONS_TABLE,
 )
+from cts1_mo_tools.plural import plural
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -122,7 +123,7 @@ def append_packets(con: duckdb.DuckDBPyConnection, df: pl.DataFrame) -> None:
         format_counts(df, "quality_tier", order=QUALITY_TIER_ORDER),
     ]
     suffix = "".join(f" ({part})" for part in breakdowns if part)
-    logger.info(f"{RAW_PACKETS_TABLE}: appended {len(df)} row(s){suffix}")
+    logger.info(f"{RAW_PACKETS_TABLE}: appended {plural(len(df), 'row')}{suffix}")
 
 
 def _shorten_error(error: str | None) -> str | None:
@@ -285,8 +286,8 @@ def _export_raw_packets(con: duckdb.DuckDBPyConnection, out_path: Path) -> None:
         )
         changed = set(counts)
     logger.info(
-        f"{RAW_PACKETS_TABLE}: exported {len(changed)} of {len(counts)} month(s) "
-        f"to {out_path}"
+        f"{RAW_PACKETS_TABLE}: exported {len(changed)} "
+        f"of {plural(len(counts), 'month')} to {out_path}"
     )
 
 

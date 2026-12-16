@@ -40,6 +40,7 @@ import requests
 import tyro
 from loguru import logger
 
+from cts1_mo_tools.plural import plural
 from cts1_mo_tools.time_str import duration_str
 
 from .satnogs_data import iter_future_observation_pages
@@ -422,10 +423,10 @@ def format_summary(
         table_str = str(df)
 
     footer = (
-        f"  {len(filtered)} window(s)  |  "
+        f"  {plural(len(filtered), 'window')}  |  "
         f"Total coverage: "
         f"{duration_str(total_coverage)}  |  "
-        f"{max_peak} simultaneous station(s)"
+        f"{plural(max_peak, 'simultaneous station')}"
     )
     return (
         f"Combined SatNOGS Coverage Windows (UTC)\n{_divider()}\n{table_str}\n{footer}"
@@ -612,7 +613,7 @@ def main() -> None:
         sys.exit(0)
 
     windows = build_coverage_windows(observations)
-    logger.info(f"Merged into {len(windows)} coverage window(s).")
+    logger.info(f"Merged into {plural(len(windows), 'coverage window')}.")
 
     if args.tsv:
         export_tsv(

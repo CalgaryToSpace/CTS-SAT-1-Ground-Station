@@ -423,7 +423,7 @@ def test_station_scores(tmp_path: Path) -> None:
 
 def test_satnogs_rows() -> None:
     windows = [
-        (AOS + timedelta(hours=i), AOS + timedelta(hours=i, minutes=9), "2 station(s)")
+        (AOS + timedelta(hours=i), AOS + timedelta(hours=i, minutes=9), "2 stations")
         for i in range(2)
     ]
     times_only = satnogs_window_rows(windows)
@@ -468,12 +468,12 @@ def test_load_satnogs_windows(tmp_path: Path) -> None:
         (
             AOS + timedelta(minutes=1),
             AOS + timedelta(minutes=12),
-            "2 station(s)",
+            "2 stations",
         ),
         (
             AOS + timedelta(hours=2),
             AOS + timedelta(hours=2, minutes=5),
-            "1 station(s)",
+            "1 station",
         ),
     ]
     table = plan_ops.satnogs_window_table(

@@ -43,6 +43,7 @@ from cts1_mo_tools.cts1_processing_pipeline.landing_db import (
     quote_ident,
     table_exists,
 )
+from cts1_mo_tools.plural import plural
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -112,7 +113,7 @@ def upsert_observations(
     finally:
         con.unregister("_incoming_observations")
 
-    logger.debug(f"{RAW_OBSERVATIONS_TABLE}: upserted {len(df)} row(s)")
+    logger.debug(f"{RAW_OBSERVATIONS_TABLE}: upserted {plural(len(df), 'row')}")
 
 
 def _create_listing_tables(con: duckdb.DuckDBPyConnection) -> None:

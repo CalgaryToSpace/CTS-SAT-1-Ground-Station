@@ -45,6 +45,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_2_deduplicate_packets import (
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets.schema import (
     DECODED_SCHEMA,
 )
+from cts1_mo_tools.plural import plural
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -152,7 +153,7 @@ def _run_incremental(in_path: Path, out_path: Path, changed_months: set[str]) ->
     )
     rows = sum(month.height for month in months)
     logger.info(
-        f"Done. Re-decoded {rows:,} packet(s) of changed month(s) "
+        f"Done. Re-decoded {plural(rows, 'packet')} of changed month(s) "
         f"{sorted(changed_months)}, written to {out_path}."
     )
     return True

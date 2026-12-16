@@ -73,6 +73,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_1_download_and_demodulate.pipel
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
+from cts1_mo_tools.plural import plural
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -306,6 +307,6 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
     result.write_parquet(tmp_path)
     tmp_path.replace(out_path)
     logger.info(
-        f"Done. {result.height:,} TX outage(s) written to {out_path} "
+        f"Done. {plural(result.height, 'TX outage')} written to {out_path} "
         f"({result['is_ongoing'].sum()} ongoing)."
     )

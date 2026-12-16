@@ -25,6 +25,8 @@ from typing import Any
 
 from loguru import logger
 
+from cts1_mo_tools.plural import plural
+
 from . import _subprocess_registry
 from .decode_gr_satellites import DEFAULT_SATCFG_PATH
 
@@ -157,5 +159,5 @@ def run_gr_satellites_kiss(
         kiss_path.unlink(missing_ok=True)
 
     rows = parse_kiss_file(data, launch_time_ms=0)
-    logger.debug(f"gr_satellites_kiss: {len(rows)} PDU(s) for {wav_path}")
+    logger.debug(f"gr_satellites_kiss: {plural(len(rows), 'PDU')} for {wav_path}")
     return rows

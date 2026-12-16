@@ -31,6 +31,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
     pipeline as step_7_pipeline,
 )
 from cts1_mo_tools.cts1_satnogs_interval import fetch_all_observations
+from cts1_mo_tools.plural import plural
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -102,4 +103,6 @@ def run(*, norad_id: str = "69015", data_dir: Path = DEFAULT_DATA_DIR) -> None:
     tmp_path = out_path.with_suffix(".tmp")
     df.write_parquet(tmp_path)
     tmp_path.replace(out_path)
-    logger.info(f"Done. {df.height:,} scheduled observation(s) written to {out_path}.")
+    logger.info(
+        f"Done. {plural(df.height, 'scheduled observation')} written to {out_path}."
+    )

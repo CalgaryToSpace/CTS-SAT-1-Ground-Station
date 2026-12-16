@@ -21,6 +21,7 @@ import orjson
 from loguru import logger
 
 from cts1_mo_tools.cts1_decode_satnogs_packets import verify_csp_packet_crc32c
+from cts1_mo_tools.plural import plural
 
 from . import _subprocess_registry
 
@@ -126,5 +127,7 @@ def run_sso_rx_replay(
         raise _subprocess_registry.ToolExitError(
             tool="sso_rx_replay", returncode=proc.returncode
         )
-    logger.debug(f"sso_rx_replay: {len(rows)} report line(s) for {report_filename}")
+    logger.debug(
+        f"sso_rx_replay: {plural(len(rows), 'report line')} for {report_filename}"
+    )
     return rows

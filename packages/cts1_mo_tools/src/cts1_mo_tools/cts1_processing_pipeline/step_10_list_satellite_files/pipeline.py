@@ -106,6 +106,7 @@ from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import (
 from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses import (
     pipeline as step_5_pipeline,
 )
+from cts1_mo_tools.plural import plural
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -592,8 +593,8 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
 
     status_counts = files["listing_status"].value_counts(sort=True).rows()
     logger.info(
-        f"Done. {files.height:,} file(s) on the satellite, from "
-        f"{mentions.height:,} mention(s), written to {files_path} -- by "
+        f"Done. {plural(files.height, 'file')} on the satellite, from "
+        f"{plural(mentions.height, 'mention')}, written to {files_path} -- by "
         "listing status: "
         + ", ".join(f"{status} {count:,}" for status, count in status_counts)
         + "."

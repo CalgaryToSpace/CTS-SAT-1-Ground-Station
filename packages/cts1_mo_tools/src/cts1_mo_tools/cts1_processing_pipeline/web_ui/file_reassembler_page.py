@@ -50,6 +50,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
 from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses import (
     pipeline as step_5_pipeline,
 )
+from cts1_mo_tools.plural import plural
 
 from . import data as beacon_data
 from .layout import page_shell
@@ -205,11 +206,14 @@ def _assessment_summary(result: ReassemblyResult) -> None:
 
     next_steps = []
     if not result.is_gapless:
-        next_steps.append(f"{len(result.gaps):,} missing range(s) need re-downlinking.")
+        next_steps.append(
+            f"{plural(len(result.gaps), 'missing range')} "
+            f"need{'s' if len(result.gaps) == 1 else ''} re-downlinking."
+        )
     if result.has_conflicts:
         next_steps.append(
-            f"{len(result.conflict_ranges):,} conflicting range(s) came down with "
-            "more than one value -- either narrow the time range(s) until they "
+            f"{plural(len(result.conflict_ranges), 'conflicting range')} came down"
+            " with more than one value -- either narrow the time range(s) until they "
             "agree, or pick a conflict resolution above and accept its answer."
         )
     ui.label(" ".join(next_steps)).classes("text-caption text-grey")
@@ -224,13 +228,14 @@ def _duplicates_note(result: ReassemblyResult) -> None:
     """
     if not result.duplicates:
         return
+    were = "was" if len(result.duplicates) == 1 else "were"
     disagreeing = sum(1 for o in result.duplicates if not o.consistent)
     note = (
-        f"{len(result.duplicates):,} offset(s) were received more than once"
+        f"{plural(len(result.duplicates), 'offset')} {were} received more than once"
         f" ({disagreeing:,} of them with differing payloads)."
         if disagreeing
-        else f"{len(result.duplicates):,} offset(s) were received more than once, "
-        "every copy agreeing."
+        else f"{plural(len(result.duplicates), 'offset')} {were} received more"
+        " than once, every copy agreeing."
     )
     ui.label(note).classes("text-caption text-grey")
 
@@ -356,7 +361,7 @@ def _build_segments_table(result: ReassemblyResult) -> Callable[[], None]:
         with ui.row().classes("w-full items-center justify-between mt-2"):
             shown_to = min(start + SEGMENTS_TABLE_PAGE_SIZE, total)
             ui.label(
-                f"Showing {start + 1:,}-{shown_to:,} of {total:,} byte range(s)."
+                f"Showing {start + 1:,}-{shown_to:,} of {plural(total, 'byte range')}."
             ).classes("text-caption text-grey")
             if total_pages > 1:
                 with ui.row().classes("items-center gap-2"):
@@ -452,9 +457,11 @@ def _partial_reason(
     if result.span_bytes == 0:
         return "nothing was assembled"
     if not result.is_gapless:
-        return f"{result.missing_bytes:,} byte(s) never arrived"
+        return f"{plural(result.missing_bytes, 'byte')} never arrived"
     if result.has_conflicts:
-        return f"{result.conflict_bytes:,} byte(s) arrived with conflicting values"
+        return (
+            f"{plural(result.conflict_bytes, 'byte')} arrived with conflicting values"
+        )
     if (
         header is not None
         and header.file_size is not None
@@ -462,7 +469,7 @@ def _partial_reason(
     ):
         return (
             f"the header's file_size ({header.file_size:,} bytes) doesn't match "
-            f"the {result.span_bytes:,} byte(s) assembled"
+            f"the {plural(result.span_bytes, 'byte')} assembled"
         )
     full_hashes = _full_sha256s(candidates)
     if full_hashes and result.sha256 not in full_hashes:
@@ -534,7 +541,7 @@ def _verification_section(
             ui.icon("error", color="negative")
             ui.label(
                 "Does NOT match the SHA-256 of any of the "
-                f"{len(hashes)} distinct header SHA-256(s) in the selected "
+                f"{plural(len(hashes), 'distinct header SHA-256')} in the selected "
                 "range(s)."
             ).classes("text-negative")
 
@@ -954,7 +961,7 @@ def _oversized_chunks_table(chunks: pl.DataFrame) -> None:
         pl.col("bulk_file_offset") + pl.col("bulk_data_len") > MAX_REASSEMBLY_SPAN_BYTES
     ).sort("received_at")
     ui.label(
-        f"{oversized.height:,} of {chunks.height:,} packet(s) in the selected "
+        f"{oversized.height:,} of {plural(chunks.height, 'packet')} in the selected "
         "range(s) claim an offset past the cap. Narrow the time range(s) to "
         "exclude them:"
     ).classes("text-caption text-grey")
@@ -1037,7 +1044,7 @@ def _reassembler_results(
             _oversized_chunks_table(chunks)
             return
         ui.label(
-            f"{result.total_chunks:,} packet(s), {result.unique_offsets:,} "
+            f"{plural(result.total_chunks, 'packet')}, {result.unique_offsets:,} "
             f"distinct offset(s), spanning {result.span_bytes:,} bytes."
         ).classes("text-caption text-grey")
 

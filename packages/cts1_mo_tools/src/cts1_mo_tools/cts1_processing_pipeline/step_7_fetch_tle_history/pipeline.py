@@ -39,6 +39,7 @@ from cts1_mo_tools.cts1_processing_pipeline.landing_db import quote_literal
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
+from cts1_mo_tools.plural import plural
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -160,6 +161,6 @@ def run(*, norad_id: str = "69015", data_dir: Path = DEFAULT_DATA_DIR) -> None:
 
     _write_parquet_atomic(df, out_path)
     logger.info(
-        f"Done. {df.height:,} TLE(s) written to {out_path}, with epochs from "
+        f"Done. {plural(df.height, 'TLE')} written to {out_path}, with epochs from "
         f"{df['epoch'].min()} to {df['epoch'].max()}."
     )

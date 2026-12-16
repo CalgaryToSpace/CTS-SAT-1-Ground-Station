@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Final
 from loguru import logger
 
 from cts1_mo_tools import satnogs_data
+from cts1_mo_tools.plural import plural
 
 from . import landing_db
 from .daemon_signals import DaemonState
@@ -156,7 +157,8 @@ class IdleBackfill:
                     f"Daemon: idle backfill caught up -- nothing left to do "
                     f"between {self.since.isoformat()} and {self.until.isoformat()}"
                     + (
-                        f" ({len(self._attempted)} window(s) attempted this run)"
+                        f" ({plural(len(self._attempted), 'window')} attempted"
+                        " this run)"
                         if self._attempted
                         else ""
                     )
@@ -168,7 +170,7 @@ class IdleBackfill:
         self._attempted.add(window.start)
         label = (
             f"idle backfill of {window.start.isoformat()} "
-            f"({len(pending)} window(s) left)"
+            f"({plural(len(pending), 'window')} left)"
         )
         logger.info(f"Daemon: {label}")
         try:
