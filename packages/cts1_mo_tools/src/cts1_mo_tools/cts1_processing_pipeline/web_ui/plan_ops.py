@@ -1040,9 +1040,9 @@ def load_incomplete_files(data_dir: Path) -> pl.DataFrame:
 def downlink_ranges(
     missing: list[tuple[int, int]], file_size: int, chunk_bytes: int
 ) -> list[tuple[int, int]]:
-    """`(start, length)` chunks of `chunk_bytes` (or the whole file, if it's
-    smaller) covering every `(start, end)` missing range -- so neighbouring
-    small gaps share a chunk, and big ones are split into several.
+    """`(start, length)` chunks of at least `chunk_bytes` (but at most the whole
+    file) covering every `(start, end)` missing range -- so neighbouring small
+    gaps share a chunk, and a big one goes down whole in one chunk.
     """
     if chunk_bytes <= 0:
         msg = f"Chunk size must be positive, not {chunk_bytes}."
@@ -1050,12 +1050,14 @@ def downlink_ranges(
     chunks: list[tuple[int, int]] = []
     covered = 0  # Everything before this is in a chunk already.
     for gap_start, gap_end in sorted(missing):
-        gap_end = min(gap_end, file_size)  # noqa: PLW2901 -- else it never ends.
+        gap_end = min(gap_end, file_size)  # noqa: PLW2901 -- bad data past the end.
         pos = max(gap_start, covered)
-        while pos < gap_end:
-            start = max(0, min(pos, file_size - chunk_bytes))  # Fit inside the file.
-            chunks.append((start, min(chunk_bytes, file_size)))
-            covered = pos = start + chunk_bytes
+        if pos >= gap_end:
+            continue
+        length = min(max(chunk_bytes, gap_end - pos), file_size)
+        start = max(0, min(pos, file_size - length))  # Fit inside the file.
+        chunks.append((start, length))
+        covered = start + length
     return chunks
 
 
@@ -1093,7 +1095,7 @@ def downlink_targets(
 ) -> list[tuple[str, int]]:
     """`(target, bytes it sends)` downlinking each of `files` (as
     `load_incomplete_files` gives them): the whole file ("<path>;0;0") if it's
-    at most `chunk_bytes`, else `missing_chunk_targets`' chunks of it --
+    at most `chunk_bytes`, else `missing_chunk_targets`' chunks of its gaps --
     leaving out .img/.jpg files under `min_image_bytes`.
     """
     targets: list[tuple[str, int]] = []
@@ -1428,7 +1430,9 @@ def downlink_all_rows(  # noqa: PLR0913
     their `scores`). The best listening is filled first -- the times all the
     stations listening are least likely to miss a packet (by their `scores`) --
     with the first targets. A target that doesn't fit there makes way for the
-    next one that does; targets that never fit are left out. In time order.
+    next one that does; targets that never fit are left out. A target whose
+    one pass outlasts every stretch of `min_stations` listening throughout is
+    started just once, in its turn, and gets however far it gets. In time order.
     """
     events = sorted({_ceil_second(t) for _, a, b in schedule for t in (a, b)})
 
@@ -1450,6 +1454,13 @@ def downlink_all_rows(  # noqa: PLR0913
         ),
         key=lambda t: (miss_chance(t), t),
     )
+
+    def heard_sec(t: datetime) -> float:
+        """How long `min_stations` of those listening at `t` all stay."""
+        ends = sorted((b for _, a, b in schedule if a <= t < b), reverse=True)
+        return (min(ends[min_stations - 1], end) - t).total_seconds()
+
+    longest_sec = max(map(heard_sec, stretches), default=0)
     queue = list(targets)
     rows: list[dict[str, Any]] = []
     busy: list[tuple[datetime, datetime]] = []  # Placed downlinks, gap after included.
@@ -1463,13 +1474,18 @@ def downlink_all_rows(  # noqa: PLR0913
             listening = listening_at(t)
             for target, length in queue if len(listening) >= min_stations else []:  # noqa: B007 -- used after the break
                 interval = downlink_interval_sec(length)
+                too_long = interval > longest_sec  # Never fully heard: start once.
                 # shortcut: repeats are for the stations listening at the start,
                 # some of whom may stop sooner; fine while min_stations is high.
-                repeats = repeats_needed(
-                    (scores.get(s, UNSCORED_STATION_SCORE) for s in listening),
-                    math.ceil(length / BULK_PACKET_BYTES),
-                    min_repeats,
-                    max_repeats,
+                repeats = (
+                    1
+                    if too_long
+                    else repeats_needed(
+                        (scores.get(s, UNSCORED_STATION_SCORE) for s in listening),
+                        math.ceil(length / BULK_PACKET_BYTES),
+                        min_repeats,
+                        max_repeats,
+                    )
                 )
                 done = t + timedelta(seconds=repeats * interval)
                 staying = sum(1 for _, a, b in schedule if a <= t and done <= b)
@@ -1479,7 +1495,7 @@ def downlink_all_rows(  # noqa: PLR0913
                         next_busy is None
                         or done + timedelta(seconds=gap_sec) <= next_busy
                     )
-                    and staying >= min_stations
+                    and (too_long or staying >= min_stations)
                 ):
                     break
             else:  # Nothing fits here: on to the next best stretch.
