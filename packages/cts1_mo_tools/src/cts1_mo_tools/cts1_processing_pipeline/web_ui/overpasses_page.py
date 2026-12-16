@@ -386,6 +386,7 @@ def _plan_fields(key: str, counts: str, notes: dict[str, str]) -> dict[str, str]
 def _passes_table(
     prediction: _Prediction,
     on_notify_toggle: events.Handler[events.GenericEventArguments],
+    on_show_earlier: events.Handler[events.ClickEventArguments] | None,
 ) -> ui.table | None:
     station = prediction.station
     tz = zoneinfo.ZoneInfo(station.timezone)
@@ -396,6 +397,12 @@ def _passes_table(
             ui.label(f"Uplink Overpasses over {station.name}").classes(
                 "text-lg font-bold"
             )
+            if on_show_earlier is not None:
+                ui.button(
+                    f"Show {EARLIER_DAYS_STEP} more days back",
+                    icon="history",
+                    on_click=on_show_earlier,
+                ).props("flat dense")
 
         if not prediction.passes:
             ui.label("No passes in the selected window.").classes(
@@ -513,7 +520,7 @@ def _passes_table(
         # A group's header spans its visible columns: computed in the browser.
         table.add_slot(
             "header",
-            f"""
+            r"""
                 <q-tr>
                     <template v-for="(col, i) in props.cols" :key="col.name">
                         <q-th
@@ -521,13 +528,13 @@ def _passes_table(
                             :colspan="props.cols.filter(
                                 c => c.group === col.group).length"
                             class="text-center text-weight-bold"
-                            :class="{"group-divider": i }"
-                        >{{{{ col.group }}}}</q-th>
+                            :class="{ 'group-divider': i }"
+                        >{{ col.group }}</q-th>
                     </template>
                 </q-tr>
                 <q-tr :props="props">
                     <q-th v-for="col in props.cols" :key="col.name" :props="props">
-                        {{{{ col.label }}}}
+                        {{ col.label }}
                     </q-th>
                 </q-tr>
             """,
@@ -984,13 +991,11 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
         state["prediction"] = prediction
         results.clear()
         with results:
-            if (days_back.value or 0) < MAX_DAYS_BACK:
-                ui.button(
-                    f"Show {EARLIER_DAYS_STEP} more days back",
-                    icon="history",
-                    on_click=_show_earlier,
-                ).props("flat dense")
-            tables["passes"] = _passes_table(prediction, _on_notify_toggle)
+            tables["passes"] = _passes_table(
+                prediction,
+                _on_notify_toggle,
+                _show_earlier if (days_back.value or 0) < MAX_DAYS_BACK else None,
+            )
             _tle_card(prediction)
         _update_status()
 
