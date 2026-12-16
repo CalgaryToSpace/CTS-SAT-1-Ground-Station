@@ -174,6 +174,7 @@ def test_gallery_filters(tmp_path: Path) -> None:
     # Undated (no Sun elevation) is in neither.
     assert keys("Day", complete_only=False) == ["whole", "no_scan"]
     assert keys("Night", complete_only=False) == ["cut_by_camera", "bad_sha"]
+    assert keys("Unknown", complete_only=False) == ["partial_downlink"]
 
 
 def test_preview_enhance(tmp_path: Path) -> None:
