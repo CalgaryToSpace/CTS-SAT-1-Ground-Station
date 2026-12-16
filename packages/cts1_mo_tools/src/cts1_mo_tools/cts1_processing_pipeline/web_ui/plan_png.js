@@ -3,9 +3,10 @@
 // (with no fonts) lacks. Laid out as the Excel download: title (amber), info
 // rows, two to a line (keys shaded), then the table (header shaded).
 //
-// `planPng(rows, info, title, filename)`: downloads as `filename`, or copies
-// to the clipboard if it's empty. Returns "" or the error.
-window.planPng = async (rows, info, title, filename) => {
+// `planPng(rows, unused, info, title, filename)`: downloads as `filename`, or
+// copies to the clipboard if it's empty. `unused[r][c]` hatches `rows[r][c]`,
+// as the sheet greys a field the row's Mode doesn't use. Returns "" or the error.
+window.planPng = async (rows, unused, info, title, filename) => {
   const FACE = "ui-monospace, Consolas, 'DejaVu Sans Mono', monospace";
   const PAD = 6;
   const MARGIN = 12;
@@ -21,21 +22,35 @@ window.planPng = async (rows, info, title, filename) => {
   for (let i = 0; i < info.length; i += 2) {
     pairs.push([...info[i], ...(info[i + 1] || ["", ""])]);
   }
+  // Grey diagonal stripes, for an unused field.
+  const tile = document.createElement("canvas");
+  tile.width = tile.height = 8;
+  const t = tile.getContext("2d");
+  t.fillStyle = "#f2f2f2";
+  t.fillRect(0, 0, 8, 8);
+  t.strokeStyle = "#cfcfcf";
+  t.beginPath();
+  t.moveTo(0, 8);
+  t.lineTo(8, 0);
+  t.stroke();
+  const hatch = ctx.createPattern(tile, "repeat");
+  // Each block's cells, which are bold, and each cell's fill (top down).
+  const GREY = "#e8e8e8";
   const blocks = [
-    [[[title]], () => true, "#ffc107"],
-    [pairs, (r, c) => c % 2 === 0, "#e8e8e8"],
-    [rows, (r) => r === 0, "#e8e8e8"],
+    [[[title]], () => true, () => "#ffc107"],
+    [pairs, (r, c) => c % 2 === 0, (r, c) => (c % 2 === 0 ? GREY : "white")],
+    [rows, (r) => r === 0, (r, c) => (r === 0 ? GREY : unused[r][c] ? hatch : "white")],
   ].filter(([cells]) => cells.some((row) => row.some((v) => v)));
   const width = (v, bold) => {
     ctx.font = font(bold);
     return Math.ceil(Math.max(...lines(v).map((l) => ctx.measureText(l).width)));
   };
-  const layouts = blocks.map(([cells, shaded, fill]) => ({
+  const layouts = blocks.map(([cells, bold, fill]) => ({
     cells,
-    shaded,
+    bold,
     fill,
     widths: cells[0].map(
-      (_, c) => Math.max(...cells.map((row, r) => width(row[c], shaded(r, c)))) + 2 * PAD,
+      (_, c) => Math.max(...cells.map((row, r) => width(row[c], bold(r, c)))) + 2 * PAD,
     ),
     heights: cells.map((row) => Math.max(...row.map((v) => lines(v).length)) * LINE + 2 * PAD),
   }));
@@ -49,15 +64,15 @@ window.planPng = async (rows, info, title, filename) => {
   ctx.textBaseline = "top";
   ctx.strokeStyle = "#999";
   let y = MARGIN;
-  for (const { cells, shaded, fill, widths, heights } of layouts) {
+  for (const { cells, bold, fill, widths, heights } of layouts) {
     cells.forEach((row, r) => {
       let x = MARGIN;
       row.forEach((v, c) => {
-        ctx.fillStyle = shaded(r, c) ? fill : "white";
+        ctx.fillStyle = fill(r, c);
         ctx.fillRect(x, y, widths[c], heights[r]);
         ctx.strokeRect(x + 0.5, y + 0.5, widths[c], heights[r]);
         ctx.fillStyle = "black";
-        ctx.font = font(shaded(r, c));
+        ctx.font = font(bold(r, c));
         lines(v).forEach((l, i) => ctx.fillText(l, x + PAD, y + PAD + 2 + i * LINE));
         x += widths[c];
       });

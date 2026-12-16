@@ -12,7 +12,6 @@ from __future__ import annotations
 __all__ = ["PLAN_OPS_PATH", "build_plan_ops_page"]
 
 import asyncio
-import json
 import re
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -20,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 from zoneinfo import ZoneInfo
 
+import orjson
 import polars as pl
 from nicegui import app, run, ui
 
@@ -129,6 +129,17 @@ _SHEET_COLUMNS: list[dict[str, Any]] = [
 `width` is the most the sheet sizes it to fit its contents, `minWidth` (default
 50) the least; `modes` makes a column read-only and greyed on rows of any other
 Mode (see `plan_sheet.js`), and blanks it when a row's Mode changes to one."""
+
+
+def _unused_fields(mode: str) -> set[str]:
+    """The fields a command of Mode `mode` doesn't use (greyed in the sheet);
+    none for a blank Mode."""
+    mode = mode.strip().lower()
+    return {
+        col["name"]
+        for col in _SHEET_COLUMNS
+        if mode and "modes" in col and mode not in {m.lower() for m in col["modes"]}
+    }
 
 
 def _mode_fields(mode: str, row: dict[str, Any]) -> dict[str, str]:
@@ -827,9 +838,14 @@ def _build_planner(  # noqa: C901, PLR0915
         """Drawn by `plan_png.js`; copied to the clipboard if no `filename`."""
         title = "TRAINING PLAN -- NOT FOR UPLINK" if training else ""
         table = _table()
+        unused = [[False] * len(table[0])] + [
+            [k in _unused_fields(c["mode"] or "") for k in plan_ops.TABLE_COLUMNS]
+            for c in shown
+        ]
         if len({row[0] for row in table[1:]}) <= 1:  # Its "Uplink pass" column.
             table = [row[1:] for row in table]
-        args = json.dumps([table, _info(), title, filename])
+            unused = [row[1:] for row in unused]
+        args = orjson.dumps([table, unused, _info(), title, filename]).decode()
         error = await ui.run_javascript(f"return await planPng(...{args});")
         if error:
             ui.notify(f"Couldn't make the image ({error}).", type="negative")
