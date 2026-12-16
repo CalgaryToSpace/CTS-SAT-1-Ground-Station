@@ -20,7 +20,6 @@ from __future__ import annotations
 
 __all__ = ["build_overpasses_page"]
 
-import html
 import json
 import zoneinfo
 from dataclasses import dataclass
@@ -388,15 +387,6 @@ def _passes_table(
 
     with ui.card().classes("w-full"):
         ui.label(f"Uplink Overpasses over {station.name}").classes("text-lg font-bold")
-        ui.label(
-            f"{station.latitude_deg:.4f}°, {station.longitude_deg:.4f}°, "
-            f"{station.altitude_m:.0f} m -- AOS/LOS are when "
-            f"{prediction.tle.name} crosses the horizon. TCMDs Uplinked is the change "
-            "in the beacons' total "
-            "telecommand count from beacons before AOS vs. after LOS. The Pending "
-            "columns show the peak of the pending telecommand "
-            "counts from AOS until the next pass."
-        ).classes("text-caption text-grey")
 
         if not prediction.passes:
             ui.label("No passes in the selected window.").classes(
@@ -435,9 +425,13 @@ def _passes_table(
             },
             {
                 "name": "tcmd_counts",
-                "label": "Total TCMD Count (Before → After)",
+                "label": "Total TCMDs (Before → After)",
                 "field": "tcmd_counts",
                 "align": "right",
+                # The table is min-content wide (see _TABLE_CSS): without this
+                # the header wraps a word a line.
+                "headerStyle": "min-width: 8rem",
+                "style": "white-space: nowrap",
             },
             {
                 "name": "tcmds_uplinked",
@@ -605,37 +599,6 @@ def _passes_table(
     return table
 
 
-def _next_pass_summary(prediction: _Prediction) -> tuple[object, str]:
-    """(What it's about, as HTML): the HTML only changes with the former, as
-    its countdown ticks in the browser (`_live_duration`)."""
-    now = datetime.now(UTC)
-    tz = zoneinfo.ZoneInfo(prediction.station.timezone)
-    station = html.escape(prediction.station.name)
-    for p in prediction.passes:
-        if p.aos <= now < p.los:
-            return (prediction.station, p.aos, "in progress"), (
-                f"Pass in progress over {station}: LOS in "
-                f"{_live_duration(p.los, now)} (max elevation "
-                f"{p.max_elevation_deg:.1f}°)."
-            )
-        if now < p.aos:
-            return (prediction.station, p.aos, "next"), (
-                f"Next pass over {station}: AOS in "
-                f"{_live_duration(p.aos, now)}, at "
-                f"{p.aos.astimezone(tz):%a %H:%M:%S %Z} (max elevation "
-                f"{p.max_elevation_deg:.1f}°, {duration_str(p.duration)} long)."
-            )
-    return prediction.station, "No upcoming passes in the selected window."
-
-
-def _live_duration(until: datetime, now: datetime) -> str:
-    """The time from `now` to `until`, ticked in the browser (`add_live_times`)."""
-    ms = int(until.timestamp() * 1000)
-    return (
-        f'<span class="live-duration" data-ms="{ms}">{duration_str(until - now)}</span>'
-    )
-
-
 def _tle_card(prediction: _Prediction) -> None:
     tle = prediction.tle
     now = datetime.now(UTC)
@@ -779,9 +742,10 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
             ui.label("Overpasses").classes("text-2xl font-bold")
             refresh_button = ui.button("Refresh", icon="refresh")
 
-        with ui.card().classes("w-full"):
-            ui.label("Prediction settings").classes("text-lg font-bold")
-            with ui.row().classes("gap-4 flex-wrap items-end mt-2"):
+        with ui.expansion("Prediction settings", icon="tune", value=False).classes(
+            "w-full border rounded"
+        ):
+            with ui.row().classes("gap-4 flex-wrap items-end"):
                 norad_id = ui.input(
                     "Satellite NORAD ID", value=overpasses.DEFAULT_NORAD_ID
                 ).classes("w-36")
@@ -838,6 +802,9 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
                     on_click=_reset_station,
                 ).props("flat")
 
+        error_label = ui.label("").classes("text-negative")
+        results = ui.column().classes("w-full gap-4")
+
         with ui.card().classes("w-full"):
             ui.label("Notifications").classes("text-lg font-bold")
             with ui.row().classes("gap-4 flex-wrap items-center mt-2"):
@@ -848,11 +815,6 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
                     "Send test notification", icon="notifications"
                 ).props("outline")
                 permission_label = ui.label("").classes("text-caption")
-
-        status_label = ui.html("", sanitize=False).classes("text-body1 font-bold")
-        status_about: list[object] = [False]  # What it's showing; never False.
-        error_label = ui.label("").classes("text-negative")
-        results = ui.column().classes("w-full gap-4")
 
     def _show_permission(permission: str) -> None:
         permission_label.text = _PERMISSION_DESCRIPTIONS.get(
@@ -942,10 +904,6 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
     def _update_status() -> None:
         prediction = state["prediction"]
         if prediction is not None:
-            about, content = _next_pass_summary(prediction)
-            if about != status_about[0]:  # Not every tick: see `layout.add_live_times`.
-                status_about[0] = about
-                status_label.set_content(content)
             _refresh_pass_countdowns(prediction)
         _check_notifications()
 
