@@ -23,6 +23,7 @@ __all__ = [
     "USERS_FILENAME",
     "PlanLockedError",
     "PlanOpsStore",
+    "agenda_counts_str",
     "build_pass_agenda",
     "check_command",
     "check_login",
@@ -76,6 +77,7 @@ import numpy as np
 import openpyxl
 import polars as pl
 import satkit as sk
+from loguru import logger
 from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 
@@ -774,7 +776,53 @@ def build_pass_agenda(commands: list[dict[str, Any]], pass_aos: datetime) -> str
     Raises:
         ValueError: On a command the agenda can't be built with.
     """
-    rows = [
+    rows = _agenda_rows(commands, pass_aos)
+    if not rows:
+        return ""
+    agenda = build_agenda(pass_aos, rows)
+    return build_summary_comment(rows) + "\n\n" + "\n".join(agenda) + "\n"
+
+
+def agenda_counts_str(
+    commands: list[dict[str, Any]],
+    pass_aos: datetime | None,
+    sep: str = " · ",
+    *,
+    rows: bool = True,
+) -> str:
+    """Like "3 rows · 4 distinct TCMDs · 12 uplink TCMDs": the rows (unless
+    not `rows`), then the telecommands in their agenda for the pass at
+    `pass_aos`, without and with repeats (Repeat, Random, the first command's
+    copies). No TCMDs with no pass or rows; "?" if the agenda can't be built."""
+    parts = [plural(len(commands), "row")] if rows else []
+    if pass_aos is None or not commands:
+        return sep.join(parts)
+    # shortcut: silences its "tsexec in the past" warnings process-wide while
+    # this builds, so a concurrent download may lose its (logged-only) ones.
+    logger.disable(_AGENDA_LOGGER)
+    try:
+        lines = build_agenda(pass_aos, _agenda_rows(commands, pass_aos))
+    except ValueError:
+        return sep.join([*parts, "? TCMDs (the agenda has an error)"])
+    finally:
+        logger.enable(_AGENDA_LOGGER)
+    return sep.join(
+        [
+            *parts,
+            plural(len(set(lines)), "distinct TCMD"),
+            plural(len(lines), "uplink TCMD"),
+        ]
+    )
+
+
+_AGENDA_LOGGER: Final = "cts1_mo_tools.cts1_spreadsheet_to_agenda"
+
+
+def _agenda_rows(
+    commands: list[dict[str, Any]], pass_aos: datetime
+) -> list[dict[str, str]]:
+    """`commands` as `build_agenda`'s spreadsheet rows."""
+    return [
         {
             "Mode": c["mode"],
             "tsexec Start (UTC)": _sheet_time(
@@ -793,10 +841,6 @@ def build_pass_agenda(commands: list[dict[str, Any]], pass_aos: datetime) -> str
         }
         for c in commands
     ]
-    if not rows:
-        return ""
-    agenda = build_agenda(pass_aos, rows)
-    return build_summary_comment(rows) + "\n\n" + "\n".join(agenda) + "\n"
 
 
 # ---------------------------------------------------------------------

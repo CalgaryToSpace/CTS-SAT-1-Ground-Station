@@ -190,8 +190,8 @@ def _pass_key(p: overpasses.Overpass) -> str:
 
 
 def _commands_str(n: int) -> str:
-    """Like " · 3 commands", appended to a pass's label; "" for none."""
-    return f" · {n} command{'' if n == 1 else 's'}" if n else ""
+    """Like " · 3 rows", appended to a pass's label; "" for none."""
+    return f" · {plural(n, 'row')}" if n else ""
 
 
 _FIT_TOOLS = """
@@ -316,7 +316,7 @@ def _build_planner(  # noqa: C901, PLR0915
     ) as toolbar:
         # The pass, first: the notes below and the sheet are of it.
         view = (
-            ui.select({_ALL: "All commands"}, label="Uplink pass", value=_ALL)
+            ui.select({_ALL: "All rows"}, label="Uplink pass", value=_ALL)
             .props("dense")
             .classes("w-80 shrink-0")
         )
@@ -342,6 +342,10 @@ def _build_planner(  # noqa: C901, PLR0915
                     .classes("w-44")
                 )
         pass_window = ui.label().classes(
+            "text-xs leading-tight whitespace-pre-line text-gray-600"
+        )
+        # Its agenda's TCMDs (its rows are in the pass picker's label).
+        agenda_counts = ui.label().classes(
             "text-xs leading-tight whitespace-pre-line text-gray-600"
         )
         ui.separator().props("vertical")
@@ -542,7 +546,7 @@ def _build_planner(  # noqa: C901, PLR0915
             return
         seen_revision = revision
         options = _options()
-        view.set_options({_ALL: "All commands"} | options)
+        view.set_options({_ALL: "All rows"} | options)
         for menu, action in ((move_to, _move), (copy_to, _copy_to)):
             menu.clear()
             with menu:
@@ -607,6 +611,13 @@ def _build_planner(  # noqa: C901, PLR0915
             else ""
         )
         pass_window.set_visibility(p is not None)
+        agenda_counts.set_text(
+            ""
+            if view.value in {_ALL, _LATER}
+            else plan_ops.agenda_counts_str(
+                shown, plan_ops.parse_stored_time(view.value), "\n", rows=False
+            )
+        )
         _show_notes()
 
     def _show_notes() -> None:
@@ -822,7 +833,7 @@ def _build_planner(  # noqa: C901, PLR0915
         if not (ids := await _selected_ids()) or (who := _who()) is None:
             return
         with ui.dialog() as dialog, ui.card():
-            ui.label(f"Delete {plural(len(ids), 'command')} for everyone?")
+            ui.label(f"Delete {plural(len(ids), 'row')} for everyone?")
             with ui.row():
                 ui.button("Cancel", on_click=dialog.close).props("flat")
                 ui.button(

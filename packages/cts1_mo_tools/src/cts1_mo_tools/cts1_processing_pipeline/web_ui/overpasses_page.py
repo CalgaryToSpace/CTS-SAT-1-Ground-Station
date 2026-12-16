@@ -22,7 +22,6 @@ __all__ = ["build_overpasses_page"]
 
 import json
 import zoneinfo
-from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
@@ -205,8 +204,9 @@ class _Prediction:
     passes: list[overpasses.Overpass]
     tcmds: list[_PassTcmds]
     """Per pass."""
-    plan: dict[str, tuple[int, dict[str, str]]] | None
-    """Each planned pass's command count and notes, by `plan_ops.pass_key`;
+    plan: dict[str, tuple[str, dict[str, str]]] | None
+    """Each planned pass's `plan_ops.agenda_counts_str` and notes, by
+    `plan_ops.pass_key`;
     None if these aren't the plan's passes (not RAO's), or not signed in."""
 
 
@@ -327,7 +327,7 @@ def _pass_rows(
         row = (
             {}
             if prediction.plan is None  # Not even sent to the browser, then.
-            else _plan_fields(key, *prediction.plan.get(key, (0, {})))
+            else _plan_fields(key, *prediction.plan.get(key, ("", {})))
         )
         rows.append(
             {
@@ -362,16 +362,16 @@ def _pass_rows(
     return rows
 
 
-def _plan_fields(key: str, n_commands: int, notes: dict[str, str]) -> dict[str, str]:
-    """A pass row's Plan columns."""
+def _plan_fields(key: str, counts: str, notes: dict[str, str]) -> dict[str, str]:
+    """A pass row's Plan columns; `counts` "" if it has no commands."""
     return {
         "plan_url": f"{plan_ops.PLAN_OPS_PATH}?aos={quote(key)}",
-        "plan": f"{n_commands} cmd{'' if n_commands == 1 else 's'}",
+        "plan": counts or "0 rows",
         "agenda": "\n".join(
             [notes.get("agenda_lock") or plan_ops.AGENDA_LOCK_VALUES[0]]
             + [f"{label}: {notes.get(f) or '-'}" for f, label in _AGENDA_ROLES.items()]
         )
-        if n_commands
+        if counts
         else "",  # Not being planned.
     } | {f: notes.get(f, "") for f in _CLAMPED_NOTES}
 
@@ -547,7 +547,8 @@ def _passes_table(
             r"""
                 <q-td :props="props">
                     <a v-if="props.row.plan_url" :href="props.row.plan_url"
-                        class="text-primary">{{ props.value }}</a>
+                        class="text-primary" style="white-space: pre-line"
+                        >{{ props.value }}</a>
                 </q-td>
             """,
         )
@@ -686,16 +687,26 @@ def _fetch_and_predict(  # noqa: PLR0913
     )
 
 
-def _load_plan(db: Path) -> dict[str, tuple[int, dict[str, str]]]:
-    """The live plan's command count and notes per pass (see `_Prediction`)."""
+def _load_plan(db: Path) -> dict[str, tuple[str, dict[str, str]]]:
+    """The live plan's counts and notes per pass (see `_Prediction`)."""
     if not db.exists():
         return {}
     store = plan_ops.PlanOpsStore(db)
     notes = store.list_pass_notes()
-    counts = Counter(c["uplink_aos"] for c in store.list_commands())
+    by_aos: dict[str, list[dict[str, Any]]] = {}
+    for c in store.list_commands():
+        if c["uplink_aos"]:
+            by_aos.setdefault(c["uplink_aos"], []).append(c)
     return {
-        aos: (counts[aos], notes.get(aos, {}))
-        for aos in (counts.keys() | notes.keys()) - {None}
+        aos: (
+            plan_ops.agenda_counts_str(
+                by_aos[aos], plan_ops.parse_stored_time(aos), sep="\n"
+            )
+            if aos in by_aos
+            else "",
+            notes.get(aos, {}),
+        )
+        for aos in by_aos.keys() | notes.keys()
     }
 
 

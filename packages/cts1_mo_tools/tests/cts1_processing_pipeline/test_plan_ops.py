@@ -18,6 +18,7 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui import plan_ops
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses import Overpass
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import (
     PlanOpsStore,
+    agenda_counts_str,
     build_pass_agenda,
     check_login,
     downlink_all_rows,
@@ -200,6 +201,31 @@ def test_training_users_and_plan(tmp_path: Path) -> None:
     assert practice.revision() > rev  # Open training pages reload.
     assert [c["notes"] for c in practice.list_commands()] == ["real"]
     assert practice.undo("alice") == "Nothing to undo."  # Not the live history.
+
+
+def test_agenda_counts_str() -> None:
+    commands = [
+        dict(plan_ops.FIELD_DEFAULTS, telecommand="CTS1+a()!", random="2"),
+        dict(
+            plan_ops.FIELD_DEFAULTS,
+            mode="Interval",
+            tsexec_start="2026-10-26 00:50:00",
+            tsexec_end="2026-10-26 00:54:00",
+            interval="2 min",
+            telecommand="CTS1+b()!",
+        ),
+    ]
+    # Distinct: the first command, a, and b's 3 executions. Uplink: the first
+    # command's 5 copies, a once + 2 random, and b's 3.
+    assert agenda_counts_str(commands, AOS) == (
+        "2 rows · 5 distinct TCMDs · 11 uplink TCMDs"
+    )
+    assert agenda_counts_str(commands, None) == "2 rows"
+    assert agenda_counts_str(commands, AOS, "\n", rows=False) == (
+        "5 distinct TCMDs\n11 uplink TCMDs"
+    )
+    commands[0]["mode"] = "Bogus"
+    assert agenda_counts_str(commands, AOS, sep="\n").startswith("2 rows\n? TCMDs")
 
 
 def test_build_pass_agenda() -> None:
