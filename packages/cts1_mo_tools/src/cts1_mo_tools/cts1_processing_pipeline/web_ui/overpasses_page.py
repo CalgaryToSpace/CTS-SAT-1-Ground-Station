@@ -20,12 +20,13 @@ from __future__ import annotations
 
 __all__ = ["build_overpasses_page"]
 
+import html
 import json
 import zoneinfo
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
-from typing import Any
+from typing import Any, Final
 from urllib.parse import quote
 
 import polars as pl
@@ -223,6 +224,29 @@ def _time_until_aos_str(p: overpasses.Overpass, now: datetime) -> str:
     return age_str(p.aos, now=now)
 
 
+_COUNTDOWN_JS: Final = """
+setInterval(() => {
+  // As `duration_str`: its two largest whole units.
+  const dur = (s) =>
+    s < 60 ? `${s}s`
+    : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s`
+    : s < 86400 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
+    : `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
+  for (const el of document.querySelectorAll(".live-age, .live-duration")) {
+    const ms = Date.now() - Number(el.dataset.ms);
+    const sec = Math.floor(Math.abs(ms) / 1000);
+    const text = el.classList.contains("live-duration") ? dur(sec)
+      : ms < 0 ? `in ${dur(sec)}` : `${dur(sec)} ago`;
+    if (el.textContent !== text) el.textContent = text;
+  }
+}, 1000);
+"""
+"""Ticks the page's countdowns in the browser: `.live-age` spans as
+`age_str`, `.live-duration` as `duration_str`, each to its `data-ms`. From the
+server, each tick would be an element update, which re-renders the whole page
+(see `mpi_strip_view`), dropping any text selected in it."""
+
+
 def _tcmds_uplinked_str(status: str, tcmds: _PassTcmds) -> str:
     if status not in _PAST_STATUSES:
         return "—"
@@ -334,7 +358,9 @@ def _pass_rows(
                 "index": i,
                 "notify": _matching_notify_aos(p.aos, notify_aos) is not None,
                 "aos_iso": p.aos.isoformat(),
+                "aos_ms": int(p.aos.timestamp() * 1000),
                 "status": status,
+                # Then ticked in the browser (`_COUNTDOWN_JS`).
                 "time_until_aos": _time_until_aos_str(p, now),
                 "aos_utc": p.aos.strftime(_UTC_DATETIME_FORMAT),
                 "los_utc": p.los.strftime(_UTC_DATETIME_FORMAT),
@@ -547,6 +573,16 @@ def _passes_table(
                 </q-td>
             """,
         )
+        # Ticked in the browser (`_COUNTDOWN_JS`).
+        table.add_slot(
+            "body-cell-time_until_aos",
+            r"""
+                <q-td :props="props">
+                    <span class="live-age" :data-ms="props.row.aos_ms"
+                        >{{ props.value }}</span>
+                </q-td>
+            """,
+        )
         table.add_slot(
             "body-cell-plan",
             r"""
@@ -593,24 +629,35 @@ def _passes_table(
     return table
 
 
-def _next_pass_summary(prediction: _Prediction) -> str:
+def _next_pass_summary(prediction: _Prediction) -> tuple[object, str]:
+    """(What it's about, as HTML): the HTML only changes with the former, as
+    its countdown ticks in the browser (`_live_duration`)."""
     now = datetime.now(UTC)
     tz = zoneinfo.ZoneInfo(prediction.station.timezone)
+    station = html.escape(prediction.station.name)
     for p in prediction.passes:
         if p.aos <= now < p.los:
-            return (
-                f"Pass in progress over {prediction.station.name}: LOS in "
-                f"{duration_str(p.los - now)} (max elevation "
+            return (prediction.station, p.aos, "in progress"), (
+                f"Pass in progress over {station}: LOS in "
+                f"{_live_duration(p.los, now)} (max elevation "
                 f"{p.max_elevation_deg:.1f}°)."
             )
         if now < p.aos:
-            return (
-                f"Next pass over {prediction.station.name}: AOS in "
-                f"{duration_str(p.aos - now)}, at "
+            return (prediction.station, p.aos, "next"), (
+                f"Next pass over {station}: AOS in "
+                f"{_live_duration(p.aos, now)}, at "
                 f"{p.aos.astimezone(tz):%a %H:%M:%S %Z} (max elevation "
                 f"{p.max_elevation_deg:.1f}°, {duration_str(p.duration)} long)."
             )
-    return "No upcoming passes in the selected window."
+    return prediction.station, "No upcoming passes in the selected window."
+
+
+def _live_duration(until: datetime, now: datetime) -> str:
+    """The time from `now` to `until`, ticked in the browser (`_COUNTDOWN_JS`)."""
+    ms = int(until.timestamp() * 1000)
+    return (
+        f'<span class="live-duration" data-ms="{ms}">{duration_str(until - now)}</span>'
+    )
 
 
 def _tle_card(prediction: _Prediction) -> None:
@@ -749,6 +796,7 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
     sent_notifications: set[tuple[datetime, str]] = set()
     app.storage.user.setdefault(_NOTIFY_LEAD_STORAGE_KEY, DEFAULT_NOTIFY_LEAD_MIN)
     ui.add_css(_ROW_CSS + _TABLE_CSS)
+    ui.add_head_html(f"<script>{_COUNTDOWN_JS}</script>")
 
     with page_shell():
         with ui.row().classes("w-full items-center justify-between"):
@@ -825,7 +873,8 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
                 ).props("outline")
                 permission_label = ui.label("").classes("text-caption")
 
-        status_label = ui.label("").classes("text-body1 font-bold")
+        status_label = ui.html("", sanitize=False).classes("text-body1 font-bold")
+        status_about: list[object] = [False]  # What it's showing; never False.
         error_label = ui.label("").classes("text-negative")
         results = ui.column().classes("w-full gap-4")
 
@@ -893,9 +942,9 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
             # A pass that's ended since the prediction has no counts until
             # the next one loads newer beacons.
             status = _pass_status(p, now, tcmds)
+            # Not Time Until AOS: the browser ticks it (`_COUNTDOWN_JS`).
             fresh = {
                 "status": status,
-                "time_until_aos": _time_until_aos_str(p, now),
                 "tcmd_counts": _tcmd_counts_str(status, tcmds),
                 "tcmds_uplinked": _tcmds_uplinked_str(status, tcmds),
                 "pending_tcmd_peak": _peak_str(
@@ -917,7 +966,10 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
     def _update_status() -> None:
         prediction = state["prediction"]
         if prediction is not None:
-            status_label.text = _next_pass_summary(prediction)
+            about, content = _next_pass_summary(prediction)
+            if about != status_about[0]:  # Not every tick: see `_COUNTDOWN_JS`.
+                status_about[0] = about
+                status_label.set_content(content)
             _refresh_pass_countdowns(prediction)
         _check_notifications()
 
