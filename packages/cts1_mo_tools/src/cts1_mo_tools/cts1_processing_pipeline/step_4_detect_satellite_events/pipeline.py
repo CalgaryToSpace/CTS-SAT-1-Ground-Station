@@ -82,6 +82,7 @@ from cts1_mo_tools.cts1_decode_satnogs_packets import (
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
+from cts1_mo_tools.plural import plural
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -248,6 +249,6 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
 
     counts = result_df["event_type"].value_counts().sort("event_type")
     logger.info(
-        f"Done. {result_df.height:,} event(s) written to {out_path}: "
+        f"Done. {plural(result_df.height, 'event')} written to {out_path}: "
         + ", ".join(f"{row['event_type']}={row['count']}" for row in counts.to_dicts())
     )

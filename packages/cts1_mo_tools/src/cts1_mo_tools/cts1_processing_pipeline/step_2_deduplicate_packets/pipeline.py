@@ -93,6 +93,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_1_download_and_demodulate impor
 from cts1_mo_tools.cts1_processing_pipeline.step_2_deduplicate_packets import (
     sat_clock,
 )
+from cts1_mo_tools.plural import plural
 
 DEFAULT_DATA_DIR = step_1_pipeline.DEFAULT_DATA_DIR
 OUTPUT_FILENAME = "distinct_packets_over_time.parquet"
@@ -717,8 +718,8 @@ def _run_incremental(
             partitions.write_frame(updated, out_path, months={month})
             rewritten.append(month)
     logger.info(
-        f"Done. Recomputed {recomputed.height:,} distinct packet(s) of "
-        f"{len(contents):,} content(s) seen in changed raw month(s) "
+        f"Done. Recomputed {plural(recomputed.height, 'distinct packet')} of "
+        f"{plural(len(contents), 'content')} seen in changed raw month(s) "
         f"{sorted(changed_months)}; month(s) {rewritten} of {out_path} changed."
     )
 
@@ -780,7 +781,7 @@ def _run_full(packets_path: Path, observations: pl.LazyFrame, out_path: Path) ->
         median=pl.col("packet_count").median(),
     ).row(0, named=True)
     logger.info(
-        f"Done. {stats['distinct']:,} distinct packet(s) written to {out_path}."
+        f"Done. {plural(stats['distinct'], 'distinct packet')} written to {out_path}."
     )
     logger.info(
         f"On average, each packet was received+decoded "

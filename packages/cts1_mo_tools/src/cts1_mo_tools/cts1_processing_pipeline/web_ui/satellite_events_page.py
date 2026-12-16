@@ -22,6 +22,7 @@ from nicegui import ui
 from cts1_mo_tools.cts1_processing_pipeline.step_4_detect_satellite_events.pipeline import (  # noqa: E501
     EVENT_SPECS,
 )
+from cts1_mo_tools.plural import plural
 from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import satellite_events
@@ -120,7 +121,7 @@ def _events_table(events: pl.DataFrame) -> None:
         """,
     )
     with ui.row().classes("items-center gap-2 mt-2"):
-        ui.label(f"{events.height:,} event(s).").classes("text-caption text-grey")
+        ui.label(f"{plural(events.height, 'event')}.").classes("text-caption text-grey")
         if events.height > EVENTS_SHOWN_BY_DEFAULT:
             show_all = ui.button(
                 "Show all",
@@ -296,7 +297,7 @@ def _tx_outages_table(outages: pl.DataFrame) -> None:
                 </q-td>
             """,
         )
-        ui.label(f"{outages.height:,} outage(s).").classes(
+        ui.label(f"{plural(outages.height, 'outage')}.").classes(
             "text-caption text-grey mt-2"
         )
 

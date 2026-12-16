@@ -77,6 +77,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
 from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
     pipeline as step_7_pipeline,
 )
+from cts1_mo_tools.plural import plural
 
 from . import beacons as beacon_summary
 
@@ -907,7 +908,7 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
         pl.col("collection_time_source") == "analysis"
     ).height
     logger.info(
-        f"Done. {all_analyses.height:,} distinct MPI analysis response(s) "
+        f"Done. {plural(all_analyses.height, 'distinct MPI analysis response')} "
         f"written to {analyses_path}; {collections.height:,} MPI "
         f"collection(s) written to {collections_path}, {timed_by_analysis:,} "
         "of them timed by an analysis."

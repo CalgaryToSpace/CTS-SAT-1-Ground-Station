@@ -103,6 +103,7 @@ from cts1_mo_tools.cts1_spreadsheet_to_agenda import (
     build_agenda,
     build_summary_comment,
 )
+from cts1_mo_tools.plural import plural
 from cts1_mo_tools.time_str import duration_str
 
 if TYPE_CHECKING:
@@ -1073,7 +1074,11 @@ def load_satnogs_windows(
         LookupError: If step 13 hasn't fetched the schedule yet.
     """
     return [
-        (max(w.start, start), min(w.end, end), f"{w.station_count} station(s)")
+        (
+            max(w.start, start),
+            min(w.end, end),
+            plural(w.station_count, "station"),
+        )
         for w in _satnogs_coverage(data_dir, start, end)
     ]
 

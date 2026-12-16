@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from cts1_mo_tools import satnogs_data
+from cts1_mo_tools.plural import plural
 
 from . import daemon_signals
 from .common import parse_start_filter
@@ -345,7 +346,9 @@ def run(  # noqa: PLR0913
         run_once("backfill", incremental=False)
 
         while True:
-            logger.info(f"Daemon: sleeping up to {interval} minute(s) until next run")
+            logger.info(
+                f"Daemon: sleeping up to {plural(interval, 'minute')} until next run"
+            )
             was_triggered = sleep_until_next_run(
                 data_dir=data_dir,
                 interval=interval,

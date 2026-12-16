@@ -25,6 +25,7 @@ from cts1_mo_tools import adcs_pointing as pointing
 from cts1_mo_tools import cts1_plan_mpi_ops as mpi_ops
 from cts1_mo_tools import cts1_tle_formatter
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import default_agenda_filename
+from cts1_mo_tools.plural import plural
 from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import overpasses, plan_ops, plan_recipes
@@ -643,7 +644,9 @@ def _build_planner(  # noqa: C901, PLR0915
         saved = {r["name"]: r for r in store.list_recipes()}
         builtin = {r["name"] for r in plan_recipes.BUILTIN_RECIPES}
         with ui.dialog() as dialog, ui.card().classes("w-[32rem] max-w-full"):
-            ui.label(f"Save {len(rows)} row(s) as a recipe").classes("font-bold")
+            ui.label(f"Save {plural(len(rows), 'row')} as a recipe").classes(
+                "font-bold"
+            )
             name = ui.input("Name").classes("w-full")
             notes = ui.input("Notes (optional)").classes("w-full")
             warning = ui.label().classes("text-sm text-orange-700")
@@ -740,7 +743,7 @@ def _build_planner(  # noqa: C901, PLR0915
         if not (ids := await _selected_ids()) or (who := _who()) is None:
             return
         with ui.dialog() as dialog, ui.card():
-            ui.label(f"Delete {len(ids)} command(s) for everyone?")
+            ui.label(f"Delete {plural(len(ids), 'command')} for everyone?")
             with ui.row():
                 ui.button("Cancel", on_click=dialog.close).props("flat")
                 ui.button(
@@ -1602,16 +1605,16 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     f"🪄 Downlink chunk: {path} bytes {int(offset):,} + {int(length):,}"
                 )
             if _on(list_dirs_tab):
-                return f"🪄 List directories: {len(rows)} listing(s)"
+                return f"🪄 List directories: {plural(len(rows), 'listing')}"
             if _on(all_tab):
                 files_ = len({r["telecommand"] for r in rows})
                 where = f" in {all_paths.value}" if all_paths.value else ""
-                return f"🪄 Downlink all: {files_} missing file chunk(s){where}"
+                return f"🪄 Downlink all: {plural(files_, 'missing file chunk')}{where}"
             pics = sum(
                 r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX) for r in rows
             )
             if _on(region_photo_tab):
-                return f"🪄 Aurora/STEVE: {pics} photo(s)"
+                return f"🪄 Aurora/STEVE: {plural(pics, 'photo')}"
             if _on(place_photo_tab):
                 return "🪄 Photo of a place: " + "; ".join(
                     f"{r['lat']:.2f}°, {r['lon']:.2f}°" for r in place_table.rows
@@ -1628,13 +1631,13 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             count.text = "Counting rows..."
             try:
                 rows = await _build()
-                text = f"Populate will add {len(rows)} row(s)"
+                text = f"Populate will add {plural(len(rows), 'row')}"
                 if _on(region_photo_tab) or _on(place_photo_tab):
                     pics = sum(
                         r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX)
                         for r in rows
                     )
-                    text += f", taking {pics} photo(s)"
+                    text += f", taking {plural(pics, 'photo')}"
                 text += "."
             except Exception as exc:  # noqa: BLE001 -- show any failure to the operator
                 text = f"Can't populate: {exc}"
@@ -1672,7 +1675,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         f"{old}\n{summary}" if old else summary,
                         user,
                     )
-            ui.notify(f"Added {len(rows)} row(s).", type="positive")
+            ui.notify(f"Added {plural(len(rows), 'row')}.", type="positive")
             dialog.delete()
 
         def _refresh_windows() -> None:
@@ -1694,7 +1697,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     timedelta(),
                 )
                 windows_info.text = (
-                    f"{len(windows_table.rows)} window(s), "
+                    f"{plural(len(windows_table.rows), 'window')}, "
                     f"{duration_str(total)} in all."
                 )
             windows_table.selected = list(windows_table.rows)

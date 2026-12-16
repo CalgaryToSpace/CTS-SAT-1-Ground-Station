@@ -58,6 +58,7 @@ from loguru import logger
 from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
     pipeline as step_6_pipeline,
 )
+from cts1_mo_tools.plural import plural
 
 from . import cleaning, fixed_calibration, levels_restored, night_reference
 
@@ -306,7 +307,7 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
         for i, c in enumerate(CLEANED_PIXEL_COLUMNS, start=1)
     )
     logger.info(
-        f"Done. {result.height:,} MPI frame(s) written to {out_path}, with "
+        f"Done. {plural(result.height, 'MPI frame')} written to {out_path}, with "
         f"cleaned pixels for {counts}, night reference: "
         f"{result[NIGHT_REFERENCE_COLUMN].is_not_null().sum():,}, fixed "
         f"calibration: {result[FIXED_CALIBRATION_COLUMN].is_not_null().sum():,}, "

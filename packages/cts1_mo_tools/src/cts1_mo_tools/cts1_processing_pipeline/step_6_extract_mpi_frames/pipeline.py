@@ -168,6 +168,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_2_deduplicate_packets.pipeline 
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
+from cts1_mo_tools.plural import plural
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -1653,8 +1654,8 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
         )
     utilized = f"{result_df.height / received:.1%}" if received else "n/a"
     logger.info(
-        f"Done. {result_df.height:,} MPI frame(s) written to {out_path}, from "
-        f"{tally['spans']:,} anchor span(s) and {tally['extrapolated_blocks']:,} "
+        f"Done. {plural(result_df.height, 'MPI frame')} written to {out_path}, from "
+        f"{plural(tally['spans'], 'anchor span')} and {tally['extrapolated_blocks']:,} "
         f"block(s) extrapolated from one timestamp. Quality: "
         f"{result_df.height:,} / {received:,} = {utilized} of the distinct "
         f"CRC-valid MPI frames received were timed and kept."

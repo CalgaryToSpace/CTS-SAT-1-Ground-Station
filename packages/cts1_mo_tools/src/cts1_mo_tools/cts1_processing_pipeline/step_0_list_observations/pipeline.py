@@ -71,6 +71,7 @@ from loguru import logger
 
 from cts1_mo_tools.cts1_processing_pipeline import landing_db
 from cts1_mo_tools.cts1_processing_pipeline.common import parse_start_filter
+from cts1_mo_tools.plural import plural
 from cts1_mo_tools.satnogs_data import fetch_all_observations
 
 from . import db
@@ -313,7 +314,7 @@ def run(
             scope = "full" if since is None else f"since {since.isoformat()}"
             logger.info(
                 f"[{number}/{len(to_list)}] window {window.start.isoformat()} "
-                f"({scope}): {record.observation_count} observation(s)"
+                f"({scope}): {plural(record.observation_count, 'observation')}"
                 + (", still settling" if record.needs_refetch else "")
                 + ("" if record.succeeded else " -- FAILED, will retry next run")
             )
@@ -323,11 +324,11 @@ def run(
 
     if failed:
         logger.error(
-            f"{failed} of {len(to_list)} window(s) failed to list; they'll be "
+            f"{failed} of {plural(len(to_list), 'window')} failed to list; they'll be "
             f"retried on the next run."
         )
     logger.info(
-        f"Done. {len(to_list)} window(s) listed ({total_observations} "
+        f"Done. {plural(len(to_list), 'window')} listed ({total_observations} "
         f"observation(s), counting overlaps twice) in "
         f"{time.monotonic() - run_started_at:.1f}s."
     )

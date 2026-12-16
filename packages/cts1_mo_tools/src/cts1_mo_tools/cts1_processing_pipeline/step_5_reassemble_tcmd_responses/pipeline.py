@@ -60,6 +60,7 @@ from cts1_mo_tools.cts1_decode_satnogs_packets import (
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
+from cts1_mo_tools.plural import plural
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -222,7 +223,7 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
     multi_part = result_df.filter(pl.col("part_count") > 1)
     incomplete = result_df.filter(~pl.col("is_complete"))
     logger.info(
-        f"Done. {result_df.height:,} telecommand response(s) written to "
+        f"Done. {plural(result_df.height, 'telecommand response')} written to "
         f"{out_path}: {multi_part.height:,} multi-packet, "
         f"{incomplete.height:,} with missing part(s)."
     )

@@ -42,6 +42,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections imp
 from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
     pipeline as step_9_pipeline,
 )
+from cts1_mo_tools.plural import plural
 
 from . import collection_timeline, mpi_collections, mpi_strip
 from . import mpi_collection_fields as fields
@@ -360,7 +361,7 @@ def _show_analyses(collection: dict[str, Any], analyses: pl.DataFrame) -> None:
             )
             ui.button(icon="close", on_click=dialog.close).props("flat round dense")
         ui.label(
-            f"{len(matching)} distinct analysis response(s) of this file, the "
+            f"{plural(len(matching), 'distinct analysis response')} of this file, the "
             "one the collection uses first (the latest version, then the "
             "largest file, then the earliest received)."
         ).classes("text-caption text-grey")
@@ -476,7 +477,7 @@ def _collections_card(
             "show_analyses",
             lambda e: _show_analyses(collection_rows[e.args], analyses),
         )
-        ui.label(f"{collections.height:,} collection(s).").classes(
+        ui.label(f"{plural(collections.height, 'collection')}.").classes(
             "text-caption text-grey mt-2"
         )
 

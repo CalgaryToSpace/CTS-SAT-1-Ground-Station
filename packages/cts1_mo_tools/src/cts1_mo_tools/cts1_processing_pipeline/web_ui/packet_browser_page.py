@@ -29,6 +29,7 @@ from nicegui import run, ui
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
+from cts1_mo_tools.plural import plural
 
 from . import packet_browser
 from .layout import page_shell
@@ -311,7 +312,7 @@ def _notify_export(*, row_count: int, truncated: bool) -> None:
     if row_count == 0:
         ui.notify("No packets match these filters.", type="warning")
         return
-    message = f"Exported {row_count:,} packet(s)."
+    message = f"Exported {plural(row_count, 'packet')}."
     if truncated:
         message += (
             f" Capped at {packet_browser.MAX_EXPORT_ROWS:,} rows -- narrow "
@@ -358,9 +359,9 @@ def build_packet_browser_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
             ui.label(
                 f"{state.offset + 1:,}-"
                 f"{min(state.offset + state.page_size, page.total_rows):,} of "
-                f"{page.total_rows:,} packet(s), sorted by {state.sort.column} "
+                f"{plural(page.total_rows, 'packet')}, sorted by {state.sort.column} "
                 f"({'desc' if state.sort.descending else 'asc'}) -- "
-                f"{len(page.columns)} column(s) (all-null columns hidden for "
+                f"{plural(len(page.columns), 'column')} (all-null columns hidden for "
                 "this filter)."
             ).classes("text-caption text-grey")
             with ui.row().classes("items-center gap-1"):

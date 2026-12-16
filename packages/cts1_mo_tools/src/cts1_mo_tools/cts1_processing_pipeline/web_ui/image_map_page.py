@@ -16,6 +16,8 @@ from urllib.parse import urlencode
 
 from nicegui import run, ui
 
+from cts1_mo_tools.plural import plural
+
 from . import downlinked_files, image_map
 from .downlinked_files_page import file_page_url, time_range, time_range_inputs
 from .layout import page_shell
@@ -215,7 +217,9 @@ def _image_list(placed: list[dict[str, Any]] | None, page: _ImageMap | None) -> 
     if placed is None or page is None:
         ui.spinner()
         return
-    ui.label(f"{len(placed):,} image(s) placed.").classes("text-caption text-grey")
+    ui.label(f"{plural(len(placed), 'image')} placed.").classes(
+        "text-caption text-grey"
+    )
     if not placed:
         ui.label(
             "No images on this map match -- an image needs a capture time and "

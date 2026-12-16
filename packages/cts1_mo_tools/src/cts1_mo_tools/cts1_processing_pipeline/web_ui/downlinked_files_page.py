@@ -30,6 +30,7 @@ from urllib.parse import urlencode
 import orjson
 from nicegui import run, ui
 
+from cts1_mo_tools.plural import plural
 from cts1_mo_tools.time_str import duration_str
 
 from . import downlinked_files, mpi_collections
@@ -222,7 +223,7 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
                 shown, order, descending=descending
             ).to_dicts():
                 _gallery_tile(row, enhance=enhance)
-        ui.label(f"{len(shown):,} of {len(images):,} image(s).").classes(
+        ui.label(f"{len(shown):,} of {plural(len(images), 'image')}.").classes(
             "text-caption text-grey"
         )
 
@@ -365,7 +366,7 @@ def _files_card(data_dir: Path, files: pl.DataFrame | None) -> None:
         downlinked = sum(1 for r in rows if r["downlink_count"])
         verified = sum(1 for r in rows if r["status"] == "Verified")
         ui.label(
-            f"{len(rows):,} file(s): {downlinked:,} downlinked ({verified:,} "
+            f"{plural(len(rows), 'file')}: {downlinked:,} downlinked ({verified:,} "
             f"verified by SHA-256), {len(rows) - downlinked:,} not."
         ).classes("text-caption text-grey")
 
@@ -653,7 +654,7 @@ def _ranges_card(file: downlinked_files.DownlinkedFile) -> None:
         needed = [r for r in ranges if r.needed]
         needed_bytes = sum(r.end - r.start for r in needed)
         ui.label(
-            f"{len(needed):,} range(s) to re-request: {needed_bytes:,} B, "
+            f"{plural(len(needed), 'range')} to re-request: {needed_bytes:,} B, "
             f"~{duration_str(needed_bytes / DOWNLINK_BYTES_PER_SEC)} at "
             f"{DOWNLINK_BYTES_PER_SEC} B/s."
         ).classes("text-caption text-grey")
