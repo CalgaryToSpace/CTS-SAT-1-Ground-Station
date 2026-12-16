@@ -91,12 +91,12 @@ def pass_rows(data_dir: Path, now: datetime) -> list[dict[str, Any]]:
         commands = by_aos.get(key, [])
         # As the agenda download builds it: from the stored key.
         try:
-            distinct, uplink = plan_ops.agenda_tcmd_counts(
+            actions, distinct, uplink = plan_ops.agenda_tcmd_counts(
                 commands, plan_ops.parse_stored_time(key)
             )
             error = ""
         except ValueError as exc:
-            distinct = uplink = None  # Shown "?", `error` on hover.
+            actions = distinct = uplink = None  # Shown "?", `error` on hover.
             error = f"The agenda has an error: {exc}"
         rows.append(
             {
@@ -127,6 +127,7 @@ def pass_rows(data_dir: Path, now: datetime) -> list[dict[str, Any]]:
                     "grey",
                 ),
                 "rows": len(commands),
+                "actions": actions,
                 "distinct": distinct,
                 "uplink": uplink,
                 "agenda_error": error,
@@ -156,6 +157,7 @@ _COLUMNS: Final = [
         for f, label in plan_ops.PASS_NOTE_FIELDS.items()
     ),
     _column("rows", "Rows", sortable=True, align="right"),
+    _column("actions", "Distinct actions", sortable=True, align="right"),
     _column("distinct", "Distinct TCMDs", sortable=True, align="right"),
     _column("uplink", "Uplink TCMDs", sortable=True, align="right"),
 ]
@@ -228,7 +230,7 @@ def _build_table(data_dir: Path) -> None:
                 </q-td>
             """,
         )
-    for f in ("distinct", "uplink"):
+    for f in ("actions", "distinct", "uplink"):
         table.add_slot(
             f"body-cell-{f}",
             r"""

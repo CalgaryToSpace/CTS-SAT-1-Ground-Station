@@ -217,10 +217,11 @@ def test_agenda_counts_str() -> None:
             telecommand="CTS1+b()!",
         ),
     ]
-    # Distinct: the first command, a, and b's 3 executions. Uplink: the first
+    # Actions: the first command, a and b (its 3 executions are one). Distinct
+    # TCMDs: the first command, a, and b's 3 executions. Uplink: the first
     # command's 5 copies, a once + 2 random, and b's 3.
     assert agenda_counts_str(commands, AOS) == (
-        "2 rows · 5 distinct TCMDs · 11 uplink TCMDs"
+        "2 rows · 3 distinct actions · 5 distinct TCMDs · 11 uplink TCMDs"
     )
     assert agenda_counts_str(commands, None) == "2 rows"
     commands[0]["mode"] = "Bogus"
@@ -782,7 +783,7 @@ def test_pass_info_labels() -> None:
     p = _pass("2026-12-10 05:47:30", 10, 60)
     info = _pass_info_html("2026-12-10 05:47:00", p)
     assert "2026-12-10 05:47:30Z" in info
-    assert "Wed 23:47 local" in info
+    assert ">Wed 23:47<" in info
     assert "05:57:30Z" in info
     assert "max 60°" in info
     assert _pass_info_html("all", None) == "<b>All rows</b>"
@@ -791,6 +792,7 @@ def test_pass_info_labels() -> None:
     assert _pass_stats_html(rows, None) == "<div><b>1</b><span>row</span></div>"
     assert _pass_stats_html(rows, "2026-12-10 05:47:00") == (
         "<div><b>1</b><span>row</span></div>"
+        "<div><b>2</b><span>actions</span></div>"
         "<div><b>2</b><span>distinct</span></div>"
         "<div><b>6</b><span>uplink</span></div>"
     )
@@ -922,6 +924,28 @@ def test_store_locked_agenda(tmp_path: Path) -> None:
     store.update_fields([(a, "notes", "x")], "ana")
     assert not plan_ops.is_locked("")
     assert plan_ops.is_locked("Locked - As Sent")
+
+
+def test_store_clear_pass(tmp_path: Path) -> None:
+    store = PlanOpsStore(tmp_path / "plan.sqlite")
+    aos, other = "2026-12-10 08:36:00", "2026-12-10 20:00:00"
+    store.add([{"uplink_aos": aos}, {"uplink_aos": aos}, {"uplink_aos": other}], "ana")
+    store.set_pass_note(aos, "summary", "x", "ana")
+    store.set_pass_note(other, "summary", "y", "ana")
+    store.clear_pass(aos, "ana")
+    assert [c["uplink_aos"] for c in store.list_commands()] == [other]
+    assert list(store.list_pass_notes()) == [other]
+    assert store.undo("ana") is None  # Brings back the rows, not the notes.
+    assert len(store.list_commands()) == 3
+    # A locked agenda, even an empty one, isn't cleared.
+    store.set_pass_note(other, "agenda_lock", "Locked - Pending Review", "bo")
+    store.set_pass_note(
+        "2026-12-11 08:00:00", "agenda_lock", "Locked - Pending Review", "bo"
+    )
+    for locked in (other, "2026-12-11 08:00:00"):
+        with pytest.raises(plan_ops.PlanLockedError):
+            store.clear_pass(locked, "ana")
+    assert len(store.list_pass_notes()) == 2  # Both kept.
 
 
 def test_store_adds_agenda_lock_to_old_plan(tmp_path: Path) -> None:

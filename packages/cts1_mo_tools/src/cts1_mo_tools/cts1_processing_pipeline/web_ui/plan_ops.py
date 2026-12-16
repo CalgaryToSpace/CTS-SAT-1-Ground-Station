@@ -21,6 +21,7 @@ __all__ = [
     "PLAN_OPS_PATH",
     "TRAINING_DB_FILENAME",
     "USERS_FILENAME",
+    "AgendaCounts",
     "PlanLockedError",
     "PlanOpsStore",
     "agenda_counts_str",
@@ -72,7 +73,7 @@ from collections import Counter
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 import numpy as np
 import openpyxl
@@ -513,6 +514,17 @@ class PlanOpsStore:
     def delete(self, ids: list[int], user: str) -> None:
         self._write("DELETE FROM commands WHERE id = ?", ((i,) for i in ids), user)
 
+    def clear_pass(self, uplink_aos: str, user: str) -> None:
+        """Delete the pass's commands and notes. Undo brings back only the
+        commands.
+
+        Raises:
+            PlanLockedError: If its agenda is locked.
+        """
+        with self._changing(user) as conn:
+            conn.execute("DELETE FROM commands WHERE uplink_aos = ?", (uplink_aos,))
+            conn.execute("DELETE FROM pass_notes WHERE uplink_aos = ?", (uplink_aos,))
+
     def list_pass_notes(self) -> dict[str, dict[str, str]]:
         """Each uplink pass's notes, by its `uplink_aos`."""
         with closing(self._connect()) as conn:
@@ -574,7 +586,7 @@ def _check_unchanged(
     after: dict[tuple[str, str], list[dict[str, Any]]],
 ) -> None:
     for (aos, lock), rows in before.items():
-        if after[aos, lock] != rows:
+        if after.get((aos, lock)) != rows:  # Missing: its lock was removed.
             raise PlanLockedError(_locked_message(aos, lock))
 
 
@@ -784,18 +796,30 @@ def build_pass_agenda(commands: list[dict[str, Any]], pass_aos: datetime) -> str
     return build_summary_comment(rows) + "\n\n" + "\n".join(agenda) + "\n"
 
 
+class AgendaCounts(NamedTuple):
+    """The telecommands in a pass's agenda (see `agenda_tcmd_counts`)."""
+
+    actions: int
+    """Distinct telecommands, whenever run: 20 downlinks of one file at
+    different times are one action."""
+    distinct: int
+    """Distinct agenda lines: each telecommand at each time it's run."""
+    uplink: int
+    """Every line uplinked, with Repeat, Random and the first command's
+    copies."""
+
+
 def agenda_tcmd_counts(
     commands: list[dict[str, Any]], pass_aos: datetime
-) -> tuple[int, int]:
-    """The telecommands in `commands`' agenda for the pass at `pass_aos`:
-    (distinct, uplink) -- without and with repeats (Repeat, Random, the first
-    command's copies); (0, 0) for none.
+) -> AgendaCounts:
+    """The telecommands in `commands`' agenda for the pass at `pass_aos`
+    (all 0 for none).
 
     Raises:
         ValueError: If the agenda can't be built.
     """
     if not commands:
-        return 0, 0
+        return AgendaCounts(0, 0, 0)
     # shortcut: silences its "tsexec in the past" warnings process-wide while
     # this builds, so a concurrent download may lose its (logged-only) ones.
     logger.disable(_AGENDA_LOGGER)
@@ -803,24 +827,32 @@ def agenda_tcmd_counts(
         lines = build_agenda(pass_aos, _agenda_rows(commands, pass_aos))
     finally:
         logger.enable(_AGENDA_LOGGER)
-    return len(set(lines)), len(lines)
+    # A line is "<telecommand>@tssent=...[@tsexec=...][@resp_fname=...]!".
+    actions = {line.split("@tssent=")[0] for line in lines}
+    return AgendaCounts(len(actions), len(set(lines)), len(lines))
 
 
 def agenda_counts_str(
     commands: list[dict[str, Any]], pass_aos: datetime | None, sep: str = " · "
 ) -> str:
-    """Like "3 rows · 4 distinct TCMDs · 12 uplink TCMDs": the rows, then
+    """Like "3 rows · 2 distinct actions · 4 distinct TCMDs · 12 uplink TCMDs":
+    the rows, then
     `agenda_tcmd_counts` for the pass at `pass_aos`. No TCMDs with no pass or
     rows; "?" if the agenda can't be built."""
     text = plural(len(commands), "row")
     if pass_aos is None or not commands:
         return text
     try:
-        distinct, uplink = agenda_tcmd_counts(commands, pass_aos)
+        counts = agenda_tcmd_counts(commands, pass_aos)
     except ValueError:
         return f"{text}{sep}? TCMDs (the agenda has an error)"
     return sep.join(
-        [text, plural(distinct, "distinct TCMD"), plural(uplink, "uplink TCMD")]
+        [
+            text,
+            plural(counts.actions, "distinct action"),
+            plural(counts.distinct, "distinct TCMD"),
+            plural(counts.uplink, "uplink TCMD"),
+        ]
     )
 
 

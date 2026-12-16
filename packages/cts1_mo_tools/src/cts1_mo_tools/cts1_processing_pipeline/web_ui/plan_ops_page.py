@@ -130,7 +130,7 @@ _SHEET_COLUMNS: list[dict[str, Any]] = [
     {"name": "repeat", "title": "Repeat", "width": 80, "modes": ["Single"]},
     {"name": "random", "title": "Random", "width": 80, "modes": ["Single"]},
     {"name": "notes", "title": "Notes", "width": 360},
-    {"name": "updated", "title": "Last edit", "width": 260, "readOnly": True},
+    {"name": "updated", "title": "Last edit (UTC)", "width": 260, "readOnly": True},
     {"name": "check", "title": "Check", "width": 260, "readOnly": True},
     {"name": "locked", "type": "hidden"},  # "1": its pass's agenda is locked.
     {"name": "bad", "type": "hidden"},  # Fields shown red: "mode,interval".
@@ -203,7 +203,7 @@ _PICKED_INFO_CSS: Final = """
 .pass-info .k { font-size: 0.68rem; font-weight: 600; letter-spacing: 0.05em;
     opacity: 0.55; margin-right: 0.35em; }
 .pass-info .m { opacity: 0.6; }
-.pass-stats { display: flex; gap: 0.8rem; padding: 0 0.6rem 0 0.75rem;
+.pass-stats { display: flex; gap: 0.4rem; padding: 0 0.3rem 0 0.5rem;
     border-left: 1px solid rgba(128, 128, 128, 0.35); white-space: nowrap; }
 .pass-stats > div { display: flex; flex-direction: column; align-items: center;
     line-height: 1.15; }
@@ -227,23 +227,27 @@ def _pass_info_html(key: str | None, p: overpasses.Overpass | None) -> str:
     local = p.aos.astimezone(ZoneInfo(overpasses.RAO.timezone))
     return (
         f'<div><span class="k">AOS</span>{plan_ops.format_time(p.aos)}Z'
-        f' <span class="m">{local:%a %H:%M} local</span></div>'
+        f' <span class="m" title="Local time at RAO">{local:%a %H:%M}</span></div>'
         f'<div><span class="k">LOS</span>{p.los:%H:%M:%S}Z'
-        f' <span class="m">· {duration_str(p.duration)} long ·</span>'
+        f' <span class="m">· {duration_str(p.duration)} ·</span>'
         f" max {p.max_elevation_deg:.0f}°</div>"
     )
 
 
 def _pass_stats_html(commands: list[dict[str, Any]], aos: str | None) -> str:
-    """`commands`' rows, then (for a pass, `aos`) their agenda's distinct and
-    uplink TCMDs: each a number over its name."""
+    """`commands`' rows, then (for a pass, `aos`) their agenda's distinct
+    actions, distinct TCMDs and uplink TCMDs: each a number over its name."""
     stats = [(str(len(commands)), "rows" if len(commands) != 1 else "row")]
     if aos is not None and commands:
         try:
-            distinct, uplink = plan_ops.agenda_tcmd_counts(
+            counts = plan_ops.agenda_tcmd_counts(
                 commands, plan_ops.parse_stored_time(aos)
             )
-            stats += [(f"{distinct:,}", "distinct"), (f"{uplink:,}", "uplink")]
+            stats += [
+                (f"{counts.actions:,}", "actions"),
+                (f"{counts.distinct:,}", "distinct"),
+                (f"{counts.uplink:,}", "uplink"),
+            ]
         except ValueError:
             stats += [("?", "TCMDs")]  # The agenda has an error.
     return "".join(f"<div><b>{n}</b><span>{name}</span></div>" for n, name in stats)
@@ -411,11 +415,15 @@ def _build_planner(  # noqa: C901, PLR0915
                 )
         # What's picked: the pass's times and peak, then its agenda's counts.
         pass_window = ui.html("", sanitize=False).classes("pass-info shrink-0")
-        agenda_counts = ui.html("", sanitize=False).classes("pass-stats shrink-0")
-        agenda_counts.tooltip(
-            "Its rows, and the TCMDs in its agenda: distinct ones, and all those "
-            "uplinked (with Repeat, Random and the first command's copies)"
-        )
+        # The tooltip sits outside the html, whose content replaces its children.
+        with ui.element("div").classes("shrink-0"):
+            agenda_counts = ui.html("", sanitize=False).classes("pass-stats")
+            ui.tooltip(
+                "Rows: Lines in spreadsheet\n"
+                "Actions: Distinct telecommands, ignoring the tsexec/tssent\n"
+                "Distinct: How many telecommands will execute\n"
+                "Uplink: How many lines are made in the agenda, to be uplinked"
+            ).classes("whitespace-pre-line text-sm")
         ui.separator().props("vertical")
         undo = _tool(
             "Undo",
@@ -446,6 +454,9 @@ def _build_planner(  # noqa: C901, PLR0915
             save_recipe.tooltip(
                 "Timed from their pass's LOS, to add with Auto-populate"
             )
+            ui.separator()
+            clear_agenda = ui.menu_item("Clear agenda…").classes("text-negative")
+            clear_agenda.tooltip("Delete all this pass's rows and its notes")
         ui.space()
         with (
             ui.dropdown_button("Export", icon="download", auto_close=True)
@@ -633,7 +644,7 @@ def _build_planner(  # noqa: C901, PLR0915
                 "uplink": f"{c['uplink_aos'][5:16]}Z" if c["uplink_aos"] else "Later",
                 "check": plan_ops.check_command(c, los := _uplink_los(c["uplink_aos"])),
                 "bad": ",".join(plan_ops.invalid_fields(c, los)),
-                "updated": f"{c['updated_by']} @ {c['updated_at']}",
+                "updated": f"{c['updated_by']} @ {c['updated_at']}Z",
             }
             for c in store.list_commands()
             if view.value == _ALL or (c["uplink_aos"] or _LATER) == view.value
@@ -659,6 +670,7 @@ def _build_planner(  # noqa: C901, PLR0915
         )
         for tool in (insert_above, insert_below, delete, move_to, autopop):
             tool.set_enabled(view_lock is None)
+        clear_agenda.set_enabled(view_lock is None and _selected_aos() is not None)
         for field, note in note_inputs.items():
             editable = plan_ops.note_editable(field, view_lock or "")
             if isinstance(note, ui.textarea):
@@ -904,6 +916,51 @@ def _build_planner(  # noqa: C901, PLR0915
             _try(lambda: store.delete(ids, who))
 
     delete.on_click(_delete)
+
+    async def _clear_agenda() -> None:
+        if (aos := _selected_aos()) is None or (who := _who()) is None:
+            return
+        p = passes.get(aos)
+        start = p.aos if p else plan_ops.parse_stored_time(aos)
+        n_rows = sum(c["uplink_aos"] == aos for c in store.list_commands())
+        past = start < datetime.now(UTC)
+        with ui.dialog() as dialog, ui.card().classes("max-w-lg"):
+            ui.label(f"Clear the {aos[:16]}Z agenda for everyone?").classes(
+                "text-lg font-bold"
+            )
+            ui.label(
+                f"Deletes its {plural(n_rows, 'row')} and all its notes ("
+                + ", ".join(plan_ops.PASS_NOTE_FIELDS.values())
+                + ")."
+            )
+            understood = None
+            if past:
+                with ui.row().classes(
+                    "w-full items-start no-wrap gap-2 rounded p-3 bg-red-1"
+                    " text-negative"
+                ):
+                    ui.icon("warning", size="md")
+                    ui.label(
+                        f"This pass is in the past (AOS {age_str(start)}). Its "
+                        "agenda and notes are the record of what was planned and "
+                        "sent for it: clear them only if that record is wrong."
+                    ).classes("font-bold")
+                understood = ui.checkbox("I understand this deletes a past record")
+            with ui.row().classes("w-full justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat")
+                confirm = ui.button(
+                    "Clear past agenda" if past else "Clear agenda",
+                    color="negative",
+                    on_click=lambda: dialog.submit("yes"),
+                )
+                if understood is not None:
+                    confirm.bind_enabled_from(understood, "value")
+        confirmed = await dialog == "yes"
+        dialog.delete()
+        if confirmed:
+            _try(lambda: store.clear_pass(aos, who))
+
+    clear_agenda.on_click(_clear_agenda)
 
     def _download() -> None:
         aos = view.value
