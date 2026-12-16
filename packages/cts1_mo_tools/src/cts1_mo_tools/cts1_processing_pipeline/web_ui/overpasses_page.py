@@ -501,12 +501,16 @@ def _passes_table(
         for column in columns:
             column.setdefault("align", "left")  # Quasar right-aligns by default.
             column["group"] = group = _COLUMN_GROUPS.get(column["name"], group)
-        table = ui.table(
-            columns=columns,
-            rows=_pass_rows(prediction, tz, now, _load_notify_aos()),
-            row_key="index",
-            pagination=0,
-        ).classes("w-full overpass-table")
+        table = (
+            ui.table(
+                columns=columns,
+                rows=_pass_rows(prediction, tz, now, _load_notify_aos()),
+                row_key="index",
+                pagination=0,
+            )
+            .classes("w-full overpass-table")
+            .props("dense")
+        )
         table.props(f":table-row-class-fn={json.dumps(_ROW_CLASS_FN.strip())}")
 
         def _show_extra_columns() -> None:
