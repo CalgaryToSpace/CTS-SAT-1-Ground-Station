@@ -68,7 +68,7 @@ def build_plan_ops_page(
 ) -> None:
     """`aos`: the uplink pass (its `plan_ops.pass_key`) to show first."""
     try:
-        aos = aos and plan_ops.pass_key(plan_ops.parse_stored_time(aos))
+        aos = aos and plan_ops.pass_key(plan_ops.parse_pass_url_time(aos))
     except ValueError:  # From the URL.
         aos = None
     add_live_times()
@@ -724,7 +724,16 @@ def _build_planner(  # noqa: C901, PLR0915
                 note.value = value
                 _mark_more(field)
 
-    view.on_value_change(lambda: _reload(force=True))
+    def _view_changed() -> None:
+        _reload(force=True)
+        # The picked pass's link in the address bar, to share; no new history.
+        aos = _selected_aos()
+        url = plan_ops.pass_url(aos) if aos else PLAN_OPS_PATH
+        ui.run_javascript(
+            f"history.replaceState(null, '', {orjson.dumps(url).decode()})"
+        )
+
+    view.on_value_change(_view_changed)
 
     def _selected_aos() -> str | None:
         return None if view.value in {_ALL, _LATER} else view.value

@@ -41,10 +41,12 @@ __all__ = [
     "load_users",
     "missing_chunk_targets",
     "note_editable",
+    "parse_pass_url_time",
     "parse_places",
     "pass_info_rows",
     "pass_key",
     "pass_notes_comment",
+    "pass_url",
     "place_photo_rows",
     "region_photo_rows",
     "repeats_needed",
@@ -330,6 +332,23 @@ def sort_key(command: dict[str, Any]) -> tuple[str, str, float]:
 
 def parse_stored_time(text: str) -> datetime:
     return datetime.strptime(text.strip(), TIME_FORMAT).replace(tzinfo=UTC)
+
+
+_URL_TIME_FORMAT: Final = "%Y-%m-%dT%H-%M-%SZ"
+"""A pass's AOS in its Plan page link: readable, with nothing to percent-encode."""
+
+
+def pass_url(key: str) -> str:
+    """The Plan page's link to the pass `key` (its stored `uplink_aos`)."""
+    return f"{PLAN_OPS_PATH}?aos={parse_stored_time(key):{_URL_TIME_FORMAT}}"
+
+
+def parse_pass_url_time(text: str) -> datetime:
+    """`pass_url`'s time, or one in `TIME_FORMAT`, as older links have."""
+    try:
+        return datetime.strptime(text.strip(), _URL_TIME_FORMAT).replace(tzinfo=UTC)
+    except ValueError:
+        return parse_stored_time(text)
 
 
 class PlanOpsStore:

@@ -27,7 +27,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
 from typing import Any
-from urllib.parse import quote
 
 import polars as pl
 from loguru import logger
@@ -368,7 +367,7 @@ def _pass_rows(
 def _plan_fields(key: str, counts: str, notes: dict[str, str]) -> dict[str, str]:
     """A pass row's Plan columns; `counts` "" if it has no commands."""
     return {
-        "plan_url": f"{plan_ops.PLAN_OPS_PATH}?aos={quote(key)}",
+        "plan_url": plan_ops.pass_url(key),
         "plan": counts or "0 rows",
         "agenda": "\n".join(
             [notes.get("agenda_lock") or plan_ops.AGENDA_LOCK_VALUES[0]]

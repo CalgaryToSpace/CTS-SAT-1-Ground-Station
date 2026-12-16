@@ -16,7 +16,6 @@ __all__ = ["PLAN_LIST_PATH", "build_plan_list_page", "pass_rows"]
 from datetime import UTC, datetime
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
 from typing import Any, Final
-from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from nicegui import run, ui
@@ -101,7 +100,7 @@ def pass_rows(data_dir: Path, now: datetime) -> list[dict[str, Any]]:
         rows.append(
             {
                 "key": key,
-                "url": f"{plan_ops.PLAN_OPS_PATH}?aos={quote(key)}",
+                "url": plan_ops.pass_url(key),
                 "status": (
                     "Upcoming"
                     if aos > now

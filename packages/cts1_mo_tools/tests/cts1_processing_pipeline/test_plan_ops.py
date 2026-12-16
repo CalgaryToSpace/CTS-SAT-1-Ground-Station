@@ -1039,3 +1039,12 @@ def test_list_directory_rows(tmp_path: Path) -> None:
     assert all(r["mode"] == "Interval" and "tsexec_start" not in r for r in rows)
     with pytest.raises(ValueError, match="positive"):
         plan_ops.list_directory_rows(entries, page=0)
+
+
+def test_pass_url_round_trips() -> None:
+    assert plan_ops.pass_url("2026-12-10 16:30:00") == "/plan?aos=2026-12-10T16-30-00Z"
+    aos = datetime(2026, 12, 10, 16, 30, tzinfo=UTC)
+    assert plan_ops.parse_pass_url_time("2026-12-10T16-30-00Z") == aos
+    assert plan_ops.parse_pass_url_time("2026-12-10 16:30:00") == aos  # Older links.
+    with pytest.raises(ValueError, match="does not match"):
+        plan_ops.parse_pass_url_time("nonsense")
