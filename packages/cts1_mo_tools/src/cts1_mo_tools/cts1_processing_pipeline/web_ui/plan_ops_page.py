@@ -9,7 +9,7 @@ downloadable per pass as an agenda file. See `plan_ops` for the data layer.
 
 from __future__ import annotations
 
-__all__ = ["PLAN_OPS_PATH", "build_plan_ops_page"]
+__all__ = ["PLAN_OPS_PATH", "build_login", "build_plan_ops_page", "passes_at"]
 
 import asyncio
 import re
@@ -50,6 +50,14 @@ _LATER = "later"
 _POLL_SEC = 2.0
 _PASSES_BACK = timedelta(hours=12)
 _PASSES_AHEAD = timedelta(days=3)
+_SAME_PASS = timedelta(minutes=5)
+"""How far a re-predicted pass's AOS may be from its stored key's."""
+_SETTLED_AFTER = timedelta(days=2)
+"""After this, no TLE from before a pass's AOS is still to come: its
+re-prediction is final, and kept in `_settled_passes`."""
+_settled_passes: dict[tuple[Path, str], overpasses.Overpass] = {}
+"""`passes_at`'s final ones, by (data dir, key): it's ~3 ms a pass otherwise,
+and the Plan List page asks for every pass in the plan."""
 _PLAN_HORIZON = timedelta(days=1)  # Auto-populate's fallback From/To span.
 # Passes come in groups ~12 h apart; a pass this far out starts the next group.
 _NEXT_GROUP_GAP = timedelta(hours=6)
@@ -67,12 +75,12 @@ def build_plan_ops_page(
     with page_shell().classes(remove="gap-4 p-4", add="gap-2 px-4 py-1"):
         user = signed_in_user(users_file)
         if user is None:
-            _build_login(users_file)
+            build_login(users_file)
         else:
             _build_planner(data_dir, users_file, user, aos or None)
 
 
-def _build_login(users_file: Path) -> None:
+def build_login(users_file: Path) -> None:
     with ui.card().classes("mx-auto w-80"):
         ui.label("Plan sign-in").classes("text-lg font-bold")
         name = ui.input("Name").props("autocomplete=username").classes("w-full")
@@ -122,7 +130,7 @@ _SHEET_COLUMNS: list[dict[str, Any]] = [
     {"name": "repeat", "title": "Repeat", "width": 80, "modes": ["Single"]},
     {"name": "random", "title": "Random", "width": 80, "modes": ["Single"]},
     {"name": "notes", "title": "Notes", "width": 360},
-    {"name": "updated", "title": "Last edit", "width": 260, "readOnly": True},
+    {"name": "updated", "title": "Last edit (UTC)", "width": 260, "readOnly": True},
     {"name": "check", "title": "Check", "width": 260, "readOnly": True},
     {"name": "locked", "type": "hidden"},  # "1": its pass's agenda is locked.
     {"name": "bad", "type": "hidden"},  # Fields shown red: "mode,interval".
@@ -180,7 +188,7 @@ def _mode_updates(
 def _pass_label(p: overpasses.Overpass) -> str:
     local = p.aos.astimezone(ZoneInfo(overpasses.RAO.timezone))
     return (
-        f"{p.aos:%a %Y-%m-%d %H:%M}Z ({local:%H:%M} local), "
+        f"{p.aos:%Y-%m-%d %H:%M}Z ({local:%a %H:%M} local), "
         f"max {p.max_elevation_deg:.0f}°"
     )
 
@@ -189,9 +197,65 @@ def _pass_key(p: overpasses.Overpass) -> str:
     return plan_ops.pass_key(p.aos)
 
 
+_PICKED_INFO_CSS: Final = """
+.pass-info { font-size: 0.875rem; line-height: 1.3; white-space: nowrap;
+    margin-left: 0.4rem; }
+.pass-info .k { font-size: 0.68rem; font-weight: 600; letter-spacing: 0.05em;
+    opacity: 0.55; margin-right: 0.35em; }
+.pass-info .m { opacity: 0.6; }
+.pass-stats { display: flex; gap: 0.4rem; padding: 0 0.3rem 0 0.5rem;
+    border-left: 1px solid rgba(128, 128, 128, 0.35); white-space: nowrap; }
+.pass-stats > div { display: flex; flex-direction: column; align-items: center;
+    line-height: 1.15; }
+.pass-stats b { font-size: 0.95rem; }
+.pass-stats span { font-size: 0.68rem; opacity: 0.6; }
+"""
+"""The picked pass's info beside the picker (`_pass_info_html`) and its
+agenda's counts (`_pass_stats_html`)."""
+
+
+def _pass_info_html(key: str | None, p: overpasses.Overpass | None) -> str:
+    """The picked pass `key` (`p`, if predicted): its times and peak, or the
+    view picked instead."""
+    if key in {_ALL, _LATER, None}:
+        name = {_ALL: "All rows", _LATER: "Uplink later"}.get(key or "")
+        return f"<b>{name}</b>" if name else '<span class="m">No pass picked</span>'
+    if p is None:  # Not predicted.
+        return (
+            f'<span class="k">AOS</span>{key}Z <span class="m">(not predicted)</span>'
+        )
+    local = p.aos.astimezone(ZoneInfo(overpasses.RAO.timezone))
+    return (
+        f'<div><span class="k">AOS</span>{plan_ops.format_time(p.aos)}Z'
+        f' <span class="m" title="Local time at RAO">{local:%a %H:%M}</span></div>'
+        f'<div><span class="k">LOS</span>{p.los:%H:%M:%S}Z'
+        f' <span class="m">· {duration_str(p.duration)} ·</span>'
+        f" max {p.max_elevation_deg:.0f}°</div>"
+    )
+
+
+def _pass_stats_html(commands: list[dict[str, Any]], aos: str | None) -> str:
+    """`commands`' rows, then (for a pass, `aos`) their agenda's distinct
+    actions, exec TCMDs and uplink TCMDs: each a number over its name."""
+    stats = [(str(len(commands)), "rows" if len(commands) != 1 else "row")]
+    if aos is not None and commands:
+        try:
+            counts = plan_ops.agenda_tcmd_counts(
+                commands, plan_ops.parse_stored_time(aos)
+            )
+            stats += [
+                (f"{counts.actions:,}", "actions"),
+                (f"{counts.exec:,}", "exec"),
+                (f"{counts.uplink:,}", "uplink"),
+            ]
+        except ValueError:
+            stats += [("?", "TCMDs")]  # The agenda has an error.
+    return "".join(f"<div><b>{n}</b><span>{name}</span></div>" for n, name in stats)
+
+
 def _commands_str(n: int) -> str:
-    """Like " · 3 commands", appended to a pass's label; "" for none."""
-    return f" · {n} command{'' if n == 1 else 's'}" if n else ""
+    """Like " · 3 rows", appended to a pass's label; "" for none."""
+    return f" · {plural(n, 'row')}" if n else ""
 
 
 _FIT_TOOLS = """
@@ -232,6 +296,7 @@ def _build_planner(  # noqa: C901, PLR0915
     # Dialogs dim the plan lightly (Quasar's default 40% hides it), so it
     # stays readable behind Auto-populate.
     ui.add_css(".q-dialog__backdrop { background: rgba(0, 0, 0, 0.15); }")
+    ui.add_css(_PICKED_INFO_CSS)
     # Multi-line pass notes show one line (keeping the sheet's height) until
     # focused; `_mark_more` flags the hidden lines.
     ui.add_css(
@@ -315,11 +380,18 @@ def _build_planner(  # noqa: C901, PLR0915
         .on("mousedown", js_handler=_KEEP_SELECTION)
     ) as toolbar:
         # The pass, first: the notes below and the sheet are of it.
+        # Compact: an icon and its name; what's picked is told beside it.
         view = (
-            ui.select({_ALL: "All commands"}, label="Uplink pass", value=_ALL)
-            .props("dense")
-            .classes("w-80 shrink-0")
+            ui.select({_ALL: "All rows"}, value=_ALL)
+            .props(
+                'dense borderless options-dense popup-content-style="min-width: 30rem"'
+            )
+            .classes("shrink-0")
+            .tooltip("Pick the uplink pass")
         )
+        with view.add_slot("selected"):
+            ui.icon("satellite_alt", size="sm").classes("q-mr-xs")
+            ui.label("Pass")
 
         def _min_peak_changed() -> None:
             min_peak_tip.set_text(_min_peak_tip(min_peak.value))
@@ -341,9 +413,17 @@ def _build_planner(  # noqa: C901, PLR0915
                     .props("dense autofocus")
                     .classes("w-44")
                 )
-        pass_window = ui.label().classes(
-            "text-xs leading-tight whitespace-pre-line text-gray-600"
-        )
+        # What's picked: the pass's times and peak, then its agenda's counts.
+        pass_window = ui.html("", sanitize=False).classes("pass-info shrink-0")
+        # The tooltip sits outside the html, whose content replaces its children.
+        with ui.element("div").classes("shrink-0"):
+            agenda_counts = ui.html("", sanitize=False).classes("pass-stats")
+            ui.tooltip(
+                "Rows: Lines in spreadsheet\n"
+                "Actions: Distinct telecommands, ignoring the tsexec/tssent\n"
+                "Exec: How many telecommands will execute (distinct tssent values)\n"
+                "Uplink: How many lines are made in the agenda, to be uplinked"
+            ).classes("whitespace-pre-line text-sm")
         ui.separator().props("vertical")
         undo = _tool(
             "Undo",
@@ -366,11 +446,17 @@ def _build_planner(  # noqa: C901, PLR0915
         )
         ui.separator().props("vertical")
         sort_rows = _tool("Sort", "sort", "By uplink pass, then tsexec Start")
-        save_recipe = _tool(
-            "Save as recipe…",
-            "bookmark_add",
-            "Save the selected rows as a recipe, timed from their pass's LOS",
-        )
+        # Seldom-used tools, out of the way: a tool's width, no dropdown arrow.
+        with _tool("More", "more_horiz", "More tools"), ui.menu().props("auto-close"):
+            save_recipe = ui.menu_item("Save selected rows as a recipe…").on(
+                "mousedown", js_handler=_KEEP_SELECTION
+            )
+            save_recipe.tooltip(
+                "Timed from their pass's LOS, to add with Auto-populate"
+            )
+            ui.separator()
+            clear_agenda = ui.menu_item("Clear agenda…").classes("text-negative")
+            clear_agenda.tooltip("Delete all this pass's rows and its notes")
         ui.space()
         with (
             ui.dropdown_button("Export", icon="download", auto_close=True)
@@ -542,7 +628,7 @@ def _build_planner(  # noqa: C901, PLR0915
             return
         seen_revision = revision
         options = _options()
-        view.set_options({_ALL: "All commands"} | options)
+        view.set_options({_ALL: "All rows"} | options)
         for menu, action in ((move_to, _move), (copy_to, _copy_to)):
             menu.clear()
             with menu:
@@ -558,7 +644,7 @@ def _build_planner(  # noqa: C901, PLR0915
                 "uplink": f"{c['uplink_aos'][5:16]}Z" if c["uplink_aos"] else "Later",
                 "check": plan_ops.check_command(c, los := _uplink_los(c["uplink_aos"])),
                 "bad": ",".join(plan_ops.invalid_fields(c, los)),
-                "updated": f"{c['updated_by']} @ {c['updated_at']}",
+                "updated": f"{c['updated_by']} @ {c['updated_at']}Z",
             }
             for c in store.list_commands()
             if view.value == _ALL or (c["uplink_aos"] or _LATER) == view.value
@@ -584,6 +670,7 @@ def _build_planner(  # noqa: C901, PLR0915
         )
         for tool in (insert_above, insert_below, delete, move_to, autopop):
             tool.set_enabled(view_lock is None)
+        clear_agenda.set_enabled(view_lock is None and _selected_aos() is not None)
         for field, note in note_inputs.items():
             editable = plan_ops.note_editable(field, view_lock or "")
             if isinstance(note, ui.textarea):
@@ -600,13 +687,8 @@ def _build_planner(  # noqa: C901, PLR0915
             view_lock is None and shown != sorted(shown, key=plan_ops.sort_key)
         )
         undo.set_enabled(store.can_undo(user))
-        p = passes.get(view.value)
-        pass_window.set_text(
-            f"AOS {plan_ops.format_time(p.aos)}Z\nLOS {plan_ops.format_time(p.los)}Z"
-            if p
-            else ""
-        )
-        pass_window.set_visibility(p is not None)
+        pass_window.set_content(_pass_info_html(view.value, passes.get(view.value)))
+        agenda_counts.set_content(_pass_stats_html(shown, _selected_aos()))
         _show_notes()
 
     def _show_notes() -> None:
@@ -822,7 +904,7 @@ def _build_planner(  # noqa: C901, PLR0915
         if not (ids := await _selected_ids()) or (who := _who()) is None:
             return
         with ui.dialog() as dialog, ui.card():
-            ui.label(f"Delete {plural(len(ids), 'command')} for everyone?")
+            ui.label(f"Delete {plural(len(ids), 'row')} for everyone?")
             with ui.row():
                 ui.button("Cancel", on_click=dialog.close).props("flat")
                 ui.button(
@@ -834,6 +916,51 @@ def _build_planner(  # noqa: C901, PLR0915
             _try(lambda: store.delete(ids, who))
 
     delete.on_click(_delete)
+
+    async def _clear_agenda() -> None:
+        if (aos := _selected_aos()) is None or (who := _who()) is None:
+            return
+        p = passes.get(aos)
+        start = p.aos if p else plan_ops.parse_stored_time(aos)
+        n_rows = sum(c["uplink_aos"] == aos for c in store.list_commands())
+        past = start < datetime.now(UTC)
+        with ui.dialog() as dialog, ui.card().classes("max-w-lg"):
+            ui.label(f"Clear the {aos[:16]}Z agenda for everyone?").classes(
+                "text-lg font-bold"
+            )
+            ui.label(
+                f"Deletes its {plural(n_rows, 'row')} and all its notes ("
+                + ", ".join(plan_ops.PASS_NOTE_FIELDS.values())
+                + ")."
+            )
+            understood = None
+            if past:
+                with ui.row().classes(
+                    "w-full items-start no-wrap gap-2 rounded p-3 bg-red-1"
+                    " text-negative"
+                ):
+                    ui.icon("warning", size="md")
+                    ui.label(
+                        f"This pass is in the past (AOS {age_str(start)}). Its "
+                        "agenda and notes are the record of what was planned and "
+                        "sent for it: clear them only if that record is wrong."
+                    ).classes("font-bold")
+                understood = ui.checkbox("I understand this deletes a past record")
+            with ui.row().classes("w-full justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat")
+                confirm = ui.button(
+                    "Clear past agenda" if past else "Clear agenda",
+                    color="negative",
+                    on_click=lambda: dialog.submit("yes"),
+                )
+                if understood is not None:
+                    confirm.bind_enabled_from(understood, "value")
+        confirmed = await dialog == "yes"
+        dialog.delete()
+        if confirmed:
+            _try(lambda: store.clear_pass(aos, who))
+
+    clear_agenda.on_click(_clear_agenda)
 
     def _download() -> None:
         aos = view.value
@@ -960,12 +1087,19 @@ def _build_planner(  # noqa: C901, PLR0915
             ui.notify(f"No pass predictions: {exc}", type="warning")
             found = []
         passes.update({_pass_key(p): p for p in found or []})
+        # Passes with rows outside that window, labelled the same way.
+        old: set[str] = {c["uplink_aos"] or "" for c in store.list_commands()}
+        old |= {link_aos or ""}
+        old -= passes.keys() | {""}
+        passes.update(await run.io_bound(passes_at, data_dir, old) or {})
         _reload(force=True)
-        # Default to planning the next pass (setting it reloads the sheet).
+        # Default to planning the next pass the picker lists (setting it
+        # reloads the sheet): one it doesn't (below Min peak) would select
+        # nothing, its value None.
         upcoming = [
             key
-            for key, p in sorted(passes.items())
-            if p.aos > now and p.max_elevation_deg >= DEFAULT_MIN_ELEVATION_DEG
+            for key in sorted(view.options)
+            if (p := passes.get(key)) is not None and p.aos > now
         ]
         if link_aos:
             view.value = link_aos
@@ -975,6 +1109,33 @@ def _build_planner(  # noqa: C901, PLR0915
     ui.timer(0, _load_passes, once=True)
     ui.timer(_POLL_SEC, _reload)
     ui.timer(0, lambda: ui.run_javascript(_FIT_TOOLS % toolbar.id), once=True)
+
+
+def passes_at(data_dir: Path, keys: set[str]) -> dict[str, overpasses.Overpass]:
+    """The uplink passes `keys` (stored `uplink_aos`), each re-predicted from the
+    TLE current at its AOS (as it was planned with); none for one not found."""
+    out: dict[str, overpasses.Overpass] = {}
+    settled_before = datetime.now(UTC) - _SETTLED_AFTER
+    for key in keys:
+        if p := _settled_passes.get((data_dir, key)):
+            out[key] = p
+            continue
+        aos = plan_ops.parse_stored_time(key)
+        try:
+            tle = overpasses.load_latest_tle(
+                data_dir, overpasses.DEFAULT_NORAD_ID, before=aos
+            )
+        except LookupError:
+            continue
+        found = overpasses.compute_overpasses(
+            tle, overpasses.RAO, aos, aos + timedelta(minutes=1)
+        )
+        # The key is its AOS to the minute down; allow for TLE differences.
+        if near := [p for p in found if abs(p.aos - aos) < _SAME_PASS]:
+            out[key] = min(near, key=lambda p: abs(p.aos - aos))
+            if aos < settled_before:
+                _settled_passes[(data_dir, key)] = out[key]
+    return out
 
 
 def _plan_window(
@@ -1031,8 +1192,9 @@ def _near_pass(t: datetime, passes: dict[str, overpasses.Overpass]) -> str:
         return max(p.aos - t, t - p.los, timedelta(0))
 
     p = min(candidates, key=distance)
+    local = p.aos.astimezone(ZoneInfo(overpasses.RAO.timezone))
     name = (
-        f"the {p.aos:%a %H:%M}-{p.los:%H:%M}Z uplink pass "
+        f"the {p.aos:%H:%M}-{p.los:%H:%M}Z ({local:%a %H:%M} local) uplink pass "
         f"(max {p.max_elevation_deg:.0f}°)"
     )
     if p.aos <= t <= p.los:

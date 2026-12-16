@@ -7,6 +7,7 @@ import pytest
 from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
     pipeline as step_7_pipeline,
 )
+from cts1_mo_tools.cts1_processing_pipeline.web_ui import plan_ops
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses import (
     RAO,
     Tle,
@@ -15,6 +16,13 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses import (
     compass_direction,
     compute_overpasses,
     load_latest_tle,
+)
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_list_page import (
+    pass_rows,
+)
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import pass_key
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops_page import (
+    passes_at,
 )
 
 # FrontierSat's TLE from 2026-09-25, as a row of `tle_history.parquet`:
@@ -51,6 +59,51 @@ def test_load_latest_tle_picks_latest_epoch_for_the_norad_id(tmp_path: Path) -> 
     _write_tle_history(tmp_path, [newer, TLE_ROW, other_sat])
 
     assert load_latest_tle(tmp_path, "69015").epoch == TLE_EPOCH + timedelta(days=1)
+
+
+def test_load_latest_tle_before(tmp_path: Path) -> None:
+    newer = {**TLE_ROW, "epoch": TLE_EPOCH + timedelta(days=1)}
+    _write_tle_history(tmp_path, [newer, TLE_ROW])
+    before = TLE_EPOCH + timedelta(hours=1)
+    assert load_latest_tle(tmp_path, "69015", before=before).epoch == TLE_EPOCH
+    with pytest.raises(LookupError, match="before"):
+        load_latest_tle(tmp_path, "69015", before=TLE_EPOCH - timedelta(hours=1))
+
+
+def test_passes_at_repredicts_old_passes(tmp_path: Path) -> None:
+    # A newer TLE that's wrong for START's passes: they must use TLE_ROW.
+    bogus = {**TLE_ROW, "epoch": START + timedelta(days=30), "raan": 0.0}
+    _write_tle_history(tmp_path, [TLE_ROW, bogus])
+    p = compute_overpasses(TLE, RAO, START, START + timedelta(hours=12))[0]
+    key = pass_key(p.aos)
+    no_pass = pass_key(p.los + timedelta(minutes=20))
+    no_tle = pass_key(TLE_EPOCH - timedelta(days=1))
+    assert passes_at(tmp_path, {key, no_pass, no_tle}) == {key: p}
+
+
+def test_uplink_pass_rows(tmp_path: Path) -> None:
+    _write_tle_history(tmp_path, [TLE_ROW])
+    p = compute_overpasses(TLE, RAO, START, START + timedelta(hours=12))[0]
+    key = pass_key(p.aos)
+    noted = pass_key(p.aos + timedelta(days=1))  # Notes only; not predicted.
+    store = plan_ops.PlanOpsStore(tmp_path / plan_ops.DB_FILENAME)
+    row = dict(plan_ops.FIELD_DEFAULTS, uplink_aos=key, telecommand="CTS1+a()!")
+    store.add([row, {**row, "repeat": "2", "random": "0"}], "alice")
+    store.add([{"uplink_aos": None, "telecommand": "CTS1+later()!"}], "alice")
+    store.set_pass_note(noted, "summary", "Just notes", "alice")
+
+    rows = {r["key"]: r for r in pass_rows(tmp_path, p.los + timedelta(hours=1))}
+    assert rows.keys() == {key, noted}  # Not "Uplink later".
+    assert rows[key]["status"] == "Past"
+    assert rows[key]["max_elevation"] == round(p.max_elevation_deg)
+    assert rows[key]["agenda_lock"] == plan_ops.AGENDA_LOCK_VALUES[0]
+    # The first command's 5 copies, a once + 5 random, a twice.
+    # The two rows run the same telecommand: one action, at two tssents.
+    counts = ("rows", "actions", "exec", "uplink")
+    assert tuple(rows[key][c] for c in counts) == (2, 2, 3, 13)
+    assert rows[noted]["summary"] == "Just notes"
+    assert rows[noted]["status"] == "Upcoming"
+    assert (rows[noted]["rows"], rows[noted]["uplink"]) == (0, 0)
 
 
 def test_load_latest_tle_raises_without_history(tmp_path: Path) -> None:

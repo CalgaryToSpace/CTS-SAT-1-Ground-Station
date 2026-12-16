@@ -20,9 +20,9 @@ from __future__ import annotations
 
 __all__ = ["build_overpasses_page"]
 
+import html
 import json
 import zoneinfo
-from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
@@ -39,7 +39,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
 from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import overpasses, plan_ops, uplinks
-from .layout import page_shell
+from .layout import add_live_times, page_shell
 from .plan_auth import signed_in_user
 
 DEFAULT_DAYS_AHEAD = 2.0
@@ -205,8 +205,9 @@ class _Prediction:
     passes: list[overpasses.Overpass]
     tcmds: list[_PassTcmds]
     """Per pass."""
-    plan: dict[str, tuple[int, dict[str, str]]] | None
-    """Each planned pass's command count and notes, by `plan_ops.pass_key`;
+    plan: dict[str, tuple[str, dict[str, str]]] | None
+    """Each planned pass's `plan_ops.agenda_counts_str` and notes, by
+    `plan_ops.pass_key`;
     None if these aren't the plan's passes (not RAO's), or not signed in."""
 
 
@@ -327,14 +328,16 @@ def _pass_rows(
         row = (
             {}
             if prediction.plan is None  # Not even sent to the browser, then.
-            else _plan_fields(key, *prediction.plan.get(key, (0, {})))
+            else _plan_fields(key, *prediction.plan.get(key, ("", {})))
         )
         rows.append(
             {
                 "index": i,
                 "notify": _matching_notify_aos(p.aos, notify_aos) is not None,
                 "aos_iso": p.aos.isoformat(),
+                "aos_ms": int(p.aos.timestamp() * 1000),
                 "status": status,
+                # Then ticked in the browser (`layout.add_live_times`).
                 "time_until_aos": _time_until_aos_str(p, now),
                 "aos_utc": p.aos.strftime(_UTC_DATETIME_FORMAT),
                 "los_utc": p.los.strftime(_UTC_DATETIME_FORMAT),
@@ -362,16 +365,16 @@ def _pass_rows(
     return rows
 
 
-def _plan_fields(key: str, n_commands: int, notes: dict[str, str]) -> dict[str, str]:
-    """A pass row's Plan columns."""
+def _plan_fields(key: str, counts: str, notes: dict[str, str]) -> dict[str, str]:
+    """A pass row's Plan columns; `counts` "" if it has no commands."""
     return {
         "plan_url": f"{plan_ops.PLAN_OPS_PATH}?aos={quote(key)}",
-        "plan": f"{n_commands} cmd{'' if n_commands == 1 else 's'}",
+        "plan": counts or "0 rows",
         "agenda": "\n".join(
             [notes.get("agenda_lock") or plan_ops.AGENDA_LOCK_VALUES[0]]
             + [f"{label}: {notes.get(f) or '-'}" for f, label in _AGENDA_ROLES.items()]
         )
-        if n_commands
+        if counts
         else "",  # Not being planned.
     } | {f: notes.get(f, "") for f in _CLAMPED_NOTES}
 
@@ -458,7 +461,12 @@ def _passes_table(
         ]
         if prediction.plan is not None:  # Signed in, and the plan's station.
             columns += [
-                {"name": "plan", "label": "Plan", "field": "plan"},
+                {
+                    "name": "plan",
+                    "label": "Plan",
+                    "field": "plan",
+                    "style": "min-width: 10rem",
+                },
                 {
                     "name": "agenda",
                     "label": "Agenda",
@@ -542,12 +550,23 @@ def _passes_table(
                 </q-td>
             """,
         )
+        # Ticked in the browser (`layout.add_live_times`).
+        table.add_slot(
+            "body-cell-time_until_aos",
+            r"""
+                <q-td :props="props">
+                    <span class="live-age" :data-ms="props.row.aos_ms"
+                        >{{ props.value }}</span>
+                </q-td>
+            """,
+        )
         table.add_slot(
             "body-cell-plan",
             r"""
                 <q-td :props="props">
                     <a v-if="props.row.plan_url" :href="props.row.plan_url"
-                        class="text-primary">{{ props.value }}</a>
+                        class="text-primary" style="white-space: pre-line"
+                        >{{ props.value }}</a>
                 </q-td>
             """,
         )
@@ -587,24 +606,35 @@ def _passes_table(
     return table
 
 
-def _next_pass_summary(prediction: _Prediction) -> str:
+def _next_pass_summary(prediction: _Prediction) -> tuple[object, str]:
+    """(What it's about, as HTML): the HTML only changes with the former, as
+    its countdown ticks in the browser (`_live_duration`)."""
     now = datetime.now(UTC)
     tz = zoneinfo.ZoneInfo(prediction.station.timezone)
+    station = html.escape(prediction.station.name)
     for p in prediction.passes:
         if p.aos <= now < p.los:
-            return (
-                f"Pass in progress over {prediction.station.name}: LOS in "
-                f"{duration_str(p.los - now)} (max elevation "
+            return (prediction.station, p.aos, "in progress"), (
+                f"Pass in progress over {station}: LOS in "
+                f"{_live_duration(p.los, now)} (max elevation "
                 f"{p.max_elevation_deg:.1f}°)."
             )
         if now < p.aos:
-            return (
-                f"Next pass over {prediction.station.name}: AOS in "
-                f"{duration_str(p.aos - now)}, at "
+            return (prediction.station, p.aos, "next"), (
+                f"Next pass over {station}: AOS in "
+                f"{_live_duration(p.aos, now)}, at "
                 f"{p.aos.astimezone(tz):%a %H:%M:%S %Z} (max elevation "
                 f"{p.max_elevation_deg:.1f}°, {duration_str(p.duration)} long)."
             )
-    return "No upcoming passes in the selected window."
+    return prediction.station, "No upcoming passes in the selected window."
+
+
+def _live_duration(until: datetime, now: datetime) -> str:
+    """The time from `now` to `until`, ticked in the browser (`add_live_times`)."""
+    ms = int(until.timestamp() * 1000)
+    return (
+        f'<span class="live-duration" data-ms="{ms}">{duration_str(until - now)}</span>'
+    )
 
 
 def _tle_card(prediction: _Prediction) -> None:
@@ -686,16 +716,26 @@ def _fetch_and_predict(  # noqa: PLR0913
     )
 
 
-def _load_plan(db: Path) -> dict[str, tuple[int, dict[str, str]]]:
-    """The live plan's command count and notes per pass (see `_Prediction`)."""
+def _load_plan(db: Path) -> dict[str, tuple[str, dict[str, str]]]:
+    """The live plan's counts and notes per pass (see `_Prediction`)."""
     if not db.exists():
         return {}
     store = plan_ops.PlanOpsStore(db)
     notes = store.list_pass_notes()
-    counts = Counter(c["uplink_aos"] for c in store.list_commands())
+    by_aos: dict[str, list[dict[str, Any]]] = {}
+    for c in store.list_commands():
+        if c["uplink_aos"]:
+            by_aos.setdefault(c["uplink_aos"], []).append(c)
     return {
-        aos: (counts[aos], notes.get(aos, {}))
-        for aos in (counts.keys() | notes.keys()) - {None}
+        aos: (
+            plan_ops.agenda_counts_str(
+                by_aos[aos], plan_ops.parse_stored_time(aos), sep="\n"
+            )
+            if aos in by_aos
+            else "",
+            notes.get(aos, {}),
+        )
+        for aos in by_aos.keys() | notes.keys()
     }
 
 
@@ -733,6 +773,7 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
     sent_notifications: set[tuple[datetime, str]] = set()
     app.storage.user.setdefault(_NOTIFY_LEAD_STORAGE_KEY, DEFAULT_NOTIFY_LEAD_MIN)
     ui.add_css(_ROW_CSS + _TABLE_CSS)
+    add_live_times()
 
     with page_shell():
         with ui.row().classes("w-full items-center justify-between"):
@@ -809,7 +850,8 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
                 ).props("outline")
                 permission_label = ui.label("").classes("text-caption")
 
-        status_label = ui.label("").classes("text-body1 font-bold")
+        status_label = ui.html("", sanitize=False).classes("text-body1 font-bold")
+        status_about: list[object] = [False]  # What it's showing; never False.
         error_label = ui.label("").classes("text-negative")
         results = ui.column().classes("w-full gap-4")
 
@@ -877,9 +919,9 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
             # A pass that's ended since the prediction has no counts until
             # the next one loads newer beacons.
             status = _pass_status(p, now, tcmds)
+            # Not Time Until AOS: the browser ticks it (`layout.add_live_times`).
             fresh = {
                 "status": status,
-                "time_until_aos": _time_until_aos_str(p, now),
                 "tcmd_counts": _tcmd_counts_str(status, tcmds),
                 "tcmds_uplinked": _tcmds_uplinked_str(status, tcmds),
                 "pending_tcmd_peak": _peak_str(
@@ -901,7 +943,10 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
     def _update_status() -> None:
         prediction = state["prediction"]
         if prediction is not None:
-            status_label.text = _next_pass_summary(prediction)
+            about, content = _next_pass_summary(prediction)
+            if about != status_about[0]:  # Not every tick: see `layout.add_live_times`.
+                status_about[0] = about
+                status_label.set_content(content)
             _refresh_pass_countdowns(prediction)
         _check_notifications()
 

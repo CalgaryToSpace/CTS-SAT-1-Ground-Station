@@ -54,6 +54,7 @@ from .overpasses_page import build_overpasses_page
 from .packet_browser_page import build_packet_browser_page
 from .pipeline_status_page import build_pipeline_status_page
 from .plan_auth import build_nav_user
+from .plan_list_page import PLAN_LIST_PATH, build_plan_list_page
 from .plan_ops import USERS_FILENAME
 from .plan_ops_page import PLAN_OPS_PATH, build_plan_ops_page
 from .preview_image_route import register_preview_image_route
@@ -91,7 +92,14 @@ NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("File Reassembler", "/file-reassembler"),
         ),
     ),
-    ("Ops", (("Overpasses", "/overpasses"), ("Plan", PLAN_OPS_PATH))),
+    (
+        "Ops",
+        (
+            ("Overpasses", "/overpasses"),
+            ("Plan", PLAN_OPS_PATH),
+            ("Plan List", PLAN_LIST_PATH),
+        ),
+    ),
     (
         "Data",
         (
@@ -288,6 +296,11 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
             users_file,
             aos,
         )
+
+    @ui.page(PLAN_LIST_PATH, title=_page_title(PLAN_LIST_PATH))
+    def plan_list_page() -> None:
+        _nav()
+        build_plan_list_page(args.data_dir, users_file)
 
     register_raw_export_route(app, args.data_dir)
     register_preview_image_route(app)
