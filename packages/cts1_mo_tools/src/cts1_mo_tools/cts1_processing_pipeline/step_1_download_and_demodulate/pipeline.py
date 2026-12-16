@@ -21,8 +21,10 @@ __all__ = [
     "DB_FILENAME",
     "DEFAULT_DATA_DIR",
     "DEFAULT_DB_PATH",
+    "FAST_DECODERS",
     "pending_observation_starts",
     "run",
+    "split_fast_tools",
 ]
 
 import concurrent.futures
@@ -45,13 +47,12 @@ from . import db
 from ._subprocess_registry import ToolExitError
 from .audio import convert_ogg_to_wav, download_audio
 from .decode_askew_demod import run_askew_demod_from_file
-from .decode_gr_satellites import DEFAULT_SATCFG_PATH, run_gr_satellites_pdu
-from .decode_gr_satellites_kiss import run_gr_satellites_kiss
+from .decode_gr_satellites_kiss import DEFAULT_SATCFG_PATH, run_gr_satellites_kiss
 from .decode_satnogs_client_live_data import run_satnogs_client_live_data
 from .decode_sso_rx_replay import run_sso_rx_replay
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
 
     import duckdb
 
@@ -76,7 +77,6 @@ DEMOD_DOWNLOAD_WORKERS = 50
 DECODERS = (
     "askew_demod_from_file",
     "sso_rx_replay",
-    "gr_satellites_pdu",
     "gr_satellites_kiss",
     "satnogs_client_live_data",
 )
@@ -87,7 +87,6 @@ DECODERS = (
 _DECODER_VERSION_COMMAND = {
     "askew_demod_from_file": "askew_demod_from_file",
     "sso_rx_replay": "sso_rx_replay",
-    "gr_satellites_pdu": "gr_satellites",
     "gr_satellites_kiss": "gr_satellites",
     "satnogs_client_live_data": None,
 }
@@ -99,10 +98,30 @@ _SATNOGS_CLIENT_LIVE_DATA_VERSION_HARDCODE = "SatNOGS Rolling Release"
 AUDIO_DECODERS = (
     "askew_demod_from_file",
     "sso_rx_replay",
-    "gr_satellites_pdu",
     "gr_satellites_kiss",
 )
-_WAV_DECODERS = ("gr_satellites_pdu", "gr_satellites_kiss")
+_WAV_DECODERS = ("gr_satellites_kiss",)
+# What the daemon's regular runs decode with, for the least delay between a
+# pass ending and its packets on the dashboard: askew finds nearly every
+# packet the audio decoders do, in a fraction of their time, and
+# satnogs_client_live_data is downloads only, and the only source of the
+# packets from stations that upload no audio. The rest add almost nothing
+# new and are caught up on while the daemon is idle -- see
+# `idle_backfill.CatchUp`.
+FAST_DECODERS = ("askew_demod_from_file", "satnogs_client_live_data")
+
+
+def split_fast_tools(
+    tools: tuple[str, ...] | None,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """`tools` (None: every decoder) as (the `FAST_DECODERS` among them, the
+    rest). If none of them is fast, they're all run up front instead.
+    """
+    tools = DECODERS if tools is None else tools
+    fast = tuple(t for t in tools if t in FAST_DECODERS)
+    if not fast:
+        return tools, ()
+    return fast, tuple(t for t in tools if t not in FAST_DECODERS)
 
 
 def _describe_error(context: str, exc: BaseException) -> str:
@@ -163,9 +182,9 @@ def _received_at(obs: dict[str, Any], *, time_in_file_ms: float | None) -> datet
     """Absolute UTC timestamp a packet was received.
 
     `time_in_file_ms` is an offset from the observation's start; decoders
-    that can't determine a within-file position (gr_satellites_pdu, and
-    sso_rx_replay/gr_satellites_kiss/satnogs_client_live_data on the rare row that
-    lacks one) fall back to the observation's end time as the best available
+    that can't determine a within-file position (sso_rx_replay/
+    gr_satellites_kiss/satnogs_client_live_data on the rare row that lacks
+    one) fall back to the observation's end time as the best available
     estimate.
     """
     if time_in_file_ms is not None:
@@ -173,16 +192,16 @@ def _received_at(obs: dict[str, Any], *, time_in_file_ms: float | None) -> datet
     return obs["end"]
 
 
-def _process_audio(  # noqa: C901
+def _process_audio(
     obs: dict[str, Any],
     temp_dir: Path | None,
     tools: frozenset[str],
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Download one observation's audio and run the enabled audio decoders on it.
 
-    askew_demod_from_file, sso_rx_replay, gr_satellites --hexdump, and
-    gr_satellites --kiss_out all now finish in a couple of seconds, so they
-    all run at normal (small pool) concurrency, sharing one temp dir that's
+    askew_demod_from_file, sso_rx_replay, and gr_satellites --kiss_out all
+    finish in a couple of seconds, so they all run at normal (small pool)
+    concurrency, sharing one temp dir that's
     cleaned up before returning. Only the decoders named in `tools` run.
 
     Returns the decoded rows, and what went wrong for each decoder that
@@ -193,7 +212,7 @@ def _process_audio(  # noqa: C901
     audio_url = obs["payload"]
     rows: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
-    needs_wav = "gr_satellites_pdu" in tools or "gr_satellites_kiss" in tools
+    needs_wav = "gr_satellites_kiss" in tools
 
     with tempfile.TemporaryDirectory(prefix="cts1_pipeline_", dir=temp_dir) as tmp_name:
         try:
@@ -255,26 +274,6 @@ def _process_audio(  # noqa: C901
             error = _describe_error("WAV conversion", exc)
             errors.update({d: error for d in _WAV_DECODERS if d in tools})
             return rows, errors
-
-        if "gr_satellites_pdu" in tools:
-            gr_rows = _run_decoder(
-                "gr_satellites_pdu",
-                obs_id,
-                errors,
-                lambda: run_gr_satellites_pdu(wav_path, satcfg=DEFAULT_SATCFG_PATH),
-            )
-            for row in gr_rows:
-                rows.append(  # noqa: PERF401
-                    {
-                        "observation_id": obs_id,
-                        "decoder": "gr_satellites_pdu",
-                        "audio_url": audio_url,
-                        "ingested_at": datetime.now(UTC),
-                        "received_at": _received_at(obs, time_in_file_ms=None),
-                        "rs_correctable": True,  # gr_satellites has no bad frames
-                        **row,
-                    }
-                )
 
         if "gr_satellites_kiss" in tools:
             kiss_rows = _run_decoder(
@@ -462,8 +461,10 @@ def run(  # noqa: C901, PLR0913, PLR0915
     force_rerun: bool = False,
     tools: tuple[str, ...] | None = None,
     on_progress: Callable[[int, int], None] | None = None,
-) -> None:
-    """Run the pipeline once.
+    skip_observation_ids: Collection[int] = (),
+) -> list[int]:
+    """Run the pipeline once, returning the ids of the observations it
+    decoded (or tried to: a failed decoder counts).
 
     Args:
         norad_id: NORAD catalog ID of the target satellite -- only its
@@ -479,8 +480,8 @@ def run(  # noqa: C901, PLR0913, PLR0915
             same syntax as `start`. None means no upper bound.
         limit: Cap the number of observations decoded this run (for testing).
         workers: Concurrency for the decoders (askew_demod_from_file,
-            sso_rx_replay, gr_satellites --hexdump, gr_satellites
-            --kiss_out, satnogs_client_live_data), which each finish in a few
+            sso_rx_replay, gr_satellites --kiss_out,
+            satnogs_client_live_data), which each finish in a few
             seconds (satnogs_client_live_data spins up its own
             nested pool -- see DEMOD_DOWNLOAD_WORKERS -- for its own
             observation's packet downloads).
@@ -498,6 +499,8 @@ def run(  # noqa: C901, PLR0913, PLR0915
             once with `done=0` before the first is dispatched, then after
             each one. Not called at all when there's nothing to decode. The
             daemon uses this to show "47/52 observations" in the web UI.
+        skip_observation_ids: Observations not to decode this run, whatever
+            decoder_runs says.
 
     Raises:
         ValueError: If `tools` names something outside DECODERS.
@@ -534,9 +537,13 @@ def run(  # noqa: C901, PLR0913, PLR0915
         if force_rerun:
             logger.info("--force-rerun: ignoring decoder_runs history")
 
-        observations = db.load_observations(
-            con, norad_id=norad_id, start_gte=start_gte, start_lt=start_lt
-        )
+        observations = [
+            obs
+            for obs in db.load_observations(
+                con, norad_id=norad_id, start_gte=start_gte, start_lt=start_lt
+            )
+            if obs["id"] not in skip_observation_ids
+        ]
         candidates = _select_candidates(
             observations, done=done, limit=limit, tools=enabled_tools
         )
@@ -549,7 +556,7 @@ def run(  # noqa: C901, PLR0913, PLR0915
         )
         logger.info(f"  Using tools: {sorted(enabled_tools)}")
         if not candidates:
-            return
+            return []
         if on_progress is not None:
             on_progress(0, len(candidates))
 
@@ -630,3 +637,4 @@ def run(  # noqa: C901, PLR0913, PLR0915
         write_checkpoint(con)
 
     logger.info(f"Done. {plural(total_decoded, 'observation')} decoded.")
+    return [obs["id"] for obs in candidates]

@@ -186,17 +186,17 @@ def test_incremental_run_matches_a_full_one(tmp_path: Path) -> None:
     august = distinct_month(("2026-08-01T00:00:00", b"aug"))
     september = distinct_month(("2026-09-01T00:00:00", b"sep"))
     september_grown = distinct_month(
-        ("2026-09-01T00:00:00", b"sep"), ("2026-09-02T00:00:00", b"sep2")
+        ("2026-09-01T00:00:00", b"sep"), ("2026-09-01T12:00:00", b"sep2")
     )
     distinct_path = tmp_path / step_2_pipeline.OUTPUT_FILENAME
     partitions.write_frame(pl.concat([august, september]), distinct_path)
     step_3_pipeline.run(data_dir=tmp_path, incremental=True)  # First: full.
     august_file = partitions.month_files(tmp_path / step_3_pipeline.OUTPUT_FILENAME)[
-        "2026-08"
+        "2026-08-01"
     ]
     august_mtime = august_file.stat().st_mtime_ns
 
-    partitions.write_frame(september_grown, distinct_path, months={"2026-09"})
+    partitions.write_frame(september_grown, distinct_path, months={"2026-09-01"})
     step_3_pipeline.run(data_dir=tmp_path, incremental=True)
 
     assert august_file.stat().st_mtime_ns == august_mtime

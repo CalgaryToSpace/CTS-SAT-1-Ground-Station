@@ -116,7 +116,7 @@ class Step1Args:
     """Cap the number of observations decoded this run (for testing)."""
 
     workers: int = step_1_download_and_demodulate.DEFAULT_DECODER_WORKERS
-    """Concurrency for the decoders (sso_rx_replay, gr_satellites --hexdump,
+    """Concurrency for the decoders (askew_demod_from_file, sso_rx_replay,
     gr_satellites --kiss_out, satnogs_client_live_data). Defaults to one per
     core."""
 
@@ -132,7 +132,7 @@ class Step1Args:
 
     tools: tuple[str, ...] | None = None
     """Which decoders to run, from {askew_demod_from_file, sso_rx_replay,
-    gr_satellites_pdu, gr_satellites_kiss, satnogs_client_live_data}. Omit to run
+    gr_satellites_kiss, satnogs_client_live_data}. Omit to run
     all of them."""
 
 
