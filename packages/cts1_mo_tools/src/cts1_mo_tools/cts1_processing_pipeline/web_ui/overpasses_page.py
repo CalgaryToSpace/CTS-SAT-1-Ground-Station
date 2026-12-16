@@ -86,6 +86,9 @@ _ROW_CSS = """
 _TABLE_CSS = """
     .overpass-table table.q-table { width: 1px; }
     .overpass-table thead th { white-space: normal; }
+    /* The group labels' row: one short line, not Quasar's 48px row. */
+    .overpass-table thead tr.group-row { height: auto; }
+    .overpass-table thead tr.group-row th { padding-top: 2px; padding-bottom: 2px; }
     .overpass-table th.group-divider { border-left: 1px solid #8886; }
     /* Long pass notes: their first lines, then "…"; all of it on hover. */
     .overpass-table .note-clamp {
@@ -523,7 +526,7 @@ def _passes_table(
         table.add_slot(
             "header",
             r"""
-                <q-tr>
+                <q-tr class="group-row">
                     <template v-for="(col, i) in props.cols" :key="col.name">
                         <q-th
                             v-if="i === 0 || props.cols[i - 1].group !== col.group"
