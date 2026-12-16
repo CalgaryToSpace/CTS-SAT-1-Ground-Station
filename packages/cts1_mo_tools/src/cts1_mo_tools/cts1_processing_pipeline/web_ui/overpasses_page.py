@@ -118,12 +118,12 @@ _ROW_CLASS_FN = """
         'In Pass': 'overpass-row-in-progress',
         'Upcoming': 'overpass-row-upcoming',
         'Over': 'overpass-row-done',
-        'Used': 'overpass-row-used',
+        'Uplinked': 'overpass-row-used',
     })[row.status] || ''
 """
-# Statuses of a pass that's over: "Used" if telecommands were uplinked during
+# Statuses of a pass that's over: "Uplinked" if telecommands were uplinked during
 # it, else "Over".
-_PAST_STATUSES = ("Over", "Used")
+_PAST_STATUSES = ("Over", "Uplinked")
 
 _UTC_DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 _LOCAL_DATETIME_FORMAT = "%a %Y-%m-%d %H:%M"
@@ -221,7 +221,7 @@ def _pass_status(p: overpasses.Overpass, now: datetime, tcmds: _PassTcmds) -> st
         return "In Pass"
     if p.los <= now:
         delta = tcmds.tcmd_count_delta
-        return "Used" if delta is not None and delta > 0 else "Over"
+        return "Uplinked" if delta is not None and delta > 0 else "Over"
     return "Upcoming"
 
 
@@ -569,7 +569,7 @@ def _passes_table(
                         'In Pass': 'positive',
                         'Upcoming': 'primary',
                         'Over': 'grey',
-                        'Used': 'teal',
+                        'Uplinked': 'teal',
                     }[props.value] || 'grey'">
                         {{ props.value }}
                     </q-badge>
@@ -603,7 +603,7 @@ def _passes_table(
                     <q-checkbox
                         dense
                         :model-value="props.value"
-                        :disable="['Over', 'Used'].includes(props.row.status)"
+                        :disable="['Over', 'Uplinked'].includes(props.row.status)"
                         @update:model-value="value => $parent.$emit(
                             'notify_toggle', {aos: props.row.aos_iso, value}
                         )"
@@ -621,7 +621,7 @@ def _passes_table(
                 f"{len(prediction.passes) - n_done:,} in pass or upcoming."
             )
             for color, label in [
-                ("teal", "Used (TCMDs uplinked)"),
+                ("teal", "Uplinked (TCMDs sent)"),
                 ("grey", "Over"),
                 ("positive", "In Pass"),
                 ("primary", "Upcoming"),
