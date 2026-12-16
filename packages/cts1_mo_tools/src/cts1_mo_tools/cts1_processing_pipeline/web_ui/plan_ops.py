@@ -51,6 +51,7 @@ __all__ = [
     "table_rows",
     "to_tsv",
     "to_xlsx",
+    "to_xlsx_sheets",
     "training_only",
     "with_info",
 ]
@@ -793,11 +794,23 @@ def with_info(rows: list[list[str]], info: list[list[str]]) -> list[list[str]]:
 def to_xlsx(rows: list[list[str]], info: list[list[str]] | None = None) -> bytes:
     """An .xlsx of `rows` (the first one a bold header), in a monospaced font,
     under `info`'s key-value rows (keys bold) and a blank row, if any."""
+    return to_xlsx_sheets({"Plan": (rows, info or [])})
+
+
+def to_xlsx_sheets(sheets: dict[str, tuple[list[list[str]], list[list[str]]]]) -> bytes:
+    """An .xlsx with a sheet per `sheets` title, each of (rows, info) laid out
+    as `to_xlsx` does."""
     workbook = openpyxl.Workbook()
-    sheet = workbook.active
-    assert sheet is not None
-    sheet.title = "Plan"
-    info = info or []
+    assert workbook.active is not None
+    workbook.remove(workbook.active)
+    for title, (rows, info) in sheets.items():
+        _fill_sheet(workbook.create_sheet(title), rows, info)
+    out = io.BytesIO()
+    workbook.save(out)
+    return out.getvalue()
+
+
+def _fill_sheet(sheet: Any, rows: list[list[str]], info: list[list[str]]) -> None:
     header_row = len(info) + 2 if info else 1
     for row in with_info(rows, info):
         sheet.append(row)
@@ -811,9 +824,6 @@ def to_xlsx(rows: list[list[str]], info: list[list[str]] | None = None) -> bytes
         width = min(max(len(v) for v in column) + 2, 100)
         sheet.column_dimensions[get_column_letter(i)].width = width
     sheet.freeze_panes = f"A{header_row + 1}"
-    out = io.BytesIO()
-    workbook.save(out)
-    return out.getvalue()
 
 
 # ---------------------------------------------------------------------

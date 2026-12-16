@@ -15,9 +15,11 @@ import asyncio
 import re
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 from zoneinfo import ZoneInfo
 
+import orjson
 import polars as pl
 from nicegui import app, run, ui
 
@@ -37,11 +39,11 @@ from .plan_sheet import PlanSheet
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from nicegui.events import GenericEventArguments
 
 
+_PNG_JS: Final = (Path(__file__).parent / "plan_png.js").read_text()
 _TRAINING_KEY = "plan_ops_training"
 _ALL = "all"
 _LATER = "later"
@@ -129,6 +131,17 @@ _SHEET_COLUMNS: list[dict[str, Any]] = [
 Mode (see `plan_sheet.js`), and blanks it when a row's Mode changes to one."""
 
 
+def _unused_fields(mode: str) -> set[str]:
+    """The fields a command of Mode `mode` doesn't use (greyed in the sheet);
+    none for a blank Mode."""
+    mode = mode.strip().lower()
+    return {
+        col["name"]
+        for col in _SHEET_COLUMNS
+        if mode and "modes" in col and mode not in {m.lower() for m in col["modes"]}
+    }
+
+
 def _mode_fields(mode: str, row: dict[str, Any]) -> dict[str, str]:
     """The fields to set on `row` as its Mode becomes `mode`: blanks for the ones
     it doesn't use, and the defaults back for empty ones it now does (an empty
@@ -194,6 +207,7 @@ def _build_planner(  # noqa: C901, PLR0915
     if training and not training_db.exists():
         plan_ops.reset_training_plan(live_db, training_db)
     store = plan_ops.PlanOpsStore(training_db if training else live_db)
+    ui.add_head_html(f"<script>{_PNG_JS}</script>")
     passes: dict[str, overpasses.Overpass] = {}
     # Dialogs dim the plan lightly (Quasar's default 40% hides it), so it
     # stays readable behind Auto-populate.
@@ -418,15 +432,21 @@ def _build_planner(  # noqa: C901, PLR0915
         with ui.dropdown_button("Export", icon="download", auto_close=True).props(
             "flat dense no-caps"
         ):
-            download, copy, copy_with_header, excel = (
+            download, copy, copy_with_header, excel, png, copy_png = (
                 ui.menu_item(text).on("mousedown", js_handler=_KEEP_SELECTION)
                 for text in (
                     "Download agenda (.txt)",
                     "Copy table body",
                     "Copy table with header (pass info)",
                     "Download Excel",
+                    "Download as image (.png)",
+                    "Copy as image",
                 )
             )
+            ui.separator()
+            excel_all = ui.menu_item(
+                "Download Excel of all agendas (a sheet per pass)"
+            ).on("mousedown", js_handler=_KEEP_SELECTION)
         autopop = _tool("Auto-populate…", "auto_fix_high")
 
     sheet = PlanSheet(_SHEET_COLUMNS)
@@ -516,6 +536,8 @@ def _build_planner(  # noqa: C901, PLR0915
             note.set_enabled(plan_ops.note_editable(field, view_lock or ""))
         download.set_enabled(view.value not in {_ALL, _LATER})
         copy_with_header.set_enabled(view.value not in {_ALL, _LATER})
+        png.set_enabled(view.value not in {_ALL, _LATER})
+        copy_png.set_enabled(view.value not in {_ALL, _LATER})
         sort_rows.set_enabled(
             view_lock is None and shown != sorted(shown, key=plan_ops.sort_key)
         )
@@ -811,6 +833,56 @@ def _build_planner(  # noqa: C901, PLR0915
         )
 
     excel.on_click(_excel)
+
+    async def _png(filename: str) -> None:
+        """Drawn by `plan_png.js`; copied to the clipboard if no `filename`."""
+        title = "TRAINING PLAN -- NOT FOR UPLINK" if training else ""
+        table = _table()
+        unused = [[False] * len(table[0])] + [
+            [k in _unused_fields(c["mode"] or "") for k in plan_ops.TABLE_COLUMNS]
+            for c in shown
+        ]
+        if len({row[0] for row in table[1:]}) <= 1:  # Its "Uplink pass" column.
+            table = [row[1:] for row in table]
+            unused = [row[1:] for row in unused]
+        args = orjson.dumps([table, unused, _info(), title, filename]).decode()
+        error = await ui.run_javascript(f"return await planPng(...{args});")
+        if error:
+            ui.notify(f"Couldn't make the image ({error}).", type="negative")
+        elif not filename:
+            ui.notify("Image copied.")
+
+    png.on_click(
+        lambda: _png(
+            f"{'TRAINING_' if training else ''}plan_ops_"
+            f"{view.value.replace(':', '').replace(' ', '_')}.png"
+        )
+    )
+    copy_png.on_click(lambda: _png(""))
+
+    def _excel_all() -> None:
+        by_aos: dict[str | None, list[dict[str, Any]]] = {}
+        for c in store.list_commands():  # In the sheet's row order.
+            uplink = f"{c['uplink_aos'][5:16]}Z" if c["uplink_aos"] else "Later"
+            by_aos.setdefault(c["uplink_aos"], []).append(c | {"uplink": uplink})
+        if not by_aos:
+            ui.notify("No commands to export.", type="warning")
+            return
+        sheets = {
+            # Sheet titles can't hold ":" (and max 31 chars).
+            (aos[:16].replace(":", "") + "Z" if aos else "Later"): (
+                plan_ops.table_rows(commands),
+                plan_ops.pass_info_rows(*_pass_info_args(aos)) if aos else [],
+            )
+            for aos, commands in sorted(by_aos.items(), key=lambda i: i[0] or "")
+        }
+        ui.download.content(
+            plan_ops.to_xlsx_sheets(sheets),
+            f"{'TRAINING_' if training else ''}plan_ops_all_agendas.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+    excel_all.on_click(_excel_all)
 
     autopop.on_click(
         lambda: _open_autopopulate(data_dir, store, _who, _selected_aos(), passes)
