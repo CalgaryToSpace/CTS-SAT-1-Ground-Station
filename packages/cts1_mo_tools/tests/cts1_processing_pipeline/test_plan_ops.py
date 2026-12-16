@@ -221,7 +221,7 @@ def test_agenda_counts_str() -> None:
     # TCMDs: the first command, a, and b's 3 executions. Uplink: the first
     # command's 5 copies, a once + 2 random, and b's 3.
     assert agenda_counts_str(commands, AOS) == (
-        "2 rows · 3 distinct actions · 5 distinct TCMDs · 11 uplink TCMDs"
+        "2 rows · 3 distinct actions · 5 exec TCMDs · 11 uplink TCMDs"
     )
     assert agenda_counts_str(commands, None) == "2 rows"
     commands[0]["mode"] = "Bogus"
@@ -793,7 +793,7 @@ def test_pass_info_labels() -> None:
     assert _pass_stats_html(rows, "2026-12-10 05:47:00") == (
         "<div><b>1</b><span>row</span></div>"
         "<div><b>2</b><span>actions</span></div>"
-        "<div><b>2</b><span>distinct</span></div>"
+        "<div><b>2</b><span>exec</span></div>"
         "<div><b>6</b><span>uplink</span></div>"
     )
 

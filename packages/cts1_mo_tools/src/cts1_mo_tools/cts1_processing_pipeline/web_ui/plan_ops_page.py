@@ -236,7 +236,7 @@ def _pass_info_html(key: str | None, p: overpasses.Overpass | None) -> str:
 
 def _pass_stats_html(commands: list[dict[str, Any]], aos: str | None) -> str:
     """`commands`' rows, then (for a pass, `aos`) their agenda's distinct
-    actions, distinct TCMDs and uplink TCMDs: each a number over its name."""
+    actions, exec TCMDs and uplink TCMDs: each a number over its name."""
     stats = [(str(len(commands)), "rows" if len(commands) != 1 else "row")]
     if aos is not None and commands:
         try:
@@ -245,7 +245,7 @@ def _pass_stats_html(commands: list[dict[str, Any]], aos: str | None) -> str:
             )
             stats += [
                 (f"{counts.actions:,}", "actions"),
-                (f"{counts.distinct:,}", "distinct"),
+                (f"{counts.exec:,}", "exec"),
                 (f"{counts.uplink:,}", "uplink"),
             ]
         except ValueError:
@@ -421,7 +421,7 @@ def _build_planner(  # noqa: C901, PLR0915
             ui.tooltip(
                 "Rows: Lines in spreadsheet\n"
                 "Actions: Distinct telecommands, ignoring the tsexec/tssent\n"
-                "Distinct: How many telecommands will execute\n"
+                "Exec: How many telecommands will execute (distinct tssent values)\n"
                 "Uplink: How many lines are made in the agenda, to be uplinked"
             ).classes("whitespace-pre-line text-sm")
         ui.separator().props("vertical")

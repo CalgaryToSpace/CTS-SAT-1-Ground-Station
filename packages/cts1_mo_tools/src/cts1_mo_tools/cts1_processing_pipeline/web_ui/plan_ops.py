@@ -802,8 +802,8 @@ class AgendaCounts(NamedTuple):
     actions: int
     """Distinct telecommands, whenever run: 20 downlinks of one file at
     different times are one action."""
-    distinct: int
-    """Distinct agenda lines: each telecommand at each time it's run."""
+    exec: int
+    """Executions: distinct agenda lines, each telecommand at each time it's run."""
     uplink: int
     """Every line uplinked, with Repeat, Random and the first command's
     copies."""
@@ -835,7 +835,7 @@ def agenda_tcmd_counts(
 def agenda_counts_str(
     commands: list[dict[str, Any]], pass_aos: datetime | None, sep: str = " · "
 ) -> str:
-    """Like "3 rows · 2 distinct actions · 4 distinct TCMDs · 12 uplink TCMDs":
+    """Like "3 rows · 2 distinct actions · 4 exec TCMDs · 12 uplink TCMDs":
     the rows, then
     `agenda_tcmd_counts` for the pass at `pass_aos`. No TCMDs with no pass or
     rows; "?" if the agenda can't be built."""
@@ -850,7 +850,7 @@ def agenda_counts_str(
         [
             text,
             plural(counts.actions, "distinct action"),
-            plural(counts.distinct, "distinct TCMD"),
+            plural(counts.exec, "exec TCMD"),
             plural(counts.uplink, "uplink TCMD"),
         ]
     )

@@ -99,7 +99,7 @@ def test_uplink_pass_rows(tmp_path: Path) -> None:
     assert rows[key]["agenda_lock"] == plan_ops.AGENDA_LOCK_VALUES[0]
     # The first command's 5 copies, a once + 5 random, a twice.
     # The two rows run the same telecommand: one action, at two tssents.
-    counts = ("rows", "actions", "distinct", "uplink")
+    counts = ("rows", "actions", "exec", "uplink")
     assert tuple(rows[key][c] for c in counts) == (2, 2, 3, 13)
     assert rows[noted]["summary"] == "Just notes"
     assert rows[noted]["status"] == "Upcoming"
