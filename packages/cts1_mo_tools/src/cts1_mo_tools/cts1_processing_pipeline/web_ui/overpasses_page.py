@@ -96,6 +96,9 @@ _TABLE_CSS = """
         overflow: hidden;
         white-space: pre-wrap;
     }
+    /* Compact (see `_passes_table`): full width, one-line headers. */
+    .overpass-table-compact table.q-table { width: 100%; }
+    .overpass-table-compact thead th { white-space: nowrap; }
 """
 _CLAMPED_NOTES = ("summary", "notes")
 """The pass note columns cut to a few lines (see `_TABLE_CSS`)."""
@@ -387,15 +390,23 @@ def _plan_fields(key: str, counts: str, notes: dict[str, str]) -> dict[str, str]
 
 def _passes_table(
     prediction: _Prediction,
-    on_notify_toggle: events.Handler[events.GenericEventArguments],
+    on_notify_toggle: events.Handler[events.GenericEventArguments] | None,
+    title: str | None = None,
+    *,
+    compact: bool = False,
 ) -> ui.table | None:
+    """The passes table; without `on_notify_toggle`, no Notify column, and
+    `compact`, no extra-columns switch (`_EXTRA_COLUMNS` always hidden),
+    pagination bar or legend footer.
+    """
     station = prediction.station
     tz = zoneinfo.ZoneInfo(station.timezone)
     now = datetime.now(UTC)
 
-    with ui.card().classes("w-full p-2 gap-2"):
+    # Compact, padded like the cards around it (on the Beacon Data page).
+    with ui.card().classes("w-full" if compact else "w-full p-2 gap-2"):
         with ui.row().classes("w-full items-center justify-between") as title_row:
-            ui.label(f"Uplink Overpasses over {station.name}").classes(
+            ui.label(title or f"Uplink Overpasses over {station.name}").classes(
                 "text-lg font-bold"
             )
 
@@ -487,7 +498,8 @@ def _passes_table(
                     if f in _CLAMPED_NOTES
                 ),
             ]
-        columns.append({"name": "notify", "label": "Notify", "field": "notify"})
+        if on_notify_toggle is not None:
+            columns.append({"name": "notify", "label": "Notify", "field": "notify"})
         group = ""
         for column in columns:
             column.setdefault("align", "left")  # Quasar right-aligns by default.
@@ -499,23 +511,28 @@ def _passes_table(
                 row_key="index",
                 pagination=0,
             )
-            .classes("w-full overpass-table")
-            .props("dense")
+            .classes(
+                "w-full overpass-table" + (" overpass-table-compact" if compact else "")
+            )
+            .props("dense" + (" hide-bottom" if compact else ""))
         )
         table.props(f":table-row-class-fn={json.dumps(_ROW_CLASS_FN.strip())}")
 
         def _show_extra_columns() -> None:
-            show = app.storage.user.get(_SHOW_EXTRA_COLUMNS_STORAGE_KEY, False)
+            show = not compact and app.storage.user.get(
+                _SHOW_EXTRA_COLUMNS_STORAGE_KEY, False
+            )
             table.props["visible-columns"] = [
                 c["name"] for c in columns if show or c["name"] not in _EXTRA_COLUMNS
             ]
 
-        with title_row:
-            ui.switch(
-                "Show Duration and Direction", on_change=_show_extra_columns
-            ).props("dense").bind_value(
-                app.storage.user, _SHOW_EXTRA_COLUMNS_STORAGE_KEY
-            )
+        if not compact:
+            with title_row:
+                ui.switch(
+                    "Show Duration and Direction", on_change=_show_extra_columns
+                ).props("dense").bind_value(
+                    app.storage.user, _SHOW_EXTRA_COLUMNS_STORAGE_KEY
+                )
         _show_extra_columns()
         # A group's header spans its visible columns: computed in the browser.
         table.add_slot(
@@ -609,25 +626,32 @@ def _passes_table(
                 </q-td>
             """,
         )
-        table.on(
-            "notify_toggle", on_notify_toggle, js_handler=_NOTIFY_TOGGLE_JS_HANDLER
-        )
-        n_done = sum(p.los <= now for p in prediction.passes)
-        with ui.row().classes("items-center gap-4 mt-2 text-caption text-grey"):
-            ui.label(
-                f"{len(prediction.passes):,} pass(es): {n_done:,} past, "
-                f"{len(prediction.passes) - n_done:,} in pass or upcoming."
+        if on_notify_toggle is not None:
+            table.on(
+                "notify_toggle", on_notify_toggle, js_handler=_NOTIFY_TOGGLE_JS_HANDLER
             )
-            for color, label in [
-                ("teal", "Uplinked (TCMDs sent)"),
-                ("grey", "Over"),
-                ("positive", "In Pass"),
-                ("primary", "Upcoming"),
-            ]:
-                with ui.row().classes("items-center gap-1"):
-                    ui.icon("square", color=color, size="xs")
-                    ui.label(label)
+        if not compact:
+            _passes_footer(prediction, now)
     return table
+
+
+def _passes_footer(prediction: _Prediction, now: datetime) -> None:
+    """Pass counts, and a legend for the status colours."""
+    n_done = sum(p.los <= now for p in prediction.passes)
+    with ui.row().classes("items-center gap-4 mt-2 text-caption text-grey"):
+        ui.label(
+            f"{len(prediction.passes):,} pass(es): {n_done:,} past, "
+            f"{len(prediction.passes) - n_done:,} in pass or upcoming."
+        )
+        for color, label in [
+            ("teal", "Uplinked (TCMDs sent)"),
+            ("grey", "Over"),
+            ("positive", "In Pass"),
+            ("primary", "Upcoming"),
+        ]:
+            with ui.row().classes("items-center gap-1"):
+                ui.icon("square", color=color, size="xs")
+                ui.label(label)
 
 
 def _tle_card(prediction: _Prediction) -> None:
