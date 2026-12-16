@@ -807,24 +807,20 @@ def agenda_tcmd_counts(
 
 
 def agenda_counts_str(
-    commands: list[dict[str, Any]],
-    pass_aos: datetime | None,
-    sep: str = " · ",
-    *,
-    rows: bool = True,
+    commands: list[dict[str, Any]], pass_aos: datetime | None, sep: str = " · "
 ) -> str:
-    """Like "3 rows · 4 distinct TCMDs · 12 uplink TCMDs": the rows (unless
-    not `rows`), then `agenda_tcmd_counts`. No TCMDs with no pass or rows; "?"
-    if the agenda can't be built."""
-    parts = [plural(len(commands), "row")] if rows else []
+    """Like "3 rows · 4 distinct TCMDs · 12 uplink TCMDs": the rows, then
+    `agenda_tcmd_counts` for the pass at `pass_aos`. No TCMDs with no pass or
+    rows; "?" if the agenda can't be built."""
+    text = plural(len(commands), "row")
     if pass_aos is None or not commands:
-        return sep.join(parts)
+        return text
     try:
         distinct, uplink = agenda_tcmd_counts(commands, pass_aos)
     except ValueError:
-        return sep.join([*parts, "? TCMDs (the agenda has an error)"])
+        return f"{text}{sep}? TCMDs (the agenda has an error)"
     return sep.join(
-        [*parts, plural(distinct, "distinct TCMD"), plural(uplink, "uplink TCMD")]
+        [text, plural(distinct, "distinct TCMD"), plural(uplink, "uplink TCMD")]
     )
 
 

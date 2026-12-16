@@ -197,6 +197,58 @@ def _pass_key(p: overpasses.Overpass) -> str:
     return plan_ops.pass_key(p.aos)
 
 
+_PICKED_INFO_CSS: Final = """
+.pass-info { font-size: 0.875rem; line-height: 1.3; white-space: nowrap;
+    margin-left: 0.4rem; }
+.pass-info .k { font-size: 0.68rem; font-weight: 600; letter-spacing: 0.05em;
+    opacity: 0.55; margin-right: 0.35em; }
+.pass-info .m { opacity: 0.6; }
+.pass-stats { display: flex; gap: 0.8rem; padding: 0 0.6rem 0 0.75rem;
+    border-left: 1px solid rgba(128, 128, 128, 0.35); white-space: nowrap; }
+.pass-stats > div { display: flex; flex-direction: column; align-items: center;
+    line-height: 1.15; }
+.pass-stats b { font-size: 0.95rem; }
+.pass-stats span { font-size: 0.68rem; opacity: 0.6; }
+"""
+"""The picked pass's info beside the picker (`_pass_info_html`) and its
+agenda's counts (`_pass_stats_html`)."""
+
+
+def _pass_info_html(key: str | None, p: overpasses.Overpass | None) -> str:
+    """The picked pass `key` (`p`, if predicted): its times and peak, or the
+    view picked instead."""
+    if key in {_ALL, _LATER, None}:
+        name = {_ALL: "All rows", _LATER: "Uplink later"}.get(key or "")
+        return f"<b>{name}</b>" if name else '<span class="m">No pass picked</span>'
+    if p is None:  # Not predicted.
+        return (
+            f'<span class="k">AOS</span>{key}Z <span class="m">(not predicted)</span>'
+        )
+    local = p.aos.astimezone(ZoneInfo(overpasses.RAO.timezone))
+    return (
+        f'<div><span class="k">AOS</span>{plan_ops.format_time(p.aos)}Z'
+        f' <span class="m">{local:%a %H:%M} local</span></div>'
+        f'<div><span class="k">LOS</span>{p.los:%H:%M:%S}Z'
+        f' <span class="m">· {duration_str(p.duration)} long ·</span>'
+        f" max {p.max_elevation_deg:.0f}°</div>"
+    )
+
+
+def _pass_stats_html(commands: list[dict[str, Any]], aos: str | None) -> str:
+    """`commands`' rows, then (for a pass, `aos`) their agenda's distinct and
+    uplink TCMDs: each a number over its name."""
+    stats = [(str(len(commands)), "rows" if len(commands) != 1 else "row")]
+    if aos is not None and commands:
+        try:
+            distinct, uplink = plan_ops.agenda_tcmd_counts(
+                commands, plan_ops.parse_stored_time(aos)
+            )
+            stats += [(f"{distinct:,}", "distinct"), (f"{uplink:,}", "uplink")]
+        except ValueError:
+            stats += [("?", "TCMDs")]  # The agenda has an error.
+    return "".join(f"<div><b>{n}</b><span>{name}</span></div>" for n, name in stats)
+
+
 def _commands_str(n: int) -> str:
     """Like " · 3 rows", appended to a pass's label; "" for none."""
     return f" · {plural(n, 'row')}" if n else ""
@@ -240,6 +292,7 @@ def _build_planner(  # noqa: C901, PLR0915
     # Dialogs dim the plan lightly (Quasar's default 40% hides it), so it
     # stays readable behind Auto-populate.
     ui.add_css(".q-dialog__backdrop { background: rgba(0, 0, 0, 0.15); }")
+    ui.add_css(_PICKED_INFO_CSS)
     # Multi-line pass notes show one line (keeping the sheet's height) until
     # focused; `_mark_more` flags the hidden lines.
     ui.add_css(
@@ -323,11 +376,18 @@ def _build_planner(  # noqa: C901, PLR0915
         .on("mousedown", js_handler=_KEEP_SELECTION)
     ) as toolbar:
         # The pass, first: the notes below and the sheet are of it.
+        # Compact: an icon and its name; what's picked is told beside it.
         view = (
-            ui.select({_ALL: "All rows"}, label="Uplink pass", value=_ALL)
-            .props("dense")
-            .classes("w-80 shrink-0")
+            ui.select({_ALL: "All rows"}, value=_ALL)
+            .props(
+                'dense borderless options-dense popup-content-style="min-width: 30rem"'
+            )
+            .classes("shrink-0")
+            .tooltip("Pick the uplink pass")
         )
+        with view.add_slot("selected"):
+            ui.icon("satellite_alt", size="sm").classes("q-mr-xs")
+            ui.label("Pass")
 
         def _min_peak_changed() -> None:
             min_peak_tip.set_text(_min_peak_tip(min_peak.value))
@@ -349,12 +409,12 @@ def _build_planner(  # noqa: C901, PLR0915
                     .props("dense autofocus")
                     .classes("w-44")
                 )
-        pass_window = ui.label().classes(
-            "text-xs leading-tight whitespace-pre-line text-gray-600"
-        )
-        # Its agenda's TCMDs (its rows are in the pass picker's label).
-        agenda_counts = ui.label().classes(
-            "text-xs leading-tight whitespace-pre-line text-gray-600"
+        # What's picked: the pass's times and peak, then its agenda's counts.
+        pass_window = ui.html("", sanitize=False).classes("pass-info shrink-0")
+        agenda_counts = ui.html("", sanitize=False).classes("pass-stats shrink-0")
+        agenda_counts.tooltip(
+            "Its rows, and the TCMDs in its agenda: distinct ones, and all those "
+            "uplinked (with Repeat, Random and the first command's copies)"
         )
         ui.separator().props("vertical")
         undo = _tool(
@@ -612,21 +672,8 @@ def _build_planner(  # noqa: C901, PLR0915
             view_lock is None and shown != sorted(shown, key=plan_ops.sort_key)
         )
         undo.set_enabled(store.can_undo(user))
-        p = passes.get(view.value)
-        pass_window.set_text(
-            f"AOS {plan_ops.format_time(p.aos)}Z\nLOS {plan_ops.format_time(p.los)}Z"
-            if p
-            else ""
-        )
-        pass_window.set_visibility(p is not None)
-        aos = _selected_aos()
-        agenda_counts.set_text(
-            ""
-            if aos is None
-            else plan_ops.agenda_counts_str(
-                shown, plan_ops.parse_stored_time(aos), "\n", rows=False
-            )
-        )
+        pass_window.set_content(_pass_info_html(view.value, passes.get(view.value)))
+        agenda_counts.set_content(_pass_stats_html(shown, _selected_aos()))
         _show_notes()
 
     def _show_notes() -> None:
@@ -986,11 +1033,13 @@ def _build_planner(  # noqa: C901, PLR0915
         old -= passes.keys() | {""}
         passes.update(await run.io_bound(passes_at, data_dir, old) or {})
         _reload(force=True)
-        # Default to planning the next pass (setting it reloads the sheet).
+        # Default to planning the next pass the picker lists (setting it
+        # reloads the sheet): one it doesn't (below Min peak) would select
+        # nothing, its value None.
         upcoming = [
             key
-            for key, p in sorted(passes.items())
-            if p.aos > now and p.max_elevation_deg >= DEFAULT_MIN_ELEVATION_DEG
+            for key in sorted(view.options)
+            if (p := passes.get(key)) is not None and p.aos > now
         ]
         if link_aos:
             view.value = link_aos

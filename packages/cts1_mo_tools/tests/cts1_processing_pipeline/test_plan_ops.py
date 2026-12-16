@@ -42,6 +42,8 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import (
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops_page import (
     _mode_updates,  # pyright: ignore[reportPrivateUsage]
     _near_pass,  # pyright: ignore[reportPrivateUsage]
+    _pass_info_html,  # pyright: ignore[reportPrivateUsage]
+    _pass_stats_html,  # pyright: ignore[reportPrivateUsage]
     _plan_window,  # pyright: ignore[reportPrivateUsage]
     _time_range,  # pyright: ignore[reportPrivateUsage]
     _uplink_pass_aos,  # pyright: ignore[reportPrivateUsage]
@@ -221,9 +223,6 @@ def test_agenda_counts_str() -> None:
         "2 rows · 5 distinct TCMDs · 11 uplink TCMDs"
     )
     assert agenda_counts_str(commands, None) == "2 rows"
-    assert agenda_counts_str(commands, AOS, "\n", rows=False) == (
-        "5 distinct TCMDs\n11 uplink TCMDs"
-    )
     commands[0]["mode"] = "Bogus"
     assert agenda_counts_str(commands, AOS, sep="\n").startswith("2 rows\n? TCMDs")
 
@@ -776,6 +775,24 @@ def _pass(aos: str, minutes: int, elevation: float) -> Overpass:
         max_elevation_deg=elevation,
         aos_azimuth_deg=0,
         los_azimuth_deg=180,
+    )
+
+
+def test_pass_info_labels() -> None:
+    p = _pass("2026-12-10 05:47:30", 10, 60)
+    info = _pass_info_html("2026-12-10 05:47:00", p)
+    assert "2026-12-10 05:47:30Z" in info
+    assert "Wed 23:47 local" in info
+    assert "05:57:30Z" in info
+    assert "max 60°" in info
+    assert _pass_info_html("all", None) == "<b>All rows</b>"
+    assert "No pass picked" in _pass_info_html(None, None)
+    rows = [dict(plan_ops.FIELD_DEFAULTS, telecommand="CTS1+a()!", random="0")]
+    assert _pass_stats_html(rows, None) == "<div><b>1</b><span>row</span></div>"
+    assert _pass_stats_html(rows, "2026-12-10 05:47:00") == (
+        "<div><b>1</b><span>row</span></div>"
+        "<div><b>2</b><span>distinct</span></div>"
+        "<div><b>6</b><span>uplink</span></div>"
     )
 
 
