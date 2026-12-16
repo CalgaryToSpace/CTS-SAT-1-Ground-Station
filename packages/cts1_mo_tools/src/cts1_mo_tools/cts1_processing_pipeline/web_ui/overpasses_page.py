@@ -458,7 +458,12 @@ def _passes_table(
         ]
         if prediction.plan is not None:  # Signed in, and the plan's station.
             columns += [
-                {"name": "plan", "label": "Plan", "field": "plan"},
+                {
+                    "name": "plan",
+                    "label": "Plan",
+                    "field": "plan",
+                    "style": "min-width: 10rem",
+                },
                 {
                     "name": "agenda",
                     "label": "Agenda",
