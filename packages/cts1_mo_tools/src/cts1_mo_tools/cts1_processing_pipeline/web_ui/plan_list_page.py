@@ -30,6 +30,16 @@ from .plan_ops_page import build_login, passes_at
 
 PLAN_LIST_PATH: Final = "/plan-list"
 
+_LOCK_COLORS: Final = {
+    "In Design": "grey",
+    "Locked - Pending Review": "orange-8",
+    "Locked - Ready to Send": "primary",
+    "Locked - As Sent": "positive",
+    "Locked - Planned, Not Sent": "negative",
+}
+"""Each Agenda lock's badge colour (Quasar's), by its stage."""
+assert _LOCK_COLORS.keys() == set(plan_ops.AGENDA_LOCK_VALUES)
+
 _NOTES: Final = ("summary", "notes")
 """The note columns cut to a few lines (see `_CSS`)."""
 
@@ -109,6 +119,11 @@ def pass_rows(data_dir: Path, now: datetime) -> list[dict[str, Any]]:
                     or (plan_ops.AGENDA_LOCK_VALUES[0] if f == "agenda_lock" else "")
                     for f in plan_ops.PASS_NOTE_FIELDS
                 },
+                "lock_color": _LOCK_COLORS.get(
+                    note.get("agenda_lock", "").strip()
+                    or plan_ops.AGENDA_LOCK_VALUES[0],
+                    "grey",
+                ),
                 "rows": len(commands),
                 "distinct": distinct,
                 "uplink": uplink,
@@ -178,6 +193,14 @@ def _build_table(data_dir: Path) -> None:
             <q-td :props="props">
                 <q-badge :color="{Upcoming: 'primary', 'In progress': 'positive'}
                     [props.value] || 'grey'" :label="props.value" />
+            </q-td>
+        """,
+    )
+    table.add_slot(
+        "body-cell-agenda_lock",
+        r"""
+            <q-td :props="props">
+                <q-badge :color="props.row.lock_color" :label="props.value" />
             </q-td>
         """,
     )
