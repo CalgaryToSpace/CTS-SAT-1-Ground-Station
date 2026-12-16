@@ -265,10 +265,9 @@ def test_downlink_ranges() -> None:
     size, chunk = 100_000, 30_000
     # Small gaps close together share one chunk.
     assert downlink_ranges([(0, 10), (20, 40)], size, chunk) == [(0, 30_000)]
-    # A big gap is split into chunks; one near the end is pulled back inside.
+    # A big gap goes down whole in one chunk; one near the end is pulled back inside.
     assert downlink_ranges([(1000, 50_000), (99_990, 100_000)], size, chunk) == [
-        (1000, 30_000),
-        (31_000, 30_000),
+        (1000, 49_000),
         (70_000, 30_000),
     ]
     # A gap starting inside the previous chunk continues after it.
@@ -276,9 +275,12 @@ def test_downlink_ranges() -> None:
         (0, 30_000),
         (30_000, 30_000),
     ]
+    # Never downlinked, bigger than a chunk (the 41 kB camera .jpg): whole.
+    assert downlink_ranges([(0, 41_160)], 41_160, chunk) == [(0, 41_160)]
     # A file under one chunk goes down whole; a reconfigured chunk size is used.
     assert downlink_ranges([(5, 6)], 1000, chunk) == [(0, 1000)]
-    assert downlink_ranges([(0, 25)], size, 10) == [(0, 10), (10, 10), (20, 10)]
+    assert downlink_ranges([(0, 25)], size, 10) == [(0, 25)]
+    assert downlink_ranges([(0, 5), (50, 52)], size, 10) == [(0, 10), (50, 10)]
     # A gap past the file's end (bad data) can't loop forever.
     assert downlink_ranges([(990, 2000)], 1000, 100) == [(900, 100)]
     with pytest.raises(ValueError, match="positive"):
@@ -299,6 +301,7 @@ def test_missing_chunk_targets() -> None:
     )
     assert missing_chunk_targets(files, 30_000) == ["a.img;0;30000"]
     assert missing_chunk_targets(files, 20) == ["a.img;0;20", "a.img;20;20"]
+    assert missing_chunk_targets(files, 5) == ["a.img;0;10", "a.img;20;20"]
     never = pl.DataFrame(
         {
             "file_path": ["c"],
@@ -308,7 +311,7 @@ def test_missing_chunk_targets() -> None:
         },
         schema_overrides={"segments": pl.String},
     )
-    assert missing_chunk_targets(never, 20) == ["c;0;20", "c;20;20", "c;30;20"]
+    assert missing_chunk_targets(never, 20) == ["c;0;50"]
 
 
 def test_downlink_targets() -> None:
@@ -417,6 +420,26 @@ def test_downlink_all_rows_fills_best_listening_first() -> None:
         ("2026-10-25 17:10:00", "third;0;0)"),
         ("2026-10-25 17:30:00", "first;0;0)"),
         ("2026-10-25 17:30:38", "second;0;0)"),
+    ]
+
+
+def test_downlink_all_rows_starts_too_long_once() -> None:
+    def at(minutes: float) -> datetime:
+        return AOS + timedelta(minutes=minutes)
+
+    # Three stations for just one minute: a 100 kB pass can never be heard whole.
+    schedule = [(s, at(0), at(1)) for s in range(3)]
+    targets = [("huge;0;100000", 100_000), ("small;0;0", 750)]
+    rows = downlink_all_rows(
+        schedule, {}, targets, at(0), at(30), min_stations=3, gap_sec=20
+    )
+    # "huge" started once, in its turn, however far it gets; "small" then no
+    # longer fits in the minute.
+    assert [
+        (r["tsexec_start"], r["tsexec_end"], r["telecommand"].rsplit(",", 1)[1])
+        for r in rows
+    ] == [
+        ("2026-10-25 17:10:00", "2026-10-25 17:10:00", "huge;0;100000)"),
     ]
 
 
