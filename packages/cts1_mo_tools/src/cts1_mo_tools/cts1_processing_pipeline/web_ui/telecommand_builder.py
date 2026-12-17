@@ -71,7 +71,10 @@ def arg_picklist(name: str, index: int, arg: Arg) -> tuple[list[str], bool] | No
 
 
 def arg_hint(arg: Arg) -> str:
-    """What `arg` takes, in a few words (e.g. "unsigned integer, 0 to 255")."""
+    """What `arg` takes, in a few words (e.g. "unsigned integer, 0 to 255");
+    "" for a string, whose length limit only shows when it's broken."""
+    if arg.kind == Kind.STR:
+        return ""
     lo, hi = arg.min, arg.max
     unit = " bytes" if arg.kind in (Kind.HEX, Kind.BASE64) else ""
     if arg.exact_len is not None:
@@ -83,7 +86,7 @@ def arg_hint(arg: Arg) -> str:
     elif hi is not None:
         limits = f"at most {hi:g}"
     elif arg.max_len is not None:
-        limits = f"at most {arg.max_len}{' chars' if arg.kind == Kind.STR else unit}"
+        limits = f"at most {arg.max_len}{unit}"
     else:
         limits = ""
     return f"{arg.kind}, {limits}" if limits else str(arg.kind)
@@ -103,7 +106,7 @@ def blob_field_hint(field: blob_spec.Field) -> str:
         else:
             kind = "unsigned integer"
     else:
-        kind = {"str": "text", "choice": "pick any" if field.flags else ""}[field.kind]
+        kind = "pick any" if field.flags else ""
     return " · ".join(x for x in (kind, field.doc) if x)
 
 

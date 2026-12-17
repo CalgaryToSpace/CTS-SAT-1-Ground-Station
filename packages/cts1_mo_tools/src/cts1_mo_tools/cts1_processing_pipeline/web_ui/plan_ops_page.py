@@ -1479,7 +1479,8 @@ def _open_telecommand_builder(  # noqa: C901, PLR0913, PLR0915 -- one dialog
 
         def _boxed(field: ui.input | ui.select, hint: str) -> None:
             field.classes("w-full tcmd-mono").props(_BOXED)
-            field.props["hint"] = hint
+            if hint:
+                field.props["hint"] = hint
 
         def _render_blob() -> None:
             """A field per argument of the picked blob (or, for an unknown blob,

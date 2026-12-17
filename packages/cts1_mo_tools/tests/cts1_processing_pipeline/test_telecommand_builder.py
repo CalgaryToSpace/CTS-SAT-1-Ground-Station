@@ -36,7 +36,7 @@ def test_hints() -> None:
     assert b.arg_hint(_arg("adcs_erase_sd_file_by_checksum")) == (
         "hex bytes, exactly 2 bytes"
     )
-    assert b.arg_hint(_arg("camera_capture")) == "string, at most 31 chars"
+    assert b.arg_hint(_arg("camera_capture")) == ""  # Shown only when broken.
     assert usage("blobs/recover_i2c_v1.blob") == (
         "bus;mode=INFO_ONLY|ENSURE_RECOVERED|FORCE_RECOVER|FORCE_BUS_CLEAR"
     )
