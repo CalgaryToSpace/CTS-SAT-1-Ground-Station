@@ -1,7 +1,9 @@
+import binascii
 import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import orjson
 import polars as pl
 from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import ByteStatus
 from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files.pipeline import (  # noqa: E501
@@ -523,3 +525,179 @@ def test_mpi_file_timestamp_is_from_its_header_or_the_analysis() -> None:
     )
     assert _file(downlinked, "m/headerless.mpi")["file_timestamp"] == analyzed
     assert _file(downlinked, "m/never.mpi")["file_timestamp"] == analyzed
+
+
+def _v2_header(path: str, data: bytes, offset: int, length: int) -> str:
+    """A `bulk_downlink_start_blob` (v1/v2) header: its plain `sha256` is of
+    just `offset`..`offset + length`."""
+    sha = hashlib.sha256(data[offset : offset + length]).hexdigest()
+    return (
+        '{"action":"bulk_downlink_start_blob",'
+        f'"file":"{path}","file_size":{len(data)},"sha256":"{sha}",'
+        f'"offset":{offset},"length":{length}}}'
+    )
+
+
+def test_v2_range_hashes_verify_a_file_together() -> None:
+    data = _content("a", 1000)
+    split = 3 * _CHUNK
+    first = _chunks(data, 5, offsets=list(range(0, split, _CHUNK)))
+    rest = _chunks(data, 305, offsets=list(range(split, len(data), _CHUNK)))
+    _, _, downlinked = _run(
+        first + rest,
+        _responses(
+            (0, _v2_header("c/a", data, 0, split)),
+            (300, _v2_header("c/a", data, split, len(data) - split)),
+        ),
+    )
+    row = _file(downlinked, "c/a")
+    assert row["is_complete"] is True
+    assert row["expected_sha256s"] == "[]"  # neither is the whole file's
+    assert len(orjson.loads(row["expected_range_checksums"])) == 2
+    assert row["sha256_verified"] is True
+
+
+def test_v2_range_hash_mismatch_and_partial_cover() -> None:
+    data = _content("a", 1000)
+    split = 3 * _CHUNK
+    first = _chunks(data, 5, offsets=list(range(0, split, _CHUNK)))
+    rest = _chunks(data, 305, offsets=list(range(split, len(data), _CHUNK)))
+    bad = data[: split + 10] + b"X" + data[split + 11 :]
+    _, _, downlinked = _run(
+        first + rest,
+        _responses(
+            (0, _v2_header("c/a", data, 0, split)),
+            (300, _v2_header("c/a", bad, split, len(data) - split)),
+        ),
+    )
+    assert _file(downlinked, "c/a")["sha256_verified"] is False
+    # Only the first range's hash reported: the rest is unchecked.
+    _, _, downlinked = _run(
+        first + rest,
+        _responses(
+            (0, _v2_header("c/a", data, 0, split)),
+            (300, _header("c/a", data, offset=split).replace("file_sha256", "x")),
+        ),
+    )
+    assert _file(downlinked, "c/a")["sha256_verified"] is None
+
+
+def test_another_files_header_hash_isnt_expected() -> None:
+    # Beacon-attributed chunks still carry the latest header's `h_*` columns
+    # -- another file's -- whose hash mustn't be checked against this one.
+    a, b = _content("a", 400), _content("b", 600)
+    _, _, downlinked = _run(
+        _chunks(a, 5) + _chunks(b, 400),
+        _responses(
+            (0, _header("c/a", a)),
+            (1, '{"/c/./":null,"/c/b":600}'),
+        ),
+        _beacons((398, path_sha256_prefix("c/b"))),
+    )
+    row = _file(downlinked, "c/b")
+    assert row["expected_sha256s"] == "[]"
+    assert row["sha256_verified"] is None
+
+
+def test_file_map_crc16s_confirm_chunks() -> None:
+    data = _content("a", 1000)
+    good = binascii.crc_hqx(data[500:], 0)
+    crc16_map = (
+        f'{{"0":"0x{binascii.crc_hqx(data[:500], 0) ^ 1:04x}","500":"0x{good:04x}"}}'
+    )
+    file_map = (
+        '{"action":"get_file_map_v1","file":"c/a","sha256":"' + "0" * 64 + '",'
+        f'"crc16":"0x0000","size":1000,"crc16_map":{crc16_map}}}'
+    )
+    # No usable SHA-256: the file map's (wrong) whole-file hash fails it...
+    header = _header("c/a", data).replace("file_sha256", "x")
+    _, _, downlinked = _run(_chunks(data, 5), _responses((0, file_map), (1, header)))
+    row = _file(downlinked, "c/a")
+    assert row["sha256_verified"] is False
+    # ...but the second CRC16 chunk still matches, the first doesn't.
+    assert orjson.loads(row["confirmed_ranges"]) == [[500, 1000, "crc16"]]
+
+
+def test_verified_file_is_all_confirmed() -> None:
+    data = _content("a", 1000)
+    _, _, downlinked = _run(_chunks(data, 5), _responses((0, _header("c/a", data))))
+    assert orjson.loads(_file(downlinked, "c/a")["confirmed_ranges"]) == [
+        [0, 1000, "sha256"]
+    ]
+
+
+def test_matching_hash_settles_conflicts() -> None:
+    data = _content("a", 1000)
+    bad = data[:10] + bytes([data[10] ^ 0xFF]) + data[11:]
+    chunks = (
+        _chunks(data, 5)
+        + _chunks(data, 5.5, offsets=[0])
+        + _chunks(bad, 5.6, offsets=[0])  # outvoted: the hash agrees
+    )
+    _, _, downlinked = _run(chunks, _responses((0, _header("c/a", data))))
+    row = _file(downlinked, "c/a")
+    assert row["conflict_bytes"] == 1
+    assert row["sha256_verified"] is True
+    assert row["is_complete"] is True
+
+
+def _two_headers_and_a_tie(
+    a: bytes, b: bytes, *, b_has_own_first_chunk: bool
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """c/a's header at 0 s and c/b's at 4 s: a first chunk sent at 3.5 s
+    fits both headers' timing."""
+    tied = _chunks(b, 3.5, offsets=[0])
+    b_from = 0 if b_has_own_first_chunk else _CHUNK
+    chunks = (
+        _chunks(a, 0.25)
+        + tied
+        + _chunks(b, 6, offsets=list(range(b_from, len(b), _CHUNK)))
+    )
+    attributed, _, downlinked = _run(
+        chunks, _responses((0, _header("c/a", a)), (4, _header("c/b", b)))
+    )
+    return attributed.filter(pl.col("packet_id") == tied[0]["packet_id"]), downlinked
+
+
+def test_chunk_fitting_two_files_headers_is_discarded() -> None:
+    a, b = _content("a", 1000), _content("b", 1000)
+    tied, downlinked = _two_headers_and_a_tie(a, b, b_has_own_first_chunk=True)
+    assert tied["attribution"].to_list() == [Attribution.AMBIGUOUS]
+    assert tied["file_path"].to_list() == [None]
+    for key in ("c/a", "c/b"):
+        assert _file(downlinked, key)["sha256_verified"] is True
+
+
+def test_ambiguous_chunk_kept_if_only_it_verifies_its_file() -> None:
+    a, b = _content("a", 1000), _content("b", 1000)
+    tied, downlinked = _two_headers_and_a_tie(a, b, b_has_own_first_chunk=False)
+    assert tied["attribution"].to_list() == [Attribution.AMBIGUOUS_VERIFIED]
+    assert _file(downlinked, "c/b")["sha256_verified"] is True
+
+
+def test_beacon_attribution_while_headers_alternate_is_ambiguous() -> None:
+    a, b = _content("a", 1000), _content("b", 1000)
+    stray = _chunks(a, 60, offsets=[5 * _CHUNK])  # no header fits it
+    attributed, _, downlinked = _run(
+        _chunks(a, 0.25) + _chunks(b, 30.25) + stray,
+        _responses((0, _header("c/a", a)), (30, _header("c/b", b))),
+        _beacons((55, path_sha256_prefix("c/a"))),
+    )
+    row = attributed.filter(pl.col("packet_id") == stray[0]["packet_id"])
+    assert row["attribution"].to_list() == [Attribution.AMBIGUOUS]
+    assert _file(downlinked, "c/a")["sha256_verified"] is True
+
+
+def test_chunk_past_its_files_size_is_unattributed() -> None:
+    bigger = _content("b", 600)  # some other file, downlinked as c/a's
+    attributed, _, downlinked = _run(
+        _chunks(bigger, 10),
+        _responses((0, '{"/c/./":null,"/c/a":400}')),
+        _beacons((8, path_sha256_prefix("c/a"))),
+    )
+    by_offset = dict(
+        zip(attributed["bulk_file_offset"], attributed["attribution"], strict=True)
+    )
+    assert by_offset[0] == Attribution.BEACON
+    assert by_offset[2 * _CHUNK] == Attribution.UNATTRIBUTED  # ends at 585 > 400
+    assert _file(downlinked, "c/a")["byte_length"] == 400

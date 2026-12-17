@@ -30,6 +30,10 @@ from urllib.parse import urlencode
 import orjson
 from nicegui import run, ui
 
+from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import (
+    ByteStatus,
+    checksum_matches,
+)
 from cts1_mo_tools.plural import plural
 from cts1_mo_tools.time_str import duration_str
 
@@ -68,7 +72,8 @@ GALLERY_THUMBNAIL_HEIGHT_PX = 160
 
 _STATUS_COLORS = {
     "Verified": "positive",
-    "Complete": "positive",
+    "Complete, partly verified": "positive",
+    "Complete, SHA-256 missing": "warning",
     "SHA-256 mismatch": "negative",
     "Conflicting": "warning",
     "Partial": "grey",
@@ -89,6 +94,8 @@ _ATTRIBUTION_TEXT = {
     "next_beacon": "next beacon",
     "time_window": "nearby (filled a gap)",
     "unattributed": "unattributed",
+    "ambiguous": "ambiguous (discarded)",
+    "ambiguous_verified": "ambiguous (kept: SHA-256 verified)",
 }
 
 _SOURCE_TEXT = {
@@ -436,7 +443,7 @@ def _summary_row(row: dict[str, Any]) -> None:
         (
             "Received",
             f"{row['received_fraction']:.1%} "
-            f"({row['good_bytes']:,} good, {row['missing_bytes']:,} missing, "
+            f"({row['good_bytes']:,} downlinked, {row['missing_bytes']:,} missing, "
             f"{row['conflict_bytes']:,} conflicting)",
         ),
         (
@@ -458,6 +465,7 @@ def _summary_row(row: dict[str, Any]) -> None:
         ("Last downlinked", _when(row["last_downlinked_at"])),
         ("SHA-256", row["sha256"]),
         ("Satellite's SHA-256", ", ".join(expected) or "never reported"),
+        ("Satellite's range checksums", _range_checksum_counts(row)),
     ]
     with ui.row().classes("items-center gap-2"):
         ui.badge(status, color=_STATUS_COLORS.get(status, "grey")).classes("text-sm")
@@ -465,6 +473,68 @@ def _summary_row(row: dict[str, Any]) -> None:
         for label, value in facts:
             ui.label(label).classes("text-grey")
             ui.label(value).classes("break-all")
+
+
+_CHECKSUM_KIND_LABELS = {"sha256": "SHA-256", "crc16": "CRC16"}
+
+
+def _range_checksum_counts(row: dict[str, Any]) -> str:
+    """E.g. "3 SHA-256, 21 CRC16" -- the list itself is
+    `_range_checksums_section`'s."""
+    kinds = [
+        kind
+        for _, _, kind, _ in orjson.loads(row.get("expected_range_checksums") or "[]")
+    ]
+    counts = [
+        f"{kinds.count(kind)} {label}"
+        for kind, label in _CHECKSUM_KIND_LABELS.items()
+        if kind in kinds
+    ]
+    return ", ".join(counts) or "never reported"
+
+
+def _range_checksums_section(file: downlinked_files.DownlinkedFile) -> None:
+    """Every range checksum the satellite reported, collapsed: its bytes,
+    kind, value, and whether the bytes here match it."""
+    checksums = orjson.loads(file.row.get("expected_range_checksums") or "[]")
+    if not checksums:
+        return
+    downlinked = [
+        (s.start, s.end) for s in file.result.segments if s.status is ByteStatus.GOOD
+    ]
+
+    def matches(start: int, end: int, kind: str, value: str) -> str:
+        if not any(a <= start and end <= b for a, b in downlinked):
+            return "not all downlinked"
+        return "yes" if checksum_matches(kind, value, file.data[start:end]) else "NO"
+
+    rows = [
+        {
+            "_i": i,
+            "bytes": f"{start:,}-{end:,}",
+            "kind": _CHECKSUM_KIND_LABELS.get(kind, kind),
+            "value": value,
+            "matches": matches(start, end, kind, value),
+        }
+        for i, (start, end, kind, value) in enumerate(sorted(checksums))
+    ]
+    with ui.expansion(f"Satellite's range checksums ({len(rows)})").classes(
+        "w-full text-sm"
+    ):
+        ui.table(
+            columns=[
+                {"name": f, "label": label, "field": f, "align": "left"}
+                for f, label in (
+                    ("bytes", "Bytes"),
+                    ("kind", "Kind"),
+                    ("value", "Checksum"),
+                    ("matches", "Matches"),
+                )
+            ],
+            rows=rows,
+            row_key="_i",
+            pagination={"rowsPerPage": 20},
+        ).classes("w-full").props("dense flat")
 
 
 def _capture_metadata_card(metadata: str) -> None:
@@ -702,6 +772,7 @@ def _file_viewer(
                 f'type=a href="{downlinked_files.file_download_url(row["file_key"])}"'
             )
         _summary_row(row)
+        _range_checksums_section(file)
         if mpi_collection_starts:
             with ui.row().classes("items-center gap-2"):
                 ui.label("MPI collections in this file:").classes("text-sm text-grey")
@@ -718,7 +789,10 @@ def _file_viewer(
         if file.result.span_bytes > MAX_COVERAGE_MAP_BYTES:
             ui.label("Too big to map.").classes("text-caption text-grey")
         else:
-            coverage_map(file.result)
+            coverage_map(
+                file.result,
+                [tuple(r) for r in orjson.loads(row.get("confirmed_ranges") or "[]")],
+            )
     _ranges_card(file)
     _downlinks_card(downlinks)
 

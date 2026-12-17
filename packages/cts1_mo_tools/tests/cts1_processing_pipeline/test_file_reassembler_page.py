@@ -24,6 +24,7 @@ def _candidate(
         file="x",
         file_size=file_size,
         sha256=None,
+        chunk_sha256=None,
         crc16=None,
         offset=offset,
         length=length,

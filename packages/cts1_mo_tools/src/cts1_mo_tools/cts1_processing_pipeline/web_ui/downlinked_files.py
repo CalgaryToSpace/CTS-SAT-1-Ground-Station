@@ -445,7 +445,7 @@ def download_filename(row: dict[str, Any], suffix: str | None = None) -> str:
     return f"{stem}{path.suffix}"
 
 
-def status_text(row: dict[str, Any]) -> str:
+def status_text(row: dict[str, Any]) -> str:  # noqa: PLR0911
     """A file's downlink state in a word or two."""
     if not row.get("downlink_count"):
         return "Not downlinked"
@@ -454,7 +454,13 @@ def status_text(row: dict[str, Any]) -> str:
     if row.get("sha256_verified") is False:
         return "SHA-256 mismatch"
     if row.get("is_complete"):
-        return "Complete"
+        # Unverified: say whether there was a hash at all, not a mismatch.
+        ranges = orjson.loads(row.get("expected_range_checksums") or "[]")
+        if row.get("expected_sha256s") in (None, "[]") and not any(
+            kind == "sha256" for _, _, kind, _ in ranges
+        ):
+            return "Complete, SHA-256 missing"
+        return "Complete, partly verified"
     if row.get("conflict_bytes"):
         return "Conflicting"
     return "Partial"
