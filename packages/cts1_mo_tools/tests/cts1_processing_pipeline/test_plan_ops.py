@@ -748,7 +748,7 @@ def test_check_command() -> None:
 
     def check(tsexec: str, uplink_los: datetime | None = los) -> str:
         command = plan_ops.FIELD_DEFAULTS | {
-            "telecommand": "hello_world",
+            "telecommand": "CTS1+hello_world()",
             "tsexec_start": tsexec,
         }
         return plan_ops.check_command(command, uplink_los)
@@ -761,7 +761,7 @@ def test_check_command() -> None:
 
 
 def test_invalid_fields() -> None:
-    ok = plan_ops.FIELD_DEFAULTS | {"telecommand": "hello_world"}
+    ok = plan_ops.FIELD_DEFAULTS | {"telecommand": "CTS1+hello_world()"}
     interval = ok | {
         "mode": "Interval",
         "tsexec_start": "2026-10-25 17:30:00",
@@ -1048,3 +1048,24 @@ def test_pass_url_round_trips() -> None:
     assert plan_ops.parse_pass_url_time("2026-12-10 16:30:00") == aos  # Older links.
     with pytest.raises(ValueError, match="does not match"):
         plan_ops.parse_pass_url_time("nonsense")
+
+
+def test_invalid_fields_checks_the_telecommand() -> None:
+    ok = plan_ops.FIELD_DEFAULTS | {"telecommand": "CTS1+hello_world()"}
+
+    def bad(command: dict[str, str]) -> dict[str, str]:
+        return plan_ops.invalid_fields(command, None)
+
+    assert bad(ok | {"telecommand": "CTS1+adcs_set_run_mode(9)"}) == {
+        "telecommand": "arg 0 (run mode: off (0), enabled (1), triggered (2),"
+        " or simulation (3)): must be 0 to 3"
+    }
+    assert set(bad(ok | {"resp_fname": "no spaces"})) == {"resp_fname"}
+    long_name = "CTS1+fs_delete_file(" + "x" * 180 + "_{DATE})"
+    assert "uplink limit" in bad(ok | {"telecommand": long_name})["telecommand"]
+    # Warnings show, but don't mark the field bad.
+    risky = ok | {"telecommand": "CTS1+fs_format_storage()"}
+    assert bad(risky) == {}
+    assert plan_ops.check_command(risky, None) == (
+        "⚠ readiness level is RECOVERY_OR_EXPERT"
+    )

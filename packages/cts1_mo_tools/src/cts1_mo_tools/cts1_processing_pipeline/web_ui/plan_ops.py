@@ -55,6 +55,7 @@ __all__ = [
     "satnogs_window_rows",
     "station_scores",
     "table_rows",
+    "telecommand_issues",
     "to_tsv",
     "to_xlsx",
     "to_xlsx_sheets",
@@ -110,8 +111,11 @@ from cts1_mo_tools.cts1_satnogs_interval import (
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import (
     build_agenda,
     build_summary_comment,
+    format_command,
     parse_interval,
+    substitute,
 )
+from cts1_mo_tools.cts1_validate_agenda import Issue, validate_telecommand
 from cts1_mo_tools.plural import plural
 from cts1_mo_tools.time_str import duration_str
 
@@ -738,6 +742,7 @@ def invalid_fields(
         bad["mode"] = "Mode isn't Single or Interval"
     if not command["telecommand"]:
         bad["telecommand"] = "no telecommand"
+    bad = _invalid_telecommand(command) | bad
     bad |= _invalid_times(command, uplink_los)
     if mode == "interval":
         try:
@@ -753,9 +758,43 @@ def invalid_fields(
     return bad
 
 
+def telecommand_issues(command: dict[str, Any]) -> list[Issue]:
+    """What `cts1_validate_agenda` finds wrong with `command`'s agenda line
+    (with stand-in times; [] without a telecommand)."""
+    telecommand = str(command.get("telecommand") or "").strip()
+    if not telecommand:
+        return []
+    start = str(command.get("tsexec_start") or "").strip()
+    has_tsexec = str(command.get("mode")).lower() == "interval" or start not in {
+        "",
+        "0",
+    }
+    # Any 13-digit Unix ms time stands in, so the line is as long as it'll be.
+    when = datetime(2030, 1, 1, tzinfo=UTC)
+    resp_fname = substitute(str(command.get("resp_fname") or "").strip(), when)
+    line = format_command(
+        substitute(telecommand, when), when, when if has_tsexec else None, resp_fname
+    )
+    return validate_telecommand(line)
+
+
+def _invalid_telecommand(command: dict[str, Any]) -> dict[str, str]:
+    """`telecommand_issues`' errors, by field (first error each)."""
+    bad: dict[str, str] = {}
+    for issue in telecommand_issues(command):
+        field = "resp_fname" if "@resp_fname" in issue.message else "telecommand"
+        if issue.severity == "error":
+            bad.setdefault(field, issue.message)
+    return bad
+
+
 def check_command(command: dict[str, Any], uplink_los: datetime | None) -> str:
-    """`invalid_fields`' reasons, as one warning; "" if none."""
-    reasons = invalid_fields(command, uplink_los).values()
+    """`invalid_fields`' reasons and the telecommand's warnings, as one
+    warning; "" if none."""
+    reasons = [
+        *invalid_fields(command, uplink_los).values(),
+        *(i.message for i in telecommand_issues(command) if i.severity == "warning"),
+    ]
     return "; ".join(f"⚠ {r}" for r in reasons)
 
 
