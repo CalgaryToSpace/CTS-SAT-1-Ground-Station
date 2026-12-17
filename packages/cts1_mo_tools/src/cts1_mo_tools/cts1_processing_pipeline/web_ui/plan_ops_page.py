@@ -547,7 +547,7 @@ def _build_planner(  # noqa: C901, PLR0915
         ).tooltip(
             "You can only use training mode"
             if trainee
-            else "Practise on a shared copy of the plan"
+            else "Practice on a shared copy of the plan"
         ).set_enabled(not trainee)
 
         # Off on each page load: its warnings get in the way while drafting.
@@ -1719,6 +1719,12 @@ def _open_autopopulate(  # noqa: C901, PLR0915
 ) -> None:
     start, end = _plan_window(uplink_aos, passes)
     files = plan_ops.load_incomplete_files(data_dir)
+    # Downlink all can also try files agendas made, before any listing.
+    commands = store.list_commands()
+    week_files = plan_ops.load_planned_files(data_dir, commands, datetime.now(UTC))
+    agenda_files = plan_ops.load_planned_files(
+        data_dir, [c for c in commands if c["uplink_aos"] == uplink_aos]
+    )
     scores: dict[int, float] | None = None  # Loaded when first needed.
     generation = 0  # Of the row count shown, so a stale count can't land last.
 
@@ -1895,6 +1901,22 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 all_paths = ui.input(
                     "Paths containing (blank = all)", value="camera/"
                 ).classes("w-full")
+                with ui.row().classes("w-full gap-4 items-center"):
+                    ui.label("Files:").classes("text-sm")
+                    all_seen = ui.checkbox("Seen on the satellite", value=True)
+                    all_week = ui.checkbox(
+                        "From the last "
+                        f"{plan_ops.PLANNED_FILE_MAX_AGE.days} days' agendas",
+                        value=True,
+                    ).tooltip(
+                        "MPI recordings and photos run in that time, that no "
+                        "listing or response has mentioned yet; sizes guessed."
+                    )
+                    all_agenda = ui.checkbox("From this agenda").tooltip(
+                        "This agenda's MPI recordings and photos, run yet or not, "
+                        "that no listing or response has mentioned yet; sizes "
+                        "guessed. Mind each is made before its downlink."
+                    )
                 with ui.row().classes("w-full gap-4 no-wrap"):
                     all_chunk_bytes = ui.number(
                         "Chunk size (B)",
@@ -2221,7 +2243,18 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     [
                         (target, length)
                         for target, length in plan_ops.downlink_targets(
-                            files,
+                            pl.concat(
+                                [
+                                    f
+                                    for f, on in (
+                                        (files, all_seen),
+                                        (week_files, all_week),
+                                        (agenda_files, all_agenda),
+                                    )
+                                    if on.value
+                                ]
+                                or [files.clear()]
+                            ).unique("file_path", keep="first", maintain_order=True),
                             int(all_chunk_bytes.value or 0),
                             int(min_image_bytes.value or 0),
                         )
@@ -2486,6 +2519,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             chunk_bytes,
             chunk,
             all_paths,
+            all_seen,
+            all_week,
+            all_agenda,
             all_chunk_bytes,
             min_image_bytes,
             min_stations,

@@ -486,15 +486,19 @@ def plan_mpi_events(  # noqa: PLR0913
     return events
 
 
+def filename_arg(command: str) -> str | None:
+    """The file a file-creating telecommand (MPI recording, camera capture)
+    writes, or None for any other telecommand.
+    """
+    for prefix in ("CTS1+mpi_enable_active_mode(", CAMERA_CAPTURE_PREFIX):
+        if command.startswith(prefix):
+            return command.removeprefix(prefix).rstrip(")").split(",")[0].split(";")[0]
+    return None
+
+
 def _filename_args(events: Sequence[Event]) -> list[str]:
     """Filenames passed to the file-creating telecommands in `events`."""
-    prefixes = ("CTS1+mpi_enable_active_mode(", CAMERA_CAPTURE_PREFIX)
-    return [
-        e.command.removeprefix(prefix).rstrip(")").split(",")[0].split(";")[0]
-        for e in events
-        for prefix in prefixes
-        if e.command.startswith(prefix)
-    ]
+    return [n for e in events if (n := filename_arg(e.command)) is not None]
 
 
 def plan_make_directory_events(events: Sequence[Event]) -> list[Event]:
