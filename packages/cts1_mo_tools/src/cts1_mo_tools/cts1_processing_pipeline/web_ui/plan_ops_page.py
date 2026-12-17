@@ -24,13 +24,15 @@ import polars as pl
 from nicegui import app, run, ui
 
 from cts1_mo_tools import adcs_pointing as pointing
+from cts1_mo_tools import blob_spec, cts1_tle_formatter
 from cts1_mo_tools import cts1_plan_mpi_ops as mpi_ops
-from cts1_mo_tools import cts1_tle_formatter
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import default_agenda_filename
 from cts1_mo_tools.plural import plural
+from cts1_mo_tools.telecommand_spec import FIRMWARE_TAG, TELECOMMANDS
 from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import overpasses, plan_ops, plan_recipes
+from . import telecommand_builder as builder
 from .layout import add_live_times, page_shell
 from .overpasses_page import DEFAULT_MIN_ELEVATION_DEG
 from .plan_auth import USER_KEY, signed_in_user
@@ -58,6 +60,28 @@ re-prediction is final, and kept in `_settled_passes`."""
 _settled_passes: dict[tuple[Path, str], overpasses.Overpass] = {}
 """`passes_at`'s final ones, by (data dir, key): it's ~3 ms a pass otherwise,
 and the Plan List page asks for every pass in the plan."""
+_BOXED: Final = 'outlined dense popup-content-class="font-mono"'
+"""Props for the telecommand builder's fields: a box each, to see where one
+ends (with `_MONO_CSS`'s class: values, and picklists, in monospace)."""
+_MONO_CSS: Final = """
+.tcmd-mono .q-field__native, .tcmd-mono .q-field__input {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+"""
+# In '' quotes, to fit in an HTML attribute (no name or badge has a quote).
+_BADGES_JS: Final = orjson.dumps(builder.readiness_badges()).decode().replace('"', "'")
+_TCMD_OPTION_SLOT: Final = (
+    """
+<q-item v-bind="props.itemProps">
+  <q-item-section><q-item-label>{{ props.opt.label }}</q-item-label></q-item-section>
+  <q-item-section side v-if="BADGES[props.opt.label]">
+    <q-badge :label="BADGES[props.opt.label]"
+      :color="BADGES[props.opt.label] === 'high risk' ? 'negative' : 'orange-8'" />
+  </q-item-section>
+</q-item>
+"""
+).replace("BADGES", f"({_BADGES_JS})")
+"""The telecommand picklist's options: a badge on any not for operation."""
 _PLAN_HORIZON = timedelta(days=1)  # Auto-populate's fallback From/To span.
 # Passes come in groups ~12 h apart; a pass this far out starts the next group.
 _NEXT_GROUP_GAP = timedelta(hours=6)
@@ -72,6 +96,7 @@ def build_plan_ops_page(
     except ValueError:  # From the URL.
         aos = None
     add_live_times()
+    ui.add_css(_MONO_CSS)
     # Tighter than other pages: on a laptop, the sheet needs the height.
     with page_shell().classes(remove="gap-4 p-4", add="gap-2 px-4 py-1"):
         user = signed_in_user(users_file)
@@ -490,6 +515,12 @@ def _build_planner(  # noqa: C901, PLR0915
             excel_all = ui.menu_item(
                 "Download Excel of all agendas (a sheet per pass)"
             ).on("mousedown", js_handler=_KEEP_SELECTION)
+        build_tcmd = _tool(
+            "Telecommand…",
+            "construction",
+            "Build a telecommand, a field per argument: edits the selected row's"
+            " (if one's selected), else adds a row",
+        )
         autopop = _tool(
             "Auto-populate…", "auto_fix_high", "Add rows from a recipe, windows, ..."
         )
@@ -682,7 +713,7 @@ def _build_planner(  # noqa: C901, PLR0915
             if view_lock
             else "Lock it when it's ready for review: locked, it's read-only."
         )
-        for tool in (insert_above, insert_below, delete, move_to, autopop):
+        for tool in (insert_above, insert_below, delete, move_to, autopop, build_tcmd):
             tool.set_enabled(view_lock is None)
         clear_agenda.set_enabled(view_lock is None and _selected_aos() is not None)
         for field, note in note_inputs.items():
@@ -1095,6 +1126,24 @@ def _build_planner(  # noqa: C901, PLR0915
         lambda: _open_autopopulate(data_dir, store, _who, _selected_aos(), passes)
     )
 
+    async def _build_telecommand() -> None:
+        """Edit the selected row's telecommand, or add one if none's selected."""
+        ids = await sheet.selected_ids()
+        if len(ids) > 1:
+            ui.notify("Select one row to edit (or none, to add one).")
+            return
+        editing = next((c for c in shown if ids and c["id"] == ids[0]), None)
+        _open_telecommand_builder(
+            store,
+            _who,
+            _selected_aos(),
+            passes,
+            editing,
+            lambda: _reload(force=True),
+        )
+
+    build_tcmd.on_click(_build_telecommand)
+
     async def _load_passes() -> None:
         now = datetime.now(UTC)
         try:
@@ -1323,6 +1372,276 @@ _BRIGHTNESS_CELL_SLOT: Final = r"""
 """
 """camera_capture_v2's mode per place; auto's (by the Sun's elevation there)
 shown once counted."""
+
+
+def _with_option(options: list[str], value: str) -> tuple[list[str], str]:
+    """`options`, and `value` as one of them (matched case-insensitively, as
+    the firmware does; else added, so an existing row's value still shows)."""
+    match = next((o for o in options if o.lower() == value.strip().lower()), None)
+    return (options, match) if match else ([*options, value], value)
+
+
+def _open_telecommand_builder(  # noqa: C901, PLR0913, PLR0915 -- one dialog
+    store: plan_ops.PlanOpsStore,
+    who: Callable[[], str | None],
+    uplink_aos: str | None,
+    passes: dict[str, overpasses.Overpass],
+    editing: dict[str, Any] | None,
+    on_saved: Callable[[], None],
+) -> None:
+    """A telecommand, a field per argument (and per blob argument), checked as
+    it's built: added as a new row to `uplink_aos`, or saved into `editing`."""
+    if editing is not None:
+        uplink_aos = editing["uplink_aos"]
+    p = passes.get(uplink_aos) if uplink_aos else None
+    aos, los = (p.aos, p.los) if p else (None, None)
+    base = (
+        {f: str(editing.get(f) or "") for f in plan_ops.EDITABLE_FIELDS}
+        if editing
+        else dict(plan_ops.FIELD_DEFAULTS)
+    )
+    parsed = builder.parse(base["telecommand"]) if editing else None
+    arg_values: list[str] = []
+    """The argument values, as typed or picked."""
+    initial: list[str] = parsed[1] if parsed else []
+    """An edited row's argument values, for the first render of its fields."""
+    blob_box: list[ui.element] = []
+    """Where exec_blob_from_fs's blob args go: a field per blob argument."""
+
+    with ui.dialog() as dialog, ui.card().style("width: 70rem; max-width: 95vw"):
+        where = f"{uplink_aos}Z" if uplink_aos else "Uplink later"
+        ui.label(
+            f"Edit row {editing['id']}'s telecommand ({where})"
+            if editing
+            else f"Add a telecommand to {where}"
+        ).classes("font-bold")
+        ui.label(
+            "A field per argument, checked against the flight firmware's "
+            f"({FIRMWARE_TAG}) rules as you go."
+        ).classes("text-sm")
+        if editing and parsed is None and base["telecommand"].strip():
+            ui.label(
+                f"Not a known telecommand, so starting afresh: {base['telecommand']}"
+            ).classes("text-sm font-mono text-orange-10")
+        tcmd_name = ui.select(
+            sorted(TELECOMMANDS), label="Telecommand", with_input=True
+        ).classes("w-full")
+        tcmd_name.add_slot("option", _TCMD_OPTION_SLOT)
+        arg_fields = ui.column().classes("w-full gap-3")
+        with ui.row().classes("w-full gap-4 no-wrap"):
+            tsexec = (
+                ui.input(
+                    "tsexec Start (UTC)",
+                    value=base["tsexec_start"],
+                    placeholder="blank = on arrival; LOS + 50s; or a time",
+                )
+                .classes("flex-1")
+                .tooltip(
+                    "Blank or 0 runs it as soon as it arrives. LOS + 1m or "
+                    "AOS - 30s are from the uplink pass; else yyyy-mm-dd hh:mm:ss."
+                )
+            )
+            resp = ui.input("resp_fname (optional)", value=base["resp_fname"])
+            resp.classes("flex-1")
+            notes = ui.input("Notes", value=base["notes"]).classes("flex-1")
+        for f in (tcmd_name, tsexec, resp, notes):
+            f.props(_BOXED).classes("tcmd-mono")
+        preview = ui.label().classes("font-mono text-sm break-all")
+        issues_box = ui.column().classes("gap-0")
+
+        def _show_built() -> None:
+            """The telecommand as built so far, and what's wrong with it."""
+            issues_box.clear()
+            if not tcmd_name.value:
+                preview.text = ""
+                return
+            row = base | {
+                "telecommand": builder.compose(tcmd_name.value, arg_values),
+                "resp_fname": resp.value or "",
+            }
+            preview.text = row["telecommand"]
+            with issues_box:
+                if not all(v.strip() for v in arg_values):
+                    ui.label("Fill in every argument.").classes("text-sm")
+                    return
+                for issue in plan_ops.telecommand_issues(row):
+                    error = issue.severity == "error"
+                    ui.label(f"{'✖' if error else '⚠'} {issue.message}").classes(
+                        "text-sm font-mono "
+                        + ("text-negative" if error else "text-orange-10")
+                    )
+
+        def _set_arg(index: int, value: object) -> None:
+            arg_values[index] = str(value or "")
+            if tcmd_name.value == "exec_blob_from_fs" and index == 0:
+                _render_blob()
+            _show_built()
+
+        def _boxed(field: ui.input | ui.select, hint: str) -> None:
+            field.classes("w-full tcmd-mono").props(_BOXED)
+            if hint:
+                field.props["hint"] = hint
+
+        def _render_blob() -> None:
+            """A field per argument of the picked blob (or, for an unknown blob,
+            one text field for them all)."""
+            if not blob_box:
+                return
+            blob_box[0].clear()
+            start, arg_values[2] = arg_values[2], ""
+            blob = blob_spec.find(arg_values[0])
+            with blob_box[0]:
+                if blob is None or blob.any_args:
+                    field = ui.input("Arg 2: Blob args (';'-separated)", value=start)
+                    _boxed(
+                        field, "unknown blob: not checked" if blob is None else "any"
+                    )
+                    field.on_value_change(lambda e: _set_arg(2, e.value))
+                    arg_values[2] = start
+                    return
+                ui.label(f"Arg 2: {blob.doc}").classes("text-sm")
+                parts = blob_spec.parse_args(blob, start)
+
+                def _set_part(name: str, value: object) -> None:
+                    v = value if isinstance(value, list) else [value or ""]
+                    parts[name] = "|".join(map(str, v))
+                    _set_arg(2, blob_spec.compose_args(blob, parts))
+
+                n_required = len(blob.fields) - blob.optional
+                specs = [(f, k >= n_required) for k, f in enumerate(blob.fields)]
+                specs += [(f, True) for f in blob.kwargs]
+                with ui.grid(columns=2).classes("w-full gap-x-4 gap-y-3"):
+                    for f, optional in specs:
+                        label = f.name + (" (optional)" if optional else "")
+                        value = parts.get(f.name, "")
+                        if (options := builder.blob_field_picklist(f)) is not None:
+                            # A lone option (e.g. the "0" placeholder) is picked.
+                            if len(options) == 1 and not value:
+                                value = parts[f.name] = options[0]
+                            picked: list[str] = []
+                            for v in filter(None, value.split("|") if f.flags else []):
+                                options, match = _with_option(options, v)
+                                picked.append(match)
+                            if value and not f.flags:
+                                options, value = _with_option(options, value)
+                            field = ui.select(
+                                options,
+                                label=label,
+                                multiple=f.flags,
+                                clearable=optional,
+                                value=picked if f.flags else (value or None),
+                            )
+                        else:
+                            field = ui.input(
+                                label,
+                                value=value,
+                                validation=lambda v, f=f: (
+                                    next(
+                                        (
+                                            i.message
+                                            for i in blob_spec.check_field(f, v)
+                                        ),
+                                        None,
+                                    )
+                                    if v
+                                    else None
+                                ),
+                            )
+                        _boxed(field, builder.blob_field_hint(f))
+                        field.on_value_change(lambda e, n=f.name: _set_part(n, e.value))
+                arg_values[2] = blob_spec.compose_args(blob, parts)
+
+        def _render_args() -> None:
+            """A field (or picklist) per argument of the picked telecommand."""
+            arg_fields.clear()
+            blob_box.clear()
+            name = tcmd_name.value or ""
+            spec = TELECOMMANDS.get(name)
+            args = spec.args if spec else ()
+            start = list(initial) if len(initial) == len(args) else []
+            initial.clear()  # Only for the first render: a new pick starts blank.
+            arg_values[:] = start or [
+                builder.arg_default(name, i) for i in range(len(args))
+            ]
+            with arg_fields:
+                for i, arg in enumerate(args):
+                    label = f"Arg {i}: {arg.doc}"
+                    if name == "exec_blob_from_fs" and i == 2:  # noqa: PLR2004
+                        blob_box.append(
+                            ui.column().classes(
+                                "w-full gap-3 pl-4 border-l-4 border-gray-300"
+                            )
+                        )
+                        _render_blob()
+                        continue
+                    value = arg_values[i]
+                    if picklist := builder.arg_picklist(name, i, arg):
+                        options, other = picklist
+                        if value:
+                            options, value = _with_option(options, value)
+                        field = ui.select(
+                            options,
+                            label=label,
+                            with_input=True,
+                            new_value_mode="add-unique" if other else None,
+                            value=value or None,
+                        )
+                    else:
+                        field = ui.input(
+                            label,
+                            value=value,
+                            validation=lambda v, a=arg: (
+                                builder.check_arg(a, v) if v else None
+                            ),
+                        )
+                    _boxed(field, builder.arg_hint(arg))
+                    field.on_value_change(lambda e, i=i: _set_arg(i, e.value))
+            _show_built()
+
+        tcmd_name.on_value_change(_render_args)
+        resp.on_value_change(_show_built)
+
+        def _save() -> None:
+            if (user := who()) is None:
+                return
+            if not tcmd_name.value:
+                ui.notify("Pick a telecommand.", type="warning")
+                return
+            try:
+                row = builder.build_row(
+                    tcmd_name.value,
+                    arg_values,
+                    tsexec_start=tsexec.value or "",
+                    resp_fname=resp.value or "",
+                    notes=notes.value or "",
+                    aos=aos,
+                    los=los,
+                    base=base,
+                )
+                if editing is None:
+                    store.add([row | {"uplink_aos": uplink_aos}], user)
+                else:
+                    store.update_fields(
+                        [
+                            (editing["id"], f, row[f])
+                            for f in builder.BUILT_FIELDS
+                            if row[f] != base[f]
+                        ],
+                        user,
+                    )
+            except (ValueError, plan_ops.PlanLockedError) as exc:
+                ui.notify(f"Can't save: {exc}", type="negative", multi_line=True)
+                return
+            on_saved()
+            dialog.delete()
+
+        with ui.row():
+            ui.button("Cancel", on_click=dialog.delete).props("flat")
+            ui.button("Save" if editing else "Add row", on_click=_save)
+        if parsed:
+            tcmd_name.value = parsed[0]  # Renders its args, from `initial`.
+    dialog.on("hide", dialog.delete)
+    dialog.open()
 
 
 def _open_autopopulate(  # noqa: C901, PLR0915

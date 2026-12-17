@@ -10,6 +10,7 @@ These tools can run on the ground station computer, but are mostly meant to run 
 
 * `cts1_make_bulk_uplink_agenda`
 * `cts1_spreadsheet_to_agenda`
+* `cts1_validate_agenda`: checks an agenda against the flight firmware's telecommand rules (names, argument types and ranges, blob args, tags, tssent reuse, the 215-char uplink limit).
 * `cts1_satnogs_interval`
 * `cts1_tle_formatter`
 * `cts1_plan_mpi_ops`
