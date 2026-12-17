@@ -472,19 +472,32 @@ def _build_planner(  # noqa: C901, PLR0915
         insert_below = _tool("Below", "vertical_align_bottom", "Insert a row below")
         delete = _tool("Delete", "delete", "Delete the selected rows", color="negative")
         ui.separator().props("vertical")
-        # Their passes are filled in by `_reload`.
-        move_to = ui.dropdown_button("Move to", icon="move_down", auto_close=True)
-        move_to.props("flat dense no-caps").tooltip(
-            "Move the selected rows to another uplink pass"
-        )
-        copy_to = ui.dropdown_button("Copy to", icon="content_copy", auto_close=True)
-        copy_to.props("flat dense no-caps").tooltip(
-            "Copy the selected rows to an uplink pass (at the end, times unchanged)"
-        )
-        ui.separator().props("vertical")
         sort_rows = _tool("Sort", "sort", "By uplink pass, then tsexec Start")
         # Seldom-used tools, out of the way: a tool's width, no dropdown arrow.
-        with _tool("More", "more_horiz", "More tools"), ui.menu().props("auto-close"):
+        # Not auto-close, so the Move/Copy items can open their submenus.
+        with _tool("More", "more_horiz", "More tools"), ui.menu() as more_menu:
+
+            def _submenu_item(text: str, tip: str) -> tuple[ui.menu_item, ui.menu]:
+                """An item opening a submenu of passes (filled in by `_reload`)."""
+                with ui.menu_item(auto_close=False).on(
+                    "mousedown", js_handler=_KEEP_SELECTION
+                ) as item:
+                    ui.item_section(text)
+                    with ui.item_section().props("side"):
+                        ui.icon("keyboard_arrow_right")
+                    submenu = ui.menu().props('anchor="top end" self="top start"')
+                item.tooltip(tip)
+                return item, submenu
+
+            move_item, move_to = _submenu_item(
+                "Move to", "Move the selected rows to another uplink pass"
+            )
+            _, copy_to = _submenu_item(
+                "Copy to",
+                "Copy the selected rows to an uplink pass (at the end, times"
+                " unchanged)",
+            )
+            ui.separator()
             save_recipe = ui.menu_item("Save selected rows as a recipe…").on(
                 "mousedown", js_handler=_KEEP_SELECTION
             )
@@ -536,6 +549,15 @@ def _build_planner(  # noqa: C901, PLR0915
             if trainee
             else "Practise on a shared copy of the plan"
         ).set_enabled(not trainee)
+
+        # Off on each page load: its warnings get in the way while drafting.
+        validate = ui.switch(
+            "Validate", value=False, on_change=lambda: _reload(force=True)
+        )
+        validate.props("dense").tooltip(
+            "Show the Check column's warnings and invalid fields in red. Turn on"
+            " when reviewing."
+        )
 
     note_inputs: dict[str, ui.input | ui.textarea | ui.select] = {}
     loaded_notes: dict[str, str] = {}  # As stored when last shown.
@@ -677,18 +699,31 @@ def _build_planner(  # noqa: C901, PLR0915
             with menu:
                 for key, label in options.items():
                     ui.menu_item(
-                        label, on_click=lambda _, key=key, action=action: action(key)
+                        label,
+                        on_click=lambda _, key=key, action=action: (
+                            more_menu.close() or action(key)  # Close returns None.
+                        ),
                     ).on("mousedown", js_handler=_KEEP_SELECTION)
         locked = _locked_passes()
+
+        def _checks(c: dict[str, Any]) -> dict[str, str]:
+            """Its Check warning and red fields: none with Validate off."""
+            if not validate.value:
+                return {"check": "", "bad": ""}
+            los = _uplink_los(c["uplink_aos"])
+            return {
+                "check": plan_ops.check_command(c, los),
+                "bad": ",".join(plan_ops.invalid_fields(c, los)),
+            }
+
         shown[:] = [
             c
             | {
                 "locked": "1" if c["uplink_aos"] in locked else "",
                 "uplink": f"{c['uplink_aos'][5:16]}Z" if c["uplink_aos"] else "Later",
-                "check": plan_ops.check_command(c, los := _uplink_los(c["uplink_aos"])),
-                "bad": ",".join(plan_ops.invalid_fields(c, los)),
                 "updated": f"{c['updated_by']} @ {c['updated_at']}Z",
             }
+            | _checks(c)
             for c in store.list_commands()
             if view.value == _ALL or (c["uplink_aos"] or _LATER) == view.value
         ]
@@ -713,7 +748,14 @@ def _build_planner(  # noqa: C901, PLR0915
             if view_lock
             else "Lock it when it's ready for review: locked, it's read-only."
         )
-        for tool in (insert_above, insert_below, delete, move_to, autopop, build_tcmd):
+        for tool in (
+            insert_above,
+            insert_below,
+            delete,
+            move_item,
+            autopop,
+            build_tcmd,
+        ):
             tool.set_enabled(view_lock is None)
         clear_agenda.set_enabled(view_lock is None and _selected_aos() is not None)
         for field, note in note_inputs.items():

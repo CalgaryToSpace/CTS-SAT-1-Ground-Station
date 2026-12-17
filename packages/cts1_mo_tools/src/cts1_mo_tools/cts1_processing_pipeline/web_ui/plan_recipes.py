@@ -100,6 +100,14 @@ BUILTIN_RECIPES: Final[list[dict[str, Any]]] = [
                 "obc_set_stm32_sysclk_to_hse()",
                 "Switch to higher-accuracy system clock",
             ),
+            *(
+                _single(
+                    at,
+                    "exec_blob_from_fs(blobs/enable_ax100_uart_fifo_v1.blob,0,0)",
+                    "Enable AX100 UART FIFO",
+                )
+                for at in ("LOS + 1m 40s", "LOS + 1m 50s")
+            ),
         ],
     },
     {

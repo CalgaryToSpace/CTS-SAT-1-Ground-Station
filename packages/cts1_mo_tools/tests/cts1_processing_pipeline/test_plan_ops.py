@@ -640,6 +640,7 @@ def test_place_photo_rows_several() -> None:
     start = TLE_EPOCH
     places = parse_places("53.5\t-113.5\n\n-33.9, 151.2, 50\n")
     assert places == [(53.5, -113.5, 0), (-33.9, 151.2, 50)]
+    assert parse_places("\u221233.9, 151.2") == [(-33.9, 151.2, 0)]
     rows = place_photo_rows(
         TLE.to_satkit(),
         start,
