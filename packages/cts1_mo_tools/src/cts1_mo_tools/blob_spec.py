@@ -6,7 +6,7 @@ Source: CTS-SAT-1-OBC-Firmware's `docs/Mission_Operations/Blobs_List.md`.
 
 from __future__ import annotations
 
-__all__ = ["BLOBS", "check_blob_args"]
+__all__ = ["BLOBS", "check_blob_args", "usage"]
 
 import re
 from dataclasses import dataclass
@@ -236,3 +236,23 @@ def check_blob_args(blob_path: str, args: str) -> list[Issue]:
     if not issues and blob.check:
         issues = blob.check(positional)
     return issues
+
+
+def usage(blob_path: str) -> str | None:
+    """The blob at `blob_path`'s argument format, like "bus;mode" (None if
+    it's not a known blob)."""
+    blob = BLOBS.get(PurePosixPath(blob_path.strip()).name.removesuffix(".blob"))
+    if blob is None:
+        return None
+    if blob.any_args:
+        return "anything"
+
+    def _name(f: Field) -> str:
+        return f"{f.name}={'|'.join(f.choices)}" if f.choices else f.name
+
+    n_required = len(blob.fields) - blob.optional
+    return (
+        ";".join(map(_name, blob.fields[:n_required]))
+        + "".join(f"[;{_name(f)}]" for f in blob.fields[n_required:])
+        + "".join(f"[;{f.name}=N]" for f in blob.kwargs)
+    )

@@ -78,7 +78,10 @@ def test_valid(line: str) -> None:
         ("CTS1+bulkup16(DEADBEE)!", "isn't hex bytes"),
         ("CTS1+bulkup64(SGV)!", "isn't base64"),
         ("CTS1+adcs_erase_sd_file_by_checksum(07)!", "exactly 2 bytes"),
-        ("CTS1+config_set_int_var(COMMS_beacon_interval,5)!", "unknown integer"),
+        (
+            "CTS1+config_set_int_var(COMMS_beacon_interval,5)!",
+            "COMMS_beacon_interval_ms",
+        ),
         (
             "CTS1+config_set_str_var(CONFIG_str_demo_var_1," + "x" * 25 + ")!",
             "at most 24",

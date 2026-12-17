@@ -24,13 +24,15 @@ import polars as pl
 from nicegui import app, run, ui
 
 from cts1_mo_tools import adcs_pointing as pointing
+from cts1_mo_tools import blob_spec, cts1_tle_formatter
 from cts1_mo_tools import cts1_plan_mpi_ops as mpi_ops
-from cts1_mo_tools import cts1_tle_formatter
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import default_agenda_filename
 from cts1_mo_tools.plural import plural
+from cts1_mo_tools.telecommand_spec import FIRMWARE_TAG, TELECOMMANDS
 from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import overpasses, plan_ops, plan_recipes
+from . import telecommand_builder as builder
 from .layout import add_live_times, page_shell
 from .overpasses_page import DEFAULT_MIN_ELEVATION_DEG
 from .plan_auth import USER_KEY, signed_in_user
@@ -58,6 +60,28 @@ re-prediction is final, and kept in `_settled_passes`."""
 _settled_passes: dict[tuple[Path, str], overpasses.Overpass] = {}
 """`passes_at`'s final ones, by (data dir, key): it's ~3 ms a pass otherwise,
 and the Plan List page asks for every pass in the plan."""
+_BOXED: Final = 'outlined dense popup-content-class="font-mono"'
+"""Props for the telecommand builder's fields: a box each, to see where one
+ends (with `_MONO_CSS`'s class: values, and picklists, in monospace)."""
+_MONO_CSS: Final = """
+.tcmd-mono .q-field__native, .tcmd-mono .q-field__input {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+"""
+# In '' quotes, to fit in an HTML attribute (no name or badge has a quote).
+_BADGES_JS: Final = orjson.dumps(builder.readiness_badges()).decode().replace('"', "'")
+_TCMD_OPTION_SLOT: Final = (
+    """
+<q-item v-bind="props.itemProps">
+  <q-item-section><q-item-label>{{ props.opt.label }}</q-item-label></q-item-section>
+  <q-item-section side v-if="BADGES[props.opt.label]">
+    <q-badge :label="BADGES[props.opt.label]"
+      :color="BADGES[props.opt.label] === 'high risk' ? 'negative' : 'orange-8'" />
+  </q-item-section>
+</q-item>
+"""
+).replace("BADGES", f"({_BADGES_JS})")
+"""The telecommand picklist's options: a badge on any not for operation."""
 _PLAN_HORIZON = timedelta(days=1)  # Auto-populate's fallback From/To span.
 # Passes come in groups ~12 h apart; a pass this far out starts the next group.
 _NEXT_GROUP_GAP = timedelta(hours=6)
@@ -72,6 +96,7 @@ def build_plan_ops_page(
     except ValueError:  # From the URL.
         aos = None
     add_live_times()
+    ui.add_css(_MONO_CSS)
     # Tighter than other pages: on a laptop, the sheet needs the height.
     with page_shell().classes(remove="gap-4 p-4", add="gap-2 px-4 py-1"):
         user = signed_in_user(users_file)
@@ -1410,6 +1435,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
         _show_range()
         with ui.tabs().props("no-caps") as tabs:
             recipe_tab = ui.tab("Recipes")
+            build_tab = ui.tab("Build a telecommand")
             windows_tab = ui.tab("SatNOGS windows")
             downlink_tab = ui.tab("Downlink a missing chunk")
             all_tab = ui.tab("Downlink all missing files")
@@ -1454,6 +1480,35 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     # Max, not fixed like the other tabs': short recipes stay short.
                     .style("max-height: 20rem")
                 )
+            with ui.tab_panel(build_tab):
+                ui.label(
+                    "One telecommand, a field per argument, checked against the "
+                    f"flight firmware's ({FIRMWARE_TAG}) rules as you go."
+                ).classes("text-sm")
+                tcmd_name = ui.select(
+                    sorted(TELECOMMANDS), label="Telecommand", with_input=True
+                ).classes("w-full")
+                tcmd_name.add_slot("option", _TCMD_OPTION_SLOT)
+                arg_fields = ui.column().classes("w-full gap-3")
+                with ui.row().classes("w-full gap-4 no-wrap"):
+                    build_tsexec = (
+                        ui.input(
+                            "tsexec Start (UTC)",
+                            placeholder="blank = on arrival; LOS + 50s; or a time",
+                        )
+                        .classes("flex-1")
+                        .tooltip(
+                            "Blank or 0 runs it as soon as it arrives. LOS + 1m or "
+                            "AOS - 30s are from the uplink pass; else "
+                            "yyyy-mm-dd hh:mm:ss."
+                        )
+                    )
+                    build_resp = ui.input("resp_fname (optional)").classes("flex-1")
+                    build_notes = ui.input("Notes").classes("flex-1")
+                for f in (tcmd_name, build_tsexec, build_resp, build_notes):
+                    f.props(_BOXED).classes("tcmd-mono")
+                build_preview = ui.label().classes("font-mono text-sm break-all")
+                build_issues = ui.column().classes("gap-0")
             with ui.tab_panel(windows_tab):
                 ui.label(
                     "An Interval row per ticked SatNOGS window in the time range, "
@@ -1809,6 +1864,21 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     shift_sec=plan_ops.offset_seconds(shift.value or ""),
                     tle_params=_tle_params,
                 )
+            if _on(build_tab):
+                if not tcmd_name.value:
+                    return []
+                p = passes.get(uplink_aos) if uplink_aos else None
+                return [
+                    builder.build_row(
+                        tcmd_name.value,
+                        arg_values,
+                        tsexec_start=build_tsexec.value or "",
+                        resp_fname=build_resp.value or "",
+                        notes=build_notes.value or "",
+                        aos=p.aos if p else None,
+                        los=p.los if p else None,
+                    )
+                ]
             if _on(list_dirs_tab):
                 ticked = {r["path"] for r in dirs_table.selected}
                 return plan_ops.list_directory_rows(
@@ -1925,8 +1995,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 files_ = len({r["telecommand"] for r in rows})
                 where = f" in {all_paths.value}" if all_paths.value else ""
                 return f"🪄 Downlink all: {plural(files_, 'missing file chunk')}{where}"
-            if _on(windows_tab):
-                return ""  # Its rows have no telecommand yet.
+            if _on(windows_tab) or _on(build_tab):
+                return ""  # No telecommand yet; or one, typed in by hand.
             pics = sum(
                 r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX) for r in rows
             )
@@ -2020,6 +2090,72 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             windows_table.selected = list(windows_table.rows)
             windows_table.update()
 
+        arg_values: list[str] = []
+        """The built telecommand's argument values, as typed or picked."""
+
+        def _show_built() -> None:
+            """The telecommand as built so far, and what's wrong with it."""
+            build_issues.clear()
+            if not tcmd_name.value:
+                build_preview.text = ""
+                return
+            row = plan_ops.FIELD_DEFAULTS | {
+                "telecommand": builder.compose(tcmd_name.value, arg_values),
+                "resp_fname": build_resp.value or "",
+            }
+            build_preview.text = row["telecommand"]
+            with build_issues:
+                if tcmd_name.value == "exec_blob_from_fs" and (
+                    form := blob_spec.usage(arg_values[0])
+                ):
+                    ui.label(f"Blob args: {form}").classes("text-sm font-mono")
+                if not all(v.strip() for v in arg_values):
+                    ui.label("Fill in every argument.").classes("text-sm")
+                    return
+                for issue in plan_ops.telecommand_issues(row):
+                    error = issue.severity == "error"
+                    ui.label(f"{'✖' if error else '⚠'} {issue.message}").classes(
+                        "text-sm font-mono "
+                        + ("text-negative" if error else "text-orange-10")
+                    )
+
+        def _set_arg(index: int, value: object) -> None:
+            arg_values[index] = str(value or "")
+            _show_built()
+
+        def _render_args() -> None:
+            """A field (or picklist) per argument of the picked telecommand."""
+            arg_fields.clear()
+            spec = TELECOMMANDS.get(tcmd_name.value or "")
+            args = spec.args if spec else ()
+            arg_values[:] = [""] * len(args)
+            with arg_fields:
+                for i, arg in enumerate(args):
+                    label = f"Arg {i}: {arg.doc}"
+                    if picklist := builder.arg_picklist(tcmd_name.value, i, arg):
+                        options, other = picklist
+                        field = ui.select(
+                            options,
+                            label=label,
+                            with_input=True,
+                            new_value_mode="add-unique" if other else None,
+                        )
+                    else:
+                        field = ui.input(
+                            label,
+                            validation=lambda v, a=arg: (
+                                builder.check_arg(a, v) if v else None
+                            ),
+                        )
+                    field.classes("w-full tcmd-mono").props(_BOXED)
+                    field.props["hint"] = builder.arg_hint(arg)
+                    field.on_value_change(lambda e, i=i: _set_arg(i, e.value))
+                    field.on_value_change(_count)
+            _show_built()
+
+        tcmd_name.on_value_change(_render_args)
+        build_resp.on_value_change(_show_built)
+
         _refresh_chunks()
         _refresh_recipes()
         _refresh_windows()
@@ -2057,6 +2193,10 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             panels,
             recipe,
             shift,
+            tcmd_name,
+            build_tsexec,
+            build_resp,
+            build_notes,
             range_from,
             range_to,
             chunk_bytes,

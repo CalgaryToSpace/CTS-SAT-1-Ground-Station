@@ -301,26 +301,8 @@ def _lookup(names: tuple[str, ...] | dict[str, int], name: str) -> str | None:
     return next((n for n in names if n.lower() == name.strip().lower()), None)
 
 
-def _check_config_int(args: list[str]) -> list[Issue]:
-    if _lookup(CONFIG_INT_VARS, args[0]) is None:
-        hint = (
-            " (that's a string variable)" if _lookup(CONFIG_STR_VARS, args[0]) else ""
-        )
-        return [
-            Issue.error(f"unknown integer config variable {args[0].strip()!r}{hint}")
-        ]
-    return []
-
-
 def _check_config_str(args: list[str]) -> list[Issue]:
-    name = _lookup(CONFIG_STR_VARS, args[0])
-    if name is None:
-        hint = (
-            " (that's an integer variable)" if _lookup(CONFIG_INT_VARS, args[0]) else ""
-        )
-        return [
-            Issue.error(f"unknown string config variable {args[0].strip()!r}{hint}")
-        ]
+    name = _lookup(CONFIG_STR_VARS, args[0]) or ""  # Its arg checks it's one.
     value = args[1].strip()
     if len(value) > CONFIG_STR_VARS[name]:
         return [
@@ -335,18 +317,6 @@ def _check_config_str(args: list[str]) -> list[Issue]:
             )
         ]
     return []
-
-
-def _check_config_get(
-    names: tuple[str, ...] | dict[str, int], kind: str
-) -> Callable[[list[str]], list[Issue]]:
-    def check(args: list[str]) -> list[Issue]:
-        # Looked up as-is (not trimmed): the whole argument string.
-        if _lookup(names, args[0]) is None or args[0] != args[0].strip():
-            return [Issue.error(f"unknown {kind} config variable {args[0]!r}")]
-        return []
-
-    return check
 
 
 def _check_heatshrink(args: list[str]) -> list[Issue]:
@@ -546,16 +516,15 @@ _TABLE: Final[tuple[Telecommand, ...]] = (
         "config_set_int_var",
         OP,
         (
-            S("variable name", _CONFIG_NAME_MAX_LEN),
+            S("variable name", _CONFIG_NAME_MAX_LEN, CONFIG_INT_VARS),
             U("new value", 0, U32),
         ),
-        _check_config_int,
     ),
     _t(
         "config_set_str_var",
         OP,
         (
-            S("variable name", _CONFIG_NAME_MAX_LEN),
+            S("variable name", _CONFIG_NAME_MAX_LEN, tuple(CONFIG_STR_VARS)),
             S("new value", _CONFIG_NAME_MAX_LEN),
         ),
         _check_config_str,
@@ -563,14 +532,12 @@ _TABLE: Final[tuple[Telecommand, ...]] = (
     _t(
         "config_get_int_var_json",
         OP,
-        (S("variable name", whole=True),),
-        _check_config_get(CONFIG_INT_VARS, "integer"),
+        (S("variable name", choices=CONFIG_INT_VARS, whole=True),),
     ),
     _t(
         "config_get_str_var_json",
         OP,
-        (S("variable name", whole=True),),
-        _check_config_get(CONFIG_STR_VARS, "string"),
+        (S("variable name", choices=tuple(CONFIG_STR_VARS), whole=True),),
     ),
     _t("config_get_all_vars_jsonl", OP),
     _t("config_get_all_int_vars_json", OP),

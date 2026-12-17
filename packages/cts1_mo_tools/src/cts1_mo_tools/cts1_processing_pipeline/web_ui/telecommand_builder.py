@@ -1,0 +1,115 @@
+"""The planner's telecommand builder: a field per argument (as in the ground
+support terminal), picklists where the firmware takes one of a few values,
+and the whole command checked by `cts1_validate_agenda` as it's built."""
+
+from __future__ import annotations
+
+__all__ = [
+    "arg_hint",
+    "arg_picklist",
+    "build_row",
+    "check_arg",
+    "compose",
+    "readiness_badges",
+]
+
+from typing import TYPE_CHECKING, Any, Final
+
+from cts1_mo_tools import blob_spec
+from cts1_mo_tools.cts1_processing_pipeline.web_ui import plan_ops
+from cts1_mo_tools.cts1_validate_agenda import check_arg
+from cts1_mo_tools.telecommand_spec import TELECOMMANDS, Arg, Kind, Readiness
+
+if TYPE_CHECKING:
+    from datetime import datetime
+
+PICKLIST_MAX: Final = 16
+"""Whole-number args with at most this many values get a picklist."""
+
+
+READINESS_BADGES: Final = {
+    Readiness.RECOVERY_OR_EXPERT: "expert",
+    Readiness.FLIGHT_TESTING: "flight testing",
+    Readiness.GROUND_USAGE_ONLY: "ground only",
+    Readiness.HIGH_RISK_AND_UNSAFE: "high risk",
+}
+
+
+def readiness_badges() -> dict[str, str]:
+    """Each telecommand not for operation -> a short word for its readiness."""
+    return {
+        name: READINESS_BADGES[t.readiness]
+        for name, t in TELECOMMANDS.items()
+        # As the validator: exec_blob_from_fs runs operational blobs.
+        if t.readiness != Readiness.OPERATION and name != "exec_blob_from_fs"
+    }
+
+
+def arg_picklist(name: str, index: int, arg: Arg) -> tuple[list[str], bool] | None:
+    """The values to pick `name`'s arg `index` from, and whether others can be
+    typed in; None for a free-text field."""
+    if name == "exec_blob_from_fs" and index == 0:
+        return [f"blobs/{blob}.blob" for blob in blob_spec.BLOBS], True
+    if name == "agenda_delete_by_name":
+        return sorted(TELECOMMANDS), False
+    if arg.choices:
+        return list(arg.choices), False
+    if (
+        arg.kind == Kind.UINT
+        and arg.min is not None
+        and arg.max is not None
+        and arg.max - arg.min < PICKLIST_MAX
+    ):
+        return [str(v) for v in range(int(arg.min), int(arg.max) + 1)], False
+    return None
+
+
+def arg_hint(arg: Arg) -> str:
+    """What `arg` takes, in a few words (e.g. "unsigned integer, 0 to 255")."""
+    lo, hi = arg.min, arg.max
+    unit = " bytes" if arg.kind in (Kind.HEX, Kind.BASE64) else ""
+    if arg.exact_len is not None:
+        limits = f"exactly {arg.exact_len}{unit}"
+    elif lo is not None and hi is not None:
+        limits = f"{lo:g} to {hi:g}"
+    elif lo is not None:
+        limits = f"at least {lo:g}{unit}"
+    elif hi is not None:
+        limits = f"at most {hi:g}"
+    elif arg.max_len is not None:
+        limits = f"at most {arg.max_len}{' chars' if arg.kind == Kind.STR else unit}"
+    else:
+        limits = ""
+    return f"{arg.kind}, {limits}" if limits else str(arg.kind)
+
+
+def compose(name: str, values: list[str]) -> str:
+    """The telecommand `name` with these argument values."""
+    return f"CTS1+{name}({','.join(v.strip() for v in values)})"
+
+
+def build_row(  # noqa: PLR0913 -- the builder's fields
+    name: str,
+    values: list[str],
+    *,
+    tsexec_start: str,
+    resp_fname: str,
+    notes: str,
+    aos: datetime | None,
+    los: datetime | None,
+) -> dict[str, Any]:
+    """The planner row for the built telecommand: tsexec Start may be
+    relative to the uplink pass ("LOS + 50s").
+
+    Raises:
+        ValueError: Why it can't be added (the first problem with each field).
+    """
+    row = plan_ops.FIELD_DEFAULTS | {
+        "telecommand": compose(name, values),
+        "tsexec_start": plan_ops.resolve_pass_time(tsexec_start.strip(), aos, los),
+        "resp_fname": resp_fname.strip(),
+        "notes": notes.strip(),
+    }
+    if bad := plan_ops.invalid_fields(row, los):
+        raise ValueError("; ".join(bad.values()))
+    return row
