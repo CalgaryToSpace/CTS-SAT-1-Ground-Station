@@ -2,7 +2,8 @@ from datetime import UTC, datetime
 from functools import partial
 
 import pytest
-from cts1_mo_tools.blob_spec import compose_args, find, usage
+from cts1_mo_tools.blob_spec import compose_args, find, parse_args, usage
+from cts1_mo_tools.cts1_processing_pipeline.web_ui import plan_ops
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import telecommand_builder as b
 from cts1_mo_tools.telecommand_spec import TELECOMMANDS
 
@@ -92,3 +93,55 @@ def test_blob_fields() -> None:
     assert b.blob_field_picklist(beacon.fields[0]) is None
     assert find("blobs/nope.blob") is None
     assert b.arg_default("exec_blob_from_fs", 1) == "0"
+
+
+def test_parse_for_editing() -> None:
+    assert b.parse("CTS1+hello_world()!") == ("hello_world", [])
+    assert b.parse(" CTS1+eps_set_channel_enabled(mpi_5v,1) ") == (
+        "eps_set_channel_enabled",
+        ["mpi_5v", "1"],
+    )
+    assert b.parse("CTS1+adcs_set_run_mode(1,2)") == ("adcs_set_run_mode", ["1,2"])
+    assert b.parse("CTS1+set_system_time()") == ("set_system_time", [""])
+    assert b.parse("SSO+ping_ax100()") is None
+    assert b.parse("CTS1+nope()") is None
+    beacon = find("blobs/extended_beacon_v6.blob")
+    assert beacon is not None
+    for args in ("9000", "9000;5", "9000;mpi_interval_ms=2000"):
+        assert compose_args(beacon, parse_args(beacon, args)) == args
+
+
+def test_build_row_edits_keep_other_fields() -> None:
+    row = plan_ops.FIELD_DEFAULTS | {
+        "id": 7,
+        "mode": "Interval",
+        "tsexec_start": "2026-12-16 10:00:00",
+        "tsexec_end": "2026-12-16 10:05:00",
+        "interval": "30 sec",
+        "repeat": "",
+        "random": "",
+    }
+    built = b.build_row(
+        "hello_world",
+        [],
+        tsexec_start="2026-12-16 10:00:00",
+        resp_fname="",
+        notes="",
+        aos=None,
+        los=None,
+        base=row,
+    )
+    assert built["id"] == 7
+    assert built["interval"] == "30 sec"
+    assert built["telecommand"] == "CTS1+hello_world()"
+    # A problem in a field the builder doesn't set is the sheet's to show.
+    b.build_row(
+        "hello_world",
+        [],
+        tsexec_start="2026-12-16 10:00:00",
+        resp_fname="",
+        notes="",
+        aos=None,
+        los=None,
+        base=row | {"interval": "soon"},
+    )

@@ -5,6 +5,7 @@ and the whole command checked by `cts1_validate_agenda` as it's built."""
 from __future__ import annotations
 
 __all__ = [
+    "BUILT_FIELDS",
     "arg_default",
     "arg_hint",
     "arg_picklist",
@@ -13,9 +14,11 @@ __all__ = [
     "build_row",
     "check_arg",
     "compose",
+    "parse",
     "readiness_badges",
 ]
 
+import re
 from typing import TYPE_CHECKING, Any, Final
 
 from cts1_mo_tools import blob_spec
@@ -123,6 +126,22 @@ def compose(name: str, values: list[str]) -> str:
     return f"CTS1+{name}({','.join(v.strip() for v in values)})"
 
 
+BUILT_FIELDS: Final = ("telecommand", "tsexec_start", "resp_fname", "notes")
+"""The row fields the builder sets."""
+
+
+def parse(telecommand: str) -> tuple[str, list[str]] | None:
+    """A planner row's telecommand as its name and argument values, to edit
+    (None if it isn't a known CTS1+ telecommand). Extra commas go in the last
+    argument, so no text is lost (the checks then flag it)."""
+    m = re.fullmatch(r"CTS1\+(\w+)\((.*)\)", telecommand.strip().rstrip("!").strip())
+    if not m or (spec := TELECOMMANDS.get(m[1])) is None:
+        return None
+    n = len(spec.args)
+    values = m[2].split(",", max(n - 1, 0)) if n and m[2] else []
+    return m[1], values + [""] * (n - len(values))
+
+
 def build_row(  # noqa: PLR0913 -- the builder's fields
     name: str,
     values: list[str],
@@ -132,19 +151,23 @@ def build_row(  # noqa: PLR0913 -- the builder's fields
     notes: str,
     aos: datetime | None,
     los: datetime | None,
+    base: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The planner row for the built telecommand: tsexec Start may be
-    relative to the uplink pass ("LOS + 50s").
+    """`base` (the row being edited; a new row's defaults if None) with the
+    built telecommand: tsexec Start may be relative to the uplink pass
+    ("LOS + 50s").
 
     Raises:
-        ValueError: Why it can't be added (the first problem with each field).
+        ValueError: Why it can't be saved (the first problem with each of
+            `BUILT_FIELDS`; the row's other fields are the sheet's to check).
     """
-    row = plan_ops.FIELD_DEFAULTS | {
+    row = (base or plan_ops.FIELD_DEFAULTS) | {
         "telecommand": compose(name, values),
         "tsexec_start": plan_ops.resolve_pass_time(tsexec_start.strip(), aos, los),
         "resp_fname": resp_fname.strip(),
         "notes": notes.strip(),
     }
-    if bad := plan_ops.invalid_fields(row, los):
-        raise ValueError("; ".join(bad.values()))
+    bad = plan_ops.invalid_fields(row, los)
+    if problems := [why for field, why in bad.items() if field in BUILT_FIELDS]:
+        raise ValueError("; ".join(problems))
     return row

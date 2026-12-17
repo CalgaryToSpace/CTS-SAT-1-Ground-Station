@@ -14,6 +14,7 @@ __all__ = [
     "check_field",
     "compose_args",
     "find",
+    "parse_args",
     "usage",
 ]
 
@@ -270,6 +271,27 @@ BLOBS: Final[dict[str, Blob]] = {
 def find(blob_path: str) -> Blob | None:
     """The blob at `blob_path` (None if not a known one)."""
     return BLOBS.get(PurePosixPath(blob_path.strip()).name.removesuffix(".blob"))
+
+
+def parse_args(blob: Blob, args: str) -> dict[str, str]:
+    """`args` as each of `blob`'s fields' values, by name (`compose_args`'
+    inverse; unreadable extra fields go in the last positional one)."""
+    kwarg_names = {f.name for f in blob.kwargs}
+    positional: list[str] = []
+    values: dict[str, str] = {}
+    for part in args.split(";") if args else []:
+        key, eq, value = part.partition("=")
+        if eq and key in kwarg_names:
+            values[key] = value
+        else:
+            positional.append(part)
+    if blob.fields:
+        n = len(blob.fields)
+        positional[n - 1 :] = (
+            [";".join(positional[n - 1 :])] if positional[n - 1 :] else []
+        )
+        values |= {f.name: v for f, v in zip(blob.fields, positional, strict=False)}
+    return values
 
 
 def compose_args(blob: Blob, values: dict[str, str]) -> str:
