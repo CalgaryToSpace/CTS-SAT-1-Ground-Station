@@ -2105,10 +2105,6 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             }
             build_preview.text = row["telecommand"]
             with build_issues:
-                if tcmd_name.value == "exec_blob_from_fs" and (
-                    form := blob_spec.usage(arg_values[0])
-                ):
-                    ui.label(f"Blob args: {form}").classes("text-sm font-mono")
                 if not all(v.strip() for v in arg_values):
                     ui.label("Fill in every argument.").classes("text-sm")
                     return
@@ -2119,26 +2115,105 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         + ("text-negative" if error else "text-orange-10")
                     )
 
+        blob_box: list[ui.element] = []
+        """Where exec_blob_from_fs's blob args go: a field per blob argument."""
+
         def _set_arg(index: int, value: object) -> None:
             arg_values[index] = str(value or "")
+            if tcmd_name.value == "exec_blob_from_fs" and index == 0:
+                _render_blob()
             _show_built()
+
+        def _boxed(field: ui.input | ui.select, hint: str) -> None:
+            field.classes("w-full tcmd-mono").props(_BOXED)
+            field.props["hint"] = hint
+            field.on_value_change(_count)
+
+        def _render_blob() -> None:
+            """A field per argument of the picked blob (or, for an unknown blob,
+            one text field for them all)."""
+            if not blob_box:
+                return
+            blob_box[0].clear()
+            arg_values[2] = ""
+            blob = blob_spec.find(arg_values[0])
+            with blob_box[0]:
+                if blob is None or blob.any_args:
+                    field = ui.input("Arg 2: Blob args (';'-separated)")
+                    _boxed(
+                        field, "unknown blob: not checked" if blob is None else "any"
+                    )
+                    field.on_value_change(lambda e: _set_arg(2, e.value))
+                    return
+                ui.label(f"Arg 2: {blob.doc}").classes("text-sm")
+                parts: dict[str, str] = {}
+
+                def _set_part(name: str, value: object) -> None:
+                    v = value if isinstance(value, list) else [value or ""]
+                    parts[name] = "|".join(map(str, v))
+                    _set_arg(2, blob_spec.compose_args(blob, parts))
+
+                n_required = len(blob.fields) - blob.optional
+                specs = [(f, k >= n_required) for k, f in enumerate(blob.fields)]
+                specs += [(f, True) for f in blob.kwargs]
+                with ui.grid(columns=2).classes("w-full gap-x-4 gap-y-3"):
+                    for f, optional in specs:
+                        label = f.name + (" (optional)" if optional else "")
+                        if (options := builder.blob_field_picklist(f)) is not None:
+                            field = ui.select(
+                                options,
+                                label=label,
+                                multiple=f.flags,
+                                clearable=optional,
+                                value=[] if f.flags else None,
+                            )
+                        else:
+                            field = ui.input(
+                                label,
+                                validation=lambda v, f=f: (
+                                    next(
+                                        (
+                                            i.message
+                                            for i in blob_spec.check_field(f, v)
+                                        ),
+                                        None,
+                                    )
+                                    if v
+                                    else None
+                                ),
+                            )
+                        _boxed(field, builder.blob_field_hint(f))
+                        field.on_value_change(lambda e, n=f.name: _set_part(n, e.value))
+                        if options and len(options) == 1:  # E.g. the "0" placeholder.
+                            field.value = options[0]
 
         def _render_args() -> None:
             """A field (or picklist) per argument of the picked telecommand."""
             arg_fields.clear()
-            spec = TELECOMMANDS.get(tcmd_name.value or "")
+            blob_box.clear()
+            name = tcmd_name.value or ""
+            spec = TELECOMMANDS.get(name)
             args = spec.args if spec else ()
-            arg_values[:] = [""] * len(args)
+            arg_values[:] = [builder.arg_default(name, i) for i in range(len(args))]
             with arg_fields:
                 for i, arg in enumerate(args):
                     label = f"Arg {i}: {arg.doc}"
-                    if picklist := builder.arg_picklist(tcmd_name.value, i, arg):
+                    if name == "exec_blob_from_fs" and i == 2:  # noqa: PLR2004
+                        blob_box.append(
+                            ui.column().classes(
+                                "w-full gap-3 pl-4 border-l-4 border-gray-300"
+                            )
+                        )
+                        _render_blob()
+                        continue
+                    if picklist := builder.arg_picklist(name, i, arg):
                         options, other = picklist
                         field = ui.select(
                             options,
                             label=label,
                             with_input=True,
                             new_value_mode="add-unique" if other else None,
+                            value=arg_values[i] or None,
                         )
                     else:
                         field = ui.input(
@@ -2147,10 +2222,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                                 builder.check_arg(a, v) if v else None
                             ),
                         )
-                    field.classes("w-full tcmd-mono").props(_BOXED)
-                    field.props["hint"] = builder.arg_hint(arg)
+                    _boxed(field, builder.arg_hint(arg))
                     field.on_value_change(lambda e, i=i: _set_arg(i, e.value))
-                    field.on_value_change(_count)
             _show_built()
 
         tcmd_name.on_value_change(_render_args)

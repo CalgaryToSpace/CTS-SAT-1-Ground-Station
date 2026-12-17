@@ -5,8 +5,11 @@ and the whole command checked by `cts1_validate_agenda` as it's built."""
 from __future__ import annotations
 
 __all__ = [
+    "arg_default",
     "arg_hint",
     "arg_picklist",
+    "blob_field_hint",
+    "blob_field_picklist",
     "build_row",
     "check_arg",
     "compose",
@@ -81,6 +84,38 @@ def arg_hint(arg: Arg) -> str:
     else:
         limits = ""
     return f"{arg.kind}, {limits}" if limits else str(arg.kind)
+
+
+def arg_default(name: str, index: int) -> str:
+    """The value `name`'s arg `index` starts at ("" for none)."""
+    # Blob docs: always load into malloc'd memory.
+    return "0" if (name, index) == ("exec_blob_from_fs", 1) else ""
+
+
+def blob_field_hint(field: blob_spec.Field) -> str:
+    """What the blob field takes, and its meaning, in a few words."""
+    if field.kind == "uint":
+        if field.lo is not None and field.hi is not None:
+            kind = f"unsigned integer, {field.lo} to {field.hi}"
+        else:
+            kind = "unsigned integer"
+    else:
+        kind = {"str": "text", "choice": "pick any" if field.flags else ""}[field.kind]
+    return " · ".join(x for x in (kind, field.doc) if x)
+
+
+def blob_field_picklist(field: blob_spec.Field) -> list[str] | None:
+    """The values to pick the blob field from; None for free text."""
+    if field.kind == "choice":
+        return list(field.choices)
+    if (
+        field.kind == "uint"
+        and field.lo is not None
+        and field.hi is not None
+        and field.hi - field.lo < PICKLIST_MAX
+    ):
+        return [str(v) for v in range(field.lo, field.hi + 1)]
+    return None
 
 
 def compose(name: str, values: list[str]) -> str:

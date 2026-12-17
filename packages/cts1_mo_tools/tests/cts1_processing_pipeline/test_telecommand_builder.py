@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from functools import partial
 
 import pytest
-from cts1_mo_tools.blob_spec import usage
+from cts1_mo_tools.blob_spec import compose_args, find, usage
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import telecommand_builder as b
 from cts1_mo_tools.telecommand_spec import TELECOMMANDS
 
@@ -40,7 +40,7 @@ def test_hints() -> None:
         "bus;mode=INFO_ONLY|ENSURE_RECOVERED|FORCE_RECOVER|FORCE_BUS_CLEAR"
     )
     assert usage("blobs/extended_beacon_v6.blob") == (
-        "interval_ms[;history_count][;mpi_interval_ms=N]"
+        "repeat_interval_ms[;history_count][;mpi_interval_ms=N]"
     )
 
 
@@ -63,3 +63,32 @@ def test_readiness_badges() -> None:
     assert badges["stm32_internal_flash_bank_erase"] == "high risk"
     assert "hello_world" not in badges
     assert "exec_blob_from_fs" not in badges  # As the validator.
+
+
+def test_blob_fields() -> None:
+    beacon = find("blobs/extended_beacon_v6.blob")
+    assert beacon is not None
+    # Blank optional fields are left out; options go after the rest.
+    assert compose_args(beacon, {"repeat_interval_ms": "9000"}) == "9000"
+    assert (
+        compose_args(beacon, {"repeat_interval_ms": "9000", "mpi_interval_ms": "2000"})
+        == "9000;mpi_interval_ms=2000"
+    )
+    assert (
+        compose_args(beacon, {"repeat_interval_ms": "9000", "history_count": "5"})
+        == "9000;5"
+    )
+    i2c = find("blobs/recover_i2c_v1.blob")
+    assert i2c is not None
+    bus, mode = i2c.fields
+    assert b.blob_field_picklist(bus) == ["1", "2", "3", "4"]
+    assert b.blob_field_picklist(mode) == [
+        "INFO_ONLY",
+        "ENSURE_RECOVERED",
+        "FORCE_RECOVER",
+        "FORCE_BUS_CLEAR",
+    ]
+    assert b.blob_field_hint(bus).startswith("unsigned integer, 1 to 4 · 1=stack")
+    assert b.blob_field_picklist(beacon.fields[0]) is None
+    assert find("blobs/nope.blob") is None
+    assert b.arg_default("exec_blob_from_fs", 1) == "0"
