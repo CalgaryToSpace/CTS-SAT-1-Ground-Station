@@ -11,6 +11,7 @@ from unittest.mock import ANY
 import openpyxl
 import polars as pl
 import pytest
+from cts1_mo_tools import cts1_plan_mpi_ops as mpi_ops
 from cts1_mo_tools.cts1_processing_pipeline.step_13_fetch_satnogs_schedule import (
     pipeline as step_13_pipeline,
 )
@@ -808,6 +809,47 @@ def test_load_incomplete_files(tmp_path: Path) -> None:
     ).write_parquet(tmp_path / "downlinked_files.parquet")
     files = plan_ops.load_incomplete_files(tmp_path)
     assert files["file_path"].to_list() == ["a", "never", "c/x.jpg", "c/y.img"]
+
+
+def test_load_planned_files(tmp_path: Path) -> None:
+    now = AOS + timedelta(days=5)
+    cmd = mpi_ops.CAMERA_CAPTURE_PREFIX
+    commands = [
+        {"uplink_aos": None, "tsexec_start": t, "telecommand": c}
+        for t, c in [
+            ("2026-10-26 00:00:00", "CTS1+mpi_enable_active_mode(/m/a.mpi)"),
+            ("2026-10-26 00:00:00", f"{cmd}c/new.jpg;1)"),
+            ("2026-10-26 00:00:00", f"{cmd}c/known.jpg;1)"),  # Step 11 has it.
+            ("2026-10-26 00:00:00", "CTS1+mpi_disable_active_mode()"),
+            ("2026-10-20 00:00:00", f"{cmd}c/old.jpg;1)"),  # Expired.
+            ("2026-11-30 00:00:00", f"{cmd}c/future.jpg;1)"),  # Not run yet.
+            ("", f"{cmd}c/later.jpg;1)"),  # Not uplinked.
+        ]
+    ]
+    pl.DataFrame(
+        {
+            "file_path": ["c/known.jpg", "c/b.jpg", "m/x.mpi", "m/y.mpi"],
+            "file_size": [100, 300, 1000, None],
+            "byte_length": [None, None, None, 3000],
+        }
+    ).write_parquet(tmp_path / "downlinked_files.parquet")
+    files = plan_ops.load_planned_files(tmp_path, commands, now)
+    assert files.select("file_path", "file_size", "listing_status").rows() == [
+        ("m/a.mpi", 2000, plan_ops.PLANNED),  # Median of its extension's.
+        ("c/new.jpg", 200, plan_ops.PLANNED),
+    ]
+    # Asked for whole, however big the guess.
+    assert downlink_targets(files, 100) == [
+        ("m/a.mpi;0;0", 2000),
+        ("c/new.jpg;0;0", 200),
+    ]
+    # No `now`: all of them, run yet or not.
+    assert plan_ops.load_planned_files(tmp_path, commands)["file_path"].to_list() == [
+        *("m/a.mpi", "c/new.jpg", "c/old.jpg", "c/future.jpg", "c/later.jpg")
+    ]
+    assert plan_ops.load_planned_files(tmp_path / "none", commands[1:2], now)[
+        "file_size"
+    ].to_list() == [plan_ops.DEFAULT_CHUNK_BYTES]
 
 
 def test_autopopulate_time_range() -> None:

@@ -36,6 +36,7 @@ __all__ = [
     "list_directory_rows",
     "load_directory_entries",
     "load_incomplete_files",
+    "load_planned_files",
     "load_satnogs_schedule",
     "load_satnogs_windows",
     "load_users",
@@ -1051,6 +1052,17 @@ MAKE_DIRECTORY_REPEATS: Final = 3
 case one's missed."""
 
 
+_INCOMPLETE_FILES_SCHEMA: Final = {
+    "file_path": pl.String,
+    "file_size": pl.Int64,
+    "byte_length": pl.Int64,
+    "missing_bytes": pl.Int64,
+    "segments": pl.String,  # null if never downlinked
+    "listing_status": pl.String,
+    "last_downlinked_at": pl.Datetime("us", "UTC"),
+}
+
+
 def load_incomplete_files(data_dir: Path) -> pl.DataFrame:
     """Step 11's files not yet fully downlinked -- partly, or (if the
     satellite has told their size) not at all -- leaving out ones most
@@ -1058,18 +1070,9 @@ def load_incomplete_files(data_dir: Path) -> pl.DataFrame:
     smaller); most recently downlinked first.
     """
     path = data_dir / step_11_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
-    schema = {
-        "file_path": pl.String,
-        "file_size": pl.Int64,
-        "byte_length": pl.Int64,
-        "missing_bytes": pl.Int64,
-        "segments": pl.String,  # null if never downlinked
-        "listing_status": pl.String,
-        "last_downlinked_at": pl.Datetime("us", "UTC"),
-    }
     if not path.exists():
-        return pl.DataFrame(schema=schema)
-    files = pl.read_parquet(path, columns=list(schema))
+        return pl.DataFrame(schema=_INCOMPLETE_FILES_SCHEMA)
+    files = pl.read_parquet(path, columns=list(_INCOMPLETE_FILES_SCHEMA))
     kept = pl.col("listing_status").ne_missing(
         step_10_pipeline.ListingStatus.NOT_IN_LATEST_LISTING
     )
@@ -1092,6 +1095,68 @@ def load_incomplete_files(data_dir: Path) -> pl.DataFrame:
             ),
         )
         .sort("last_downlinked_at", descending=True, nulls_last=True)
+    )
+
+
+PLANNED: Final = "planned"
+"""`listing_status` of a file an agenda made, that no response has mentioned."""
+PLANNED_FILE_MAX_AGE: Final = timedelta(days=7)
+"""Older planned files are left to listings to find."""
+
+
+def load_planned_files(
+    data_dir: Path, commands: Iterable[dict[str, Any]], now: datetime | None = None
+) -> pl.DataFrame:
+    """Files the plan's MPI recordings and camera captures (`commands`, as
+    `PlanOpsStore.list_commands` gives them) make -- only those made in the
+    `PLANNED_FILE_MAX_AGE` before `now`, if given -- that step 11 doesn't know
+    of yet; as `load_incomplete_files` gives files, sized like the median known
+    file of the same extension.
+    """
+    path = data_dir / step_11_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
+    known = (
+        pl.read_parquet(path, columns=["file_path", "file_size", "byte_length"])
+        if path.exists()
+        else pl.DataFrame(
+            schema={
+                k: _INCOMPLETE_FILES_SCHEMA[k]
+                for k in ("file_path", "file_size", "byte_length")
+            }
+        )
+    )
+    ext = pl.col("file_path").str.extract(r"(\.[^./]*)$")
+    # shortcut: one median size per extension (an MPI file grows with its
+    # recording), upgrade to bytes/s x duration if airtime estimates matter.
+    sizes = dict(
+        known.group_by(ext.alias("ext"))
+        .agg(pl.coalesce("file_size", "byte_length").median().cast(pl.Int64))
+        .iter_rows()
+    )
+    seen = set(known["file_path"])
+    paths: dict[str, None] = {}  # Ordered, deduplicated.
+    for c in commands:
+        name = mpi_ops.filename_arg(c["telecommand"])
+        at = c["tsexec_start"] or c["uplink_aos"]  # "" = as soon as uplinked.
+        if name is None or (path_ := step_10_pipeline.normalize_path(name)) is None:
+            continue
+        if path_ not in seen and (
+            now is None
+            or (at and now - PLANNED_FILE_MAX_AGE <= parse_stored_time(at) <= now)
+        ):
+            paths[path_] = None
+    return pl.DataFrame(
+        {"file_path": list(paths)}, schema={"file_path": pl.String}
+    ).select(
+        "file_path",
+        *(
+            pl.coalesce(ext.replace_strict(sizes, default=None), DEFAULT_CHUNK_BYTES)
+            .cast(pl.Int64)
+            .alias(c)
+            for c in ("file_size", "byte_length", "missing_bytes")
+        ),
+        pl.lit(None, pl.String).alias("segments"),
+        pl.lit(PLANNED).alias("listing_status"),
+        pl.lit(None, pl.Datetime("us", "UTC")).alias("last_downlinked_at"),
     )
 
 
@@ -1161,7 +1226,8 @@ def downlink_targets(
         size = row["file_size"] or row["byte_length"]  # The satellite's, if told.
         if size < min_image_bytes and row["file_path"].endswith((".img", ".jpg")):
             continue
-        if size <= chunk_bytes:
+        # A planned file's size is a guess: ask for all of it, whatever it is.
+        if size <= chunk_bytes or row.get("listing_status") == PLANNED:
             targets.append((f"{row['file_path']};0;0", size))
         else:
             targets.extend(
