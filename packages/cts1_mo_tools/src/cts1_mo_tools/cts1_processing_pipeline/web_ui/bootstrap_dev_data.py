@@ -102,7 +102,7 @@ def _download_table(spec: TableSpec, base_url: str, data_dir: Path) -> int | Non
         return None
     elapsed = time.monotonic() - start
     if dest.is_dir():
-        # A month-partitioned output from a local pipeline run (see
+        # A day-partitioned output from a local pipeline run (see
         # `partitions`) -- replaced by the server's single-file export.
         shutil.rmtree(dest)
     tmp_path.replace(dest)

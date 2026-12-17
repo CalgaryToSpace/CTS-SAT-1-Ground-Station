@@ -759,8 +759,8 @@ def test_output_does_not_depend_on_input_row_order() -> None:
 
 
 def test_incremental_run_matches_a_full_one(tmp_path: Path) -> None:
-    """New decodes landing in one month -- including a decode of content
-    first received in the month before, just across the month boundary --
+    """New decodes landing in one partition -- including a decode of content
+    first received in the partition before, just across the partition boundary --
     give the same output incrementally as a full run over everything."""
     observations = _observations_df(
         [
@@ -819,7 +819,7 @@ def test_incremental_run_matches_a_full_one(tmp_path: Path) -> None:
     partitions.write_frame(
         new.sort("received_at"),
         incremental_dir / "raw_packets.parquet",
-        months={"2026-09"},
+        partitions={"2026-09"},
     )
     step_2_pipeline.run(data_dir=incremental_dir, incremental=True)
 

@@ -10,9 +10,9 @@ def test_table_freshness_reads_files_and_partitioned_dirs(tmp_path: Path) -> Non
     naive = [datetime(2026, 1, 1), datetime(2026, 1, 2)]  # noqa: DTZ001
     pl.DataFrame({"t": naive}).write_parquet(tmp_path / "flat.parquet")
     (tmp_path / "parts.parquet").mkdir()
-    for month, day in (("2026-01", 3), ("2026-02", 4)):
+    for partition, day in (("2026-01", 3), ("2026-02", 4)):
         pl.DataFrame({"t": [datetime(2026, 1, day, tzinfo=UTC)]}).write_parquet(
-            tmp_path / "parts.parquet" / f"{month}.parquet"
+            tmp_path / "parts.parquet" / f"{partition}.parquet"
         )
 
     flat, parts, missing, wrong_col = pipeline_status.table_freshness(

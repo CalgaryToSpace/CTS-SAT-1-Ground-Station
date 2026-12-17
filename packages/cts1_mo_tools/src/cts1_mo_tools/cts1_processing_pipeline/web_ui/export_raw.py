@@ -8,11 +8,11 @@ parquet file from disk exactly as it sits in `output/`, with no polars
 load/filter/re-encode step in between and no zipping. That makes it the
 cheapest possible way to get a whole table out, at the cost of not
 supporting any of the filtering `export_tables.export_selected_tables` does
-(or downloading more than one table per request). A month-partitioned table
-(see `partitions`) is the one exception: its months are first streamed into
+(or downloading more than one table per request). A day-partitioned table
+(see `partitions`) is the one exception: its partitions are first streamed into
 a single temp file, which is served and then deleted -- so DuckDB, which
 reads remote parquet with many small range requests, is pointed at each
-month's file (`{RAW_EXPORT_PATH}/{table_key}/{month}.parquet`, served
+partition's file (`{RAW_EXPORT_PATH}/{table_key}/{partition}.parquet`, served
 straight off disk) instead; see `raw_export_urls`.
 """
 
@@ -45,12 +45,12 @@ def raw_export_url(table_key: str) -> str:
 
 
 def raw_export_urls(table_key: str, data_dir: Path) -> list[str]:
-    """The URL of each of a table's month files if it's month-partitioned,
+    """The URL of each of a table's partition files if it's day-partitioned,
     else just its single-file URL."""
     path = data_dir / _SPECS_BY_KEY[table_key].filename
     return [
-        f"{RAW_EXPORT_PATH}/{table_key}/{month}.parquet"
-        for month in partitions.month_files(path)
+        f"{RAW_EXPORT_PATH}/{table_key}/{partition}.parquet"
+        for partition in partitions.partition_files(path)
     ] or [raw_export_url(table_key)]
 
 
@@ -86,17 +86,19 @@ def register_raw_export_route(app: FastAPI, data_dir: Path) -> None:
             background=BackgroundTask(merged.unlink, missing_ok=True),
         )
 
-    def raw_export_month(table_key: str, month: str) -> FileResponse:
+    def raw_export_partition(table_key: str, partition: str) -> FileResponse:
         spec = _SPECS_BY_KEY.get(table_key)
-        # Looked up among the files actually there, so `month` can't escape the dir.
-        file = spec and partitions.month_files(data_dir / spec.filename).get(month)
+        # Looked up among the files actually there, so `partition` can't escape the dir.
+        file = spec and partitions.partition_files(data_dir / spec.filename).get(
+            partition
+        )
         if not file:
             raise HTTPException(
-                status_code=404, detail=f"No {month!r} partition of {table_key!r}"
+                status_code=404, detail=f"No {partition!r} partition of {table_key!r}"
             )
         return FileResponse(
             file,
-            filename=f"{table_key}_{month}.parquet",
+            filename=f"{table_key}_{partition}.parquet",
             media_type="application/octet-stream",
         )
 
@@ -109,7 +111,7 @@ def register_raw_export_route(app: FastAPI, data_dir: Path) -> None:
         RAW_EXPORT_PATH + "/{table_key}.parquet", raw_export, methods=["GET", "HEAD"]
     )
     app.add_api_route(
-        RAW_EXPORT_PATH + "/{table_key}/{month}.parquet",
-        raw_export_month,
+        RAW_EXPORT_PATH + "/{table_key}/{partition}.parquet",
+        raw_export_partition,
         methods=["GET", "HEAD"],
     )

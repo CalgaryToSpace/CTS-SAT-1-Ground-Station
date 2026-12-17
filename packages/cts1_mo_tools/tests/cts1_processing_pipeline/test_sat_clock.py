@@ -21,7 +21,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets.pipeline impor
 )
 from polars.testing import assert_frame_equal
 
-# Just before a month boundary, for the incremental tests.
+# Just before a partition (day) boundary, for the incremental tests.
 _START = datetime(2026, 8, 31, 23, 55, tzinfo=UTC)
 # Nothing like `_START`: the result mustn't come from the ground's clock.
 _SAT_START = datetime(2026, 7, 30, 12, 0, tzinfo=UTC)
@@ -534,7 +534,7 @@ def test_carried_into_everything_decoded() -> None:
         pytest.param(
             [_decode(290_000, _other_hex())],
             [_decode(310_000, _beacon_hex(5_000))],
-            id="new_beacon_changes_previous_month",
+            id="new_beacon_changes_previous_partition",
         ),
         pytest.param(
             [
@@ -542,7 +542,7 @@ def test_carried_into_everything_decoded() -> None:
                 _decode(290_000, _other_hex()),
             ],
             [_decode(310_000, _other_hex(), observation_id=2)],
-            id="recomputing_needs_previous_months_beacons",
+            id="recomputing_needs_previous_partitions_beacons",
         ),
         pytest.param(
             [
@@ -556,12 +556,12 @@ def test_carried_into_everything_decoded() -> None:
         pytest.param(
             [_decode(290_000, _other_hex())],
             [_decode(310_000, _log_hex(5_000))],
-            id="new_log_changes_previous_month",
+            id="new_log_changes_previous_partition",
         ),
         pytest.param(
             [_decode(280_000, _log_hex(1_000)), _decode(290_000, _other_hex())],
             [_decode(310_000, _other_hex(), observation_id=2)],
-            id="recomputing_needs_previous_months_logs",
+            id="recomputing_needs_previous_partitions_logs",
         ),
     ],
 )
@@ -578,9 +578,9 @@ def test_incremental_run_matches_a_full_one(
     partitions.write_frame(pl.DataFrame(before).sort("received_at"), raw_path)
     step_2_pipeline.run(data_dir=incremental_dir)
     partitions.write_frame(
-        everything.filter(partitions.month_expr() == "2026-09-01"),
+        everything.filter(partitions.partition_expr() == "2026-09-01"),
         raw_path,
-        months={"2026-09-01"},
+        partitions={"2026-09-01"},
     )
     step_2_pipeline.run(data_dir=incremental_dir, incremental=True)
     partitions.write_frame(everything, full_dir / "raw_packets.parquet")
