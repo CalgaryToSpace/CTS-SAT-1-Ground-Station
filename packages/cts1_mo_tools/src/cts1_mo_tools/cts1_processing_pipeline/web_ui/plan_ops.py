@@ -1887,10 +1887,13 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
     return rows
 
 
-def parse_places(text: str) -> list[tuple[float, float, float]]:
+def parse_places(
+    text: str, problems: list[str] | None = None
+) -> list[tuple[float, float, float]]:
     """Places pasted one per line (from a spreadsheet, or typed): latitude,
     longitude and optional height (m), split by tabs, commas, semicolons or
-    spaces. Blank lines are skipped.
+    spaces. Blank lines are skipped. With `problems`, a bad line's message is
+    added to it and the line skipped, instead of raising.
 
     Raises:
         ValueError: On a line that isn't 2 or 3 numbers in range.
@@ -1909,7 +1912,10 @@ def parse_places(text: str) -> list[tuple[float, float, float]]:
             -90 <= nums[0] <= 90 and -180 <= nums[1] <= 180  # noqa: PLR2004
         ):
             msg = f"Line {n} isn't latitude, longitude[, height m]: {line.strip()!r}"
-            raise ValueError(msg)
+            if problems is None:
+                raise ValueError(msg)
+            problems.append(msg)
+            continue
         places.append((nums[0], nums[1], nums[2] if len(nums) == 3 else 0))  # noqa: PLR2004
     return places
 
@@ -1923,12 +1929,16 @@ def place_photo_rows(  # noqa: PLR0913
     tolerance_deg: float = 5,
     mode_lead_sec: float = 300,
     daily_folders: bool = False,
+    problems: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """A tracked photo of each of `places` (geodetic latitude, longitude,
-    height in m above the ellipsoid, and look angle off nadir), in the order
+    height in m above the ellipsoid, and look angle off nadir: negative looks
+    back after passing), in the order
     given: each planned (as `_place_photo_rows`) from after the one before's
     last command. With
-    `daily_folders`, as `region_photo_rows`.
+    `daily_folders`, as `region_photo_rows`. With `problems`, it gets one
+    entry per place: why it can't be planned ("" if it was), and those are
+    skipped instead of raising.
 
     Raises:
         ValueError: If there are no places, or the satellite never sees one.
@@ -1963,7 +1973,12 @@ def place_photo_rows(  # noqa: PLR0913
             )
         except ValueError as exc:
             msg = f"({lat:g}, {lon:g}): {exc}"
-            raise ValueError(msg) from exc
+            if problems is None:
+                raise ValueError(msg) from exc
+            problems.append(msg)
+        else:
+            if problems is not None:
+                problems.append("")
     if daily_folders:
         rows = _add_make_directory_rows(rows, timing.min_gap_sec)
     _check_tracking_rows(rows, timing.min_gap_sec)
@@ -1987,7 +2002,8 @@ def _place_photo_rows(  # noqa: PLR0913
     seen `look_angle_deg` off nadir -- larger shows more of Earth's curve, up
     to the horizon (~68 deg), past which there's space. On the first pass
     between `start` and `end` that gets within `tolerance_deg` of it (as the
-    satellite approaches), else the pass that gets closest. Point tracking
+    satellite approaches; if negative, as it recedes, looking back), else the
+    pass that gets closest. Point tracking
     starts `timing.mode_lead_sec` before the capture.
 
     Raises:
@@ -2010,9 +2026,10 @@ def _place_photo_rows(  # noqa: PLR0913
     for a, b in mpi_ops._mask_to_intervals(visible, times):  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
         ia, ib = times.index(a), times.index(b)
         closest = ia + int(np.argmin(off_nadir[ia : ib + 1]))
-        # While approaching: the sample nearest the asked-for angle.
-        i = ia + int(np.argmin(np.abs(off_nadir[ia : closest + 1] - look_angle_deg)))
-        miss = abs(float(off_nadir[i]) - look_angle_deg)
+        # Approaching (>= 0) or receding (< 0): the sample nearest the angle.
+        lo, hi = (ia, closest) if look_angle_deg >= 0 else (closest, ib)
+        i = lo + int(np.argmin(np.abs(off_nadir[lo : hi + 1] - abs(look_angle_deg))))
+        miss = abs(float(off_nadir[i]) - abs(look_angle_deg))
         if best is None or miss < best[0]:
             best = (miss, i)
         if miss <= tolerance_deg:
@@ -2033,7 +2050,7 @@ def _place_photo_rows(  # noqa: PLR0913
         about=(
             f"({latitude_deg:g}, {longitude_deg:g}"
             f"{f', {height_m:g} m' if height_m else ''}), "
-            f"{float(off_nadir[i]):.0f}° off-nadir, "
+            f"{'-' if look_angle_deg < 0 else ''}{float(off_nadir[i]):.0f}° off-nadir, "
             f"{_LIGHTING_NAMES[_camera_mode(sun_el)]} (Sun {sun_el:.0f}°)"
         ),
     )

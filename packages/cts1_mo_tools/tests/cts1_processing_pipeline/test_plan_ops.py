@@ -602,7 +602,7 @@ def test_place_photo_rows() -> None:
     _checked_tracking_rows(rows)
     assert len(rows) == 5  # Target, mode 7, setup, capture, mode 6.
     assert re.fullmatch(
-        r"Photo of \(53\.5, -113\.5\), \d+° off-nadir, (day|twilight|night) "
+        r"Photo of \(53\.5, -113\.5\), -?\d+° off-nadir, (day|twilight|night) "
         r"\(Sun -?\d+°\)",
         rows[3]["notes"],
     ), rows[3]["notes"]
@@ -626,6 +626,18 @@ def test_place_photo_rows() -> None:
             )
         )
         == 60
+    )
+    # Negative looks back: the same pass, after flying past.
+    back = place_photo_rows(
+        TLE.to_satkit(),
+        start,
+        start + timedelta(days=1),
+        places=[(53.5, -113.5, 0, -60)],
+    )
+    _checked_tracking_rows(back)
+    assert "-" in back[3]["notes"].split("° off-nadir")[0].split(", ")[-1]
+    assert parse_stored_time(back[3]["tsexec_start"]) > parse_stored_time(
+        rows[3]["tsexec_start"]
     )
     with pytest.raises(ValueError, match="never sees"):
         place_photo_rows(
@@ -660,6 +672,26 @@ def test_place_photo_rows_several() -> None:
     assert sum("fs_make_directory" in r["telecommand"] for r in rows) == 2
     with pytest.raises(ValueError, match="Line 2"):
         parse_places("1, 2\nlat, lon")
+    problems: list[str] = []
+    assert parse_places("1, 2\nlat, lon\n95, 0\n3, 4", problems) == [
+        (1, 2, 0),
+        (3, 4, 0),
+    ]
+    assert [p.split(" isn't")[0] for p in problems] == ["Line 2", "Line 3"]
+    # One unseen place doesn't stop the rest; its reason is kept in its place.
+    problems = []
+    rows = place_photo_rows(
+        TLE.to_satkit(),
+        start,
+        start + timedelta(hours=1),
+        places=[(53.5, -113.5, 0, 0), (-53.5, 66.5, 0, 0), (53.5, -113.5, 0, 0)],
+        problems=problems,
+    )
+    assert len(problems) == 3
+    assert sum("camera_capture" in r["telecommand"] for r in rows) == sum(
+        not p for p in problems
+    )
+    assert [bool(p) for p in problems] == [False, False, True], problems
     with pytest.raises(ValueError, match="No places"):
         place_photo_rows(TLE.to_satkit(), start, start, places=[])
 

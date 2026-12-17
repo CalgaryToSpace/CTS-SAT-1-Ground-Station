@@ -1394,7 +1394,7 @@ _PLACES_COLUMNS: Final = [
 # Compact outlined boxes, so they read as editable yet keep rows short.
 _LOOK_CELL_SLOT: Final = r"""
 <q-td :props="props">
-  <q-input outlined dense hide-bottom-space type="number" min="0" max="90"
+  <q-input outlined dense hide-bottom-space type="number" min="-90" max="90"
     debounce="600" input-class="text-right" suffix="°"
     style="width: 6.5rem; display: inline-block" :model-value="props.row.look"
     @update:model-value="v => $parent.$emit(
@@ -2004,7 +2004,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 ui.label(
                     "A tracked photo of each place, in order: on the first pass "
                     "(after the last place's) that sees it at about its forward "
-                    "off-nadir angle on approach (else the closest)."
+                    "off-nadir angle on approach, or after passing if negative "
+                    "(else the closest)."
                 ).classes("text-sm")
                 with ui.row().classes("w-full gap-4 no-wrap"):
                     places = (
@@ -2044,7 +2045,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         "camera/yyyy-mm-dd/ gets an fs_make_directory 5 s before "
                         "each of its first 3 photos"
                     )
-                places_error = ui.label().classes("text-sm text-negative")
+                places_error = ui.label().classes(
+                    "text-sm text-negative whitespace-pre-line"
+                )
                 place_table = (
                     ui.table(columns=_PLACES_COLUMNS, rows=[], row_key="n")
                     .classes("w-full")
@@ -2057,7 +2060,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     "off-nadir: the angle off straight down to aim for while "
                     "the satellite approaches the place (forward-looking): 0 "
                     f"= overhead, ~{pointing.horizon_off_nadir_deg(500):.0f} "
-                    "= the horizon (Earth's curve and space behind). Est. "
+                    "= the horizon (Earth's curve and space behind); negative "
+                    "looks back after it has flown past. Est. "
                     "off-nadir: what the planner's chosen pass gets (the "
                     "closest pass, if none gets within 5°). Brightness: auto "
                     "is by the Sun's elevation at the place (up = d, to -6° "
@@ -2229,6 +2233,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     daily_folders=photo_folder.value == "day",
                 )
             else:
+                if places_error.text:  # Not just the good lines.
+                    raise ValueError(places_error.text.splitlines()[0])
+                problems: list[str] = []
                 rows = await run.io_bound(
                     plan_ops.place_photo_rows,
                     tle,
@@ -2240,32 +2247,34 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     ],
                     mode_lead_sec=float(place_mode_lead.value or 0),
                     daily_folders=place_folder.value == "day",
+                    problems=problems,
                 )
-                captures = [
+                # One per planned place, in order. Each command ends
+                # ";<mode>)": show auto's, then override it.
+                captures = iter(
                     r
                     for r in rows or []
                     if r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX)
-                ]
-                # One per place, in order. Each command ends ";<mode>)": show
-                # auto's, then override it.
-                if len(captures) == len(place_table.rows):
-                    changed = False
-                    for c, p in zip(captures, place_table.rows, strict=True):
-                        # As _place_photo_rows' notes put it.
-                        got = re.search(r"(\d+)° off-nadir", c["notes"])
-                        shown = {
-                            "auto": c["telecommand"][-2],
-                            "at": c["tsexec_start"],
-                            "off_nadir": f"≈{got[1]}" if got else "",
-                        }
-                        changed |= any(p[k] != v for k, v in shown.items())
-                        p.update(shown)
-                        if p["brightness"] != "auto":
-                            c["telecommand"] = (
-                                f"{c['telecommand'][:-2]}{p['brightness']})"
-                            )
-                    if changed:  # Else leave be: a refresh closes an open edit.
-                        place_table.update()
+                )
+                changed = False
+                for problem, p in zip(problems, place_table.rows, strict=True):
+                    # The rest still fill in when one place can't be planned.
+                    c = None if problem else next(captures)
+                    # As _place_photo_rows' notes put it.
+                    got = re.search(r"(-?\d+)° off-nadir", c["notes"]) if c else None
+                    shown = {
+                        "auto": c["telecommand"][-2] if c else "?",
+                        "at": c["tsexec_start"] if c else problem.split("): ")[-1],
+                        "off_nadir": f"≈{got[1]}" if got else "",
+                    }
+                    changed |= any(p[k] != v for k, v in shown.items())
+                    p.update(shown)
+                    if c and p["brightness"] != "auto":
+                        c["telecommand"] = f"{c['telecommand'][:-2]}{p['brightness']})"
+                if changed:  # Else leave be: a refresh closes an open edit.
+                    place_table.update()
+                if bad := next((x for x in problems if x), None):
+                    raise ValueError(bad)  # Populate all or nothing, as before.
             return rows or []
 
         def _summary(rows: list[dict[str, Any]]) -> str:  # noqa: PLR0911 -- one per tab
@@ -2447,11 +2456,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
         """Look angle and brightness set per place, kept as the text's edited."""
 
         def _parse_places() -> None:
-            try:
-                parsed = plan_ops.parse_places(places.value or "")
-                places_error.text = ""
-            except ValueError as exc:
-                parsed, places_error.text = [], str(exc)
+            problems: list[str] = []  # Bad lines: the rest still fill the table.
+            parsed = plan_ops.parse_places(places.value or "", problems)
+            places_error.text = "\n".join(problems)
             place_table.rows = [
                 {
                     "n": n,
@@ -2474,7 +2481,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             v = e.args["v"]
             if e.args["field"] == "look":
                 try:
-                    v = min(max(float(v), 0), 90)
+                    v = min(max(float(v), -90), 90)
                 except (TypeError, ValueError):
                     v = 0
             row[e.args["field"]] = v
