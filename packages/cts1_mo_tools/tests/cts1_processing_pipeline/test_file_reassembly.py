@@ -15,15 +15,21 @@ from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import (
     ByteSegment,
     ByteStatus,
     ConflictPolicy,
+    ExpectedChecksums,
     ReassemblyResult,
     coverage_gutter_width_px,
     coverage_label_interval_rows,
     coverage_png_size,
     coverage_ruler_height_px,
+    crc16,
     detect_image,
     find_header_candidates,
+    parse_crc16_map,
+    parse_response_properties,
+    range_checksums,
     reassemble_bulk_chunks,
     render_coverage_png,
+    split_checksums,
 )
 from PIL import Image
 
@@ -101,7 +107,7 @@ def test_clean_contiguous_chunks_reassemble_exactly() -> None:
     assert result.sha256 == hashlib.sha256(b"AAAABBBBCC").hexdigest()
     # Three packets, but one run of good bytes -- the assessment is per byte,
     # and consecutive bytes of the same verdict collapse into one segment.
-    assert _segments(result) == [(0, 10, "Good")]
+    assert _segments(result) == [(0, 10, "Downlinked")]
     # Per-offset packet bookkeeping is still summarized alongside it.
     assert [o.offset for o in result.offsets] == [0, 4, 8]
     assert all(o.count == 1 for o in result.offsets)
@@ -136,7 +142,7 @@ def test_out_of_order_chunks_still_reassemble_correctly() -> None:
     )
     result = reassemble_bulk_chunks(df)
     assert result.data == b"AAAABBBBCC"
-    assert _segments(result) == [(0, 10, "Good")]
+    assert _segments(result) == [(0, 10, "Downlinked")]
 
 
 def test_gap_in_the_middle_is_reported_and_zero_filled() -> None:
@@ -155,7 +161,11 @@ def test_gap_in_the_middle_is_reported_and_zero_filled() -> None:
     assert result.covered_bytes == 8
     assert result.missing_bytes == 4
     assert result.span_bytes == 12
-    assert _segments(result) == [(0, 4, "Good"), (4, 8, "Missing"), (8, 12, "Good")]
+    assert _segments(result) == [
+        (0, 4, "Downlinked"),
+        (4, 8, "Missing"),
+        (8, 12, "Downlinked"),
+    ]
 
 
 def test_assessment_starts_at_byte_zero_when_the_first_chunk_is_missing() -> None:
@@ -169,7 +179,7 @@ def test_assessment_starts_at_byte_zero_when_the_first_chunk_is_missing() -> Non
     assert result.segments[0].status is ByteStatus.MISSING
     assert result.gaps == ((0, 4),)
     assert result.data == b"\x00\x00\x00\x00BBBB"
-    assert _segments(result) == [(0, 4, "Missing"), (4, 8, "Good")]
+    assert _segments(result) == [(0, 4, "Missing"), (4, 8, "Downlinked")]
 
 
 def test_segments_tile_the_whole_span_with_no_holes_or_repeats() -> None:
@@ -213,7 +223,7 @@ def test_duplicate_offset_with_agreeing_bytes_is_not_a_conflict() -> None:
     assert dup.consistent
     assert not result.has_conflicts
     assert result.is_complete
-    assert _segments(result) == [(0, 8, "Good")]
+    assert _segments(result) == [(0, 8, "Downlinked")]
     assert result.data == b"AAAABBBB"
 
 
@@ -232,7 +242,11 @@ def test_only_the_disagreeing_bytes_are_flagged_conflicting() -> None:
     assert result.conflict_bytes == 1
     assert result.good_bytes == 3
     assert result.conflict_ranges == ((2, 3),)
-    assert _segments(result) == [(0, 2, "Good"), (2, 3, "Conflicting"), (3, 4, "Good")]
+    assert _segments(result) == [
+        (0, 2, "Downlinked"),
+        (2, 3, "Conflicting"),
+        (3, 4, "Downlinked"),
+    ]
 
 
 def test_unaligned_overlap_between_different_offsets_is_assessed() -> None:
@@ -248,7 +262,11 @@ def test_unaligned_overlap_between_different_offsets_is_assessed() -> None:
     result = reassemble_bulk_chunks(df)
     assert not result.duplicates  # no offset repeats
     assert result.conflict_ranges == ((5, 6),)
-    assert _segments(result) == [(0, 5, "Good"), (5, 6, "Conflicting"), (6, 8, "Good")]
+    assert _segments(result) == [
+        (0, 5, "Downlinked"),
+        (5, 6, "Conflicting"),
+        (6, 8, "Downlinked"),
+    ]
 
 
 def test_conflicting_bytes_keep_the_file_from_being_complete() -> None:
@@ -325,7 +343,7 @@ def test_a_long_agreeing_run_between_conflicts_is_kept() -> None:
     result = reassemble_bulk_chunks(df)
     assert _segments(result) == [
         (0, 2, "Conflicting"),
-        (2, 2 + len(agreed), "Good"),
+        (2, 2 + len(agreed), "Downlinked"),
         (2 + len(agreed), 4 + len(agreed), "Conflicting"),
     ]
 
@@ -346,9 +364,9 @@ def test_absorption_needs_conflict_on_both_sides() -> None:
     result = reassemble_bulk_chunks(df)
     assert _segments(result) == [
         (0, 3, "Conflicting"),
-        (3, 4, "Good"),
+        (3, 4, "Downlinked"),
         (4, 8, "Missing"),
-        (8, 12, "Good"),
+        (8, 12, "Downlinked"),
     ]
 
 
@@ -446,7 +464,7 @@ def test_policy_resolves_each_byte_independently() -> None:
     result = reassemble_bulk_chunks(df, policy=ConflictPolicy.MOST_COMMON_THEN_EARLIEST)
     # Byte 0: unanimous "A". Byte 1: "Y" twice beats "X" once.
     assert result.data == b"AY"
-    assert _segments(result) == [(0, 1, "Good"), (1, 2, "Conflicting")]
+    assert _segments(result) == [(0, 1, "Downlinked"), (1, 2, "Conflicting")]
 
 
 def test_row_order_does_not_change_the_result() -> None:
@@ -544,8 +562,11 @@ def test_header_with_offset_and_length_is_parsed() -> None:
     (c,) = find_header_candidates(df)
     assert c.file == "mpi_data/2026-08-08.mpi"
     assert c.file_size == 1443001
+    # A v1/v2 header's plain `sha256` is of just `offset`..`offset + length`.
+    assert c.sha256 is None
     assert (
-        c.sha256 == "543751b0d1ade688fb6654eb5dd4b70f840ab9dcaa95f7c432cebcbc7b94eba4"
+        c.chunk_sha256
+        == "543751b0d1ade688fb6654eb5dd4b70f840ab9dcaa95f7c432cebcbc7b94eba4"
     )
     assert c.offset == 160485
     assert c.length == 1170
@@ -849,7 +870,7 @@ def test_copies_counted_per_segment() -> None:
     result = reassemble_bulk_chunks(df)
     # One `Good` run either way -- the copy count varies *within* it, which
     # is exactly what the min/max spread is for.
-    assert _segments(result) == [(0, 8, "Good")]
+    assert _segments(result) == [(0, 8, "Downlinked")]
     assert _copies(result) == [(1, 2)]
 
 
@@ -861,7 +882,11 @@ def test_missing_segment_has_zero_copies() -> None:
         ]
     )
     result = reassemble_bulk_chunks(df)
-    assert _segments(result) == [(0, 4, "Good"), (4, 8, "Missing"), (8, 12, "Good")]
+    assert _segments(result) == [
+        (0, 4, "Downlinked"),
+        (4, 8, "Missing"),
+        (8, 12, "Downlinked"),
+    ]
     assert _copies(result) == [(1, 1), (0, 0), (1, 1)]
 
 
@@ -888,7 +913,7 @@ def test_copies_span_partially_overlapping_chunks() -> None:
         ]
     )
     result = reassemble_bulk_chunks(df)
-    assert _segments(result) == [(0, 8, "Good")]
+    assert _segments(result) == [(0, 8, "Downlinked")]
     assert _copies(result) == [(1, 2)]
 
 
@@ -1002,3 +1027,193 @@ def test_v3_truncated_chunk_sha256_is_not_taken_as_the_file_hash() -> None:
     )
     (c,) = find_header_candidates(_tcmd_df([_tcmd_row(text=text, is_complete=False)]))
     assert c.sha256 is None
+
+
+@pytest.mark.parametrize(
+    ("properties", "expected"),
+    [
+        # v3 says which it sent.
+        ({"file_sha256": "f", "offset": 0, "length": 9, "file_size": 9}, ("f", None)),
+        ({"chunk_sha256": "c", "offset": 3, "length": 6, "file_size": 9}, (None, "c")),
+        # v1/v2's plain `sha256` is of the range: the file's only if that's it.
+        ({"sha256": "s", "offset": 0, "length": 9, "file_size": 9}, ("s", None)),
+        ({"sha256": "s", "offset": 0, "length": 5, "file_size": 9}, (None, "s")),
+        ({"sha256": "s", "offset": 4, "length": 5, "file_size": 9}, (None, "s")),
+        # No range (file maps, MPI analyses): the whole file.
+        ({"sha256": "s", "file_size": 9}, ("s", None)),
+        # ADCS: always the whole file.
+        (
+            {
+                "action": ADCS_SD_FILE_BLOB_ACTION,
+                "sha256": "s",
+                "offset": 4,
+                "length": 5,
+            },
+            ("s", None),
+        ),
+    ],
+)
+def test_split_checksums(
+    properties: dict[str, Any], expected: tuple[str | None, str | None]
+) -> None:
+    assert split_checksums(properties, "sha256") == expected
+    # CRC16s work the same way.
+    crc16s = {k.replace("sha256", "crc16"): v for k, v in properties.items()}
+    assert split_checksums(crc16s, "crc16") == expected
+
+
+def test_expected_checksums_check() -> None:
+    data = bytes(range(100))
+
+    def sha(b: bytes) -> str:
+        return hashlib.sha256(b).hexdigest()
+
+    def check(file: list[str], ranges: list[tuple[int, int, str, str]]) -> object:
+        return ExpectedChecksums(file, ranges).check(data)
+
+    assert check([], []) is None
+    assert check([sha(data)], []) is True
+    assert check(["0" * 64], []) is False
+    # A whole-file hash wins over ranges.
+    assert check([sha(data)], [(0, 10, "sha256", "0" * 64)]) is True
+    halves = [(0, 60, "sha256", sha(data[:60])), (40, 100, "sha256", sha(data[40:]))]
+    assert check([], halves) is True
+    assert check([], halves[:1]) is None  # not covered
+    # One stale hash for a range is fine if another for it matches.
+    assert check([], [(0, 60, "sha256", "0" * 64), *halves]) is True
+    assert check([], [(0, 60, "sha256", "0" * 64), halves[1]]) is False
+    # CRC16s don't count, right or wrong.
+    assert check([], [(0, 100, "crc16", f"0x{crc16(data):04x}")]) is None
+    assert check([], [*halves, (0, 100, "crc16", "0x0000")]) is True
+
+
+def test_crc16_is_the_satellites() -> None:
+    # The firmware's per-byte update (`get_file_map_blob_main.c`), from 0.
+    def firmware(data: bytes) -> int:
+        crc = 0
+        for b in data:
+            crc = ((crc >> 8) | (crc << 8)) & 0xFFFF
+            crc ^= b
+            crc ^= (crc & 0xFF) >> 4
+            crc ^= (crc << 12) & 0xFFFF
+            crc ^= ((crc & 0xFF) << 5) & 0xFFFF
+        return crc
+
+    data = bytes(range(256)) * 3
+    assert crc16(data) == firmware(data)
+
+
+_FILE_MAP = (
+    '{"action":"get_file_map_v1","file":"f","sha256":"00","crc16":"0x0000",'
+    '"size":250,"null_ranges":[],"null_range_count":0,'
+    '"crc16_map":{"0":"0x0001","100":"0x0002","200":"0x0003"}}'
+)
+# Its chunks at the blob's default size (1,600 / 16): 0..1,500.
+_DEFAULT_FILE_MAP = (
+    '"crc16_map":{' + ",".join(f'"{i * 100}":"0x{i:04x}"' for i in range(16)) + "}}"
+)
+
+
+def test_parse_crc16_map() -> None:
+    assert parse_crc16_map(_FILE_MAP, 250) == [
+        (0, 100, 1),
+        (100, 200, 2),
+        (200, 250, 3),
+    ]
+    # A lost entry doesn't stretch the one before it.
+    lost = _DEFAULT_FILE_MAP.replace('"200":"0x0002",', "?" * 15)
+    chunks = parse_crc16_map(lost, 1600)
+    assert (100, 200, 1) in chunks
+    assert (300, 400, 3) in chunks
+    assert len(chunks) == 15
+    # Cut off mid-entry: the cut one is dropped.
+    assert parse_crc16_map(_FILE_MAP[:-12], 250) == [(0, 100, 1), (100, 200, 2)]
+    # One entry: only the whole file if the map closed after it.
+    one = '"crc16_map":{"0":"0x0001"}}'
+    assert parse_crc16_map(one, 250) == [(0, 250, 1)]
+    assert parse_crc16_map(one[:-2], 250) == []
+    assert parse_crc16_map(_FILE_MAP, None) == []
+
+
+def test_confirmed_ranges() -> None:
+    data = bytes(range(100))
+    segments = [
+        ByteSegment(0, 60, ByteStatus.GOOD, 1, 1),
+        ByteSegment(60, 70, ByteStatus.MISSING, 0, 0),
+        ByteSegment(70, 100, ByteStatus.GOOD, 1, 1),
+    ]
+
+    def crc(start: int, end: int) -> tuple[int, int, str, str]:
+        return (start, end, "crc16", f"0x{crc16(data[start:end]):04x}")
+
+    ranges = [
+        crc(0, 20),
+        crc(20, 40),  # merged with the one before; overlaps the SHA-256...
+        (30, 60, "sha256", hashlib.sha256(data[30:60]).hexdigest()),
+        crc(45, 55),  # ...as does this, wholly: SHA-256 wins both
+        crc(50, 80),  # has missing bytes: not verified
+        (70, 90, "crc16", "0x0000"),  # wrong
+        crc(90, 100),
+    ]
+    expected = ExpectedChecksums([], ranges)
+    assert expected.confirmed_ranges(data, segments) == [
+        (0, 30, "crc16"),
+        (30, 60, "sha256"),
+        (90, 100, "crc16"),
+    ]
+    # Verified: all of it.
+    whole = ExpectedChecksums([hashlib.sha256(data).hexdigest()], [])
+    assert whole.confirmed_ranges(data, segments) == [(0, 100, "sha256")]
+
+
+_V3_CHUNK_HEADER = (
+    '{"action":"bulk_downlink_start_v3","file":"f","file_size":9,"offset":3,'
+    '"length":4,"chunk_sha256":"' + "AB" * 32 + '","chunk_crc16":"0x12"}'
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # v3 chunk: both of its range; normalized.
+        (
+            _V3_CHUNK_HEADER,
+            [(3, 7, "sha256", "ab" * 32), (3, 7, "crc16", "0x0012")],
+        ),
+        # Whole-file CRC16 (ADCS, v3 file_, file map) covers the file; a
+        # whole-file SHA-256 isn't a range checksum.
+        (
+            '{"action":"adcs_get_latest_sd_file_blob","file":"f","file_size":9,'
+            '"crc16":"0xab","sha256":"' + "0" * 64 + '"}',
+            [(0, 9, "crc16", "0x00ab")],
+        ),
+        (
+            '{"action":"get_file_map_v1","file":"f","sha256":"' + "0" * 64 + '",'
+            '"crc16":"0x0001","size":9,"crc16_map":{"0":"0x0002","5":"0x0003"}}',
+            [
+                (0, 9, "crc16", "0x0001"),
+                (0, 5, "crc16", "0x0002"),
+                (5, 9, "crc16", "0x0003"),
+            ],
+        ),
+        # A truncated hash or garbled CRC is dropped.
+        (
+            '{"action":"bulk_downlink_start_v3","file":"f","file_size":9,'
+            '"offset":3,"length":4,"chunk_sha256":"abcd","chunk_crc16":"0x??"}',
+            [],
+        ),
+    ],
+)
+def test_range_checksums(text: str, expected: list[tuple[int, int, str, str]]) -> None:
+    properties, _ = parse_response_properties(text)
+    size = properties.get("file_size", properties.get("size"))
+    assert range_checksums(text, properties, size) == expected
+
+
+def test_cut_off_number_is_dropped() -> None:
+    # Seen in flight: a lost frame right after "length":3511 of 35119.
+    properties, whole = parse_response_properties(
+        '{"file":"f","file_size":35119,"offset":0,"length":3511' + "?" * 30
+    )
+    assert not whole
+    assert properties == {"file": "f", "file_size": 35119, "offset": 0}

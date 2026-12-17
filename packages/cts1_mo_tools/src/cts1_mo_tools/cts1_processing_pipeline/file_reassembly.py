@@ -86,6 +86,7 @@ __all__ = [
     "render_coverage_png",
 ]
 
+import binascii
 import hashlib
 import heapq
 import io
@@ -95,7 +96,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import cache
 from itertools import pairwise
-from math import ceil
+from math import ceil, gcd
 from typing import TYPE_CHECKING, Any, cast
 
 import orjson
@@ -105,6 +106,7 @@ from cts1_mo_tools.cts1_decode_satnogs_packets import BULK_DOWNLINK_MAX_DATA
 from cts1_mo_tools.cts1_picam_to_jpg import parse_picam_ascii_to_jpg_bytes
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from datetime import datetime
 
     import polars as pl
@@ -129,7 +131,7 @@ class ByteStatus(StrEnum):
     """The verdict on one byte (or, in a `ByteSegment`, one run of bytes)."""
 
     MISSING = "Missing"
-    GOOD = "Good"
+    GOOD = "Downlinked"  # arrived, every copy agreeing
     CONFLICTING = "Conflicting"
 
 
@@ -314,6 +316,105 @@ class ReassemblyResult:
         of which changes the hash).
         """
         return hashlib.sha256(self.data).hexdigest()
+
+
+# A checksum the satellite sent of `[start, end)` of a file: `kind` is
+# "sha256" (64 lowercase hex chars) or "crc16" ("0x" + 4 lowercase hex chars,
+# see `crc16`). See `range_checksums`.
+RangeChecksum = tuple[int, int, str, str]
+
+
+def checksum_matches(kind: str, value: str, data: bytes) -> bool:
+    """Whether `data` has the `RangeChecksum` `kind`/`value`."""
+    if kind == "sha256":
+        return hashlib.sha256(data).hexdigest() == value
+    return f"0x{crc16(data):04x}" == value
+
+
+@dataclass(slots=True, frozen=True)
+class ExpectedChecksums:
+    """Every checksum the satellite reported for a file: its whole-file
+    SHA-256s, and `RangeChecksum`s of parts of it (or all of it, for CRC16s).
+    """
+
+    file: list[str]
+    ranges: list[RangeChecksum]
+
+    def check(self, data: bytes) -> bool | None:
+        """Whether `data` is the file the satellite hashed: against the
+        whole-file SHA-256s if any, else every range's SHA-256 (a range
+        passes if it matches any SHA-256 reported for it). None if there's
+        nothing to check against, or the ranges all match but don't cover
+        `data`. CRC16s are too weak to count.
+        """
+        if self.file:
+            return hashlib.sha256(data).hexdigest() in self.file
+        passed: dict[tuple[int, int], bool] = {}
+        for start, end, kind, value in self.ranges:
+            if kind == "sha256":
+                passed[start, end] = passed.get((start, end), False) or (
+                    checksum_matches(kind, value, data[start:end])
+                )
+        if not passed:
+            return None
+        if not all(passed.values()):
+            return False
+        reach = 0
+        for start, end in sorted(passed):
+            if start > reach:
+                break
+            reach = max(reach, end)
+        return True if reach >= len(data) else None
+
+    def confirmed_ranges(
+        self, data: bytes, segments: Sequence[ByteSegment]
+    ) -> list[tuple[int, int, str]]:
+        """The `[start, end)` ranges of `data` a satellite checksum vouches
+        for, and its kind: all of it by "sha256" if `check` passes, else
+        every range whose bytes all arrived good, and match -- merged per
+        kind, sorted, and "sha256" wherever both are (it's the stronger).
+        """
+        if self.check(data):
+            return [(0, len(data), "sha256")]
+        good = [(s.start, s.end) for s in segments if s.status is ByteStatus.GOOD]
+        by_kind: dict[str, list[tuple[int, int]]] = {"sha256": [], "crc16": []}
+        for start, end, kind, value in sorted(self.ranges):
+            if (
+                start < end
+                and any(a <= start and end <= b for a, b in good)
+                and checksum_matches(kind, value, data[start:end])
+            ):
+                merged = by_kind[kind]
+                if merged and start <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+                else:
+                    merged.append((start, end))
+        crc16_only = [
+            piece
+            for crc_range in by_kind["crc16"]
+            for piece in _subtract(crc_range, by_kind["sha256"])
+        ]
+        return sorted(
+            [(a, b, "sha256") for a, b in by_kind["sha256"]]
+            + [(a, b, "crc16") for a, b in crc16_only]
+        )
+
+
+def _subtract(
+    span: tuple[int, int], holes: list[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """What's left of `span` outside the sorted, disjoint `holes`."""
+    start, end = span
+    pieces: list[tuple[int, int]] = []
+    for a, b in holes:
+        if a > start:
+            pieces.append((start, min(a, end)))
+        start = max(start, b)
+        if start >= end:
+            break
+    if start < end:
+        pieces.append((start, end))
+    return [(a, b) for a, b in pieces if a < b]
 
 
 @dataclass(slots=True, frozen=True)
@@ -708,7 +809,10 @@ _COVERAGE_PALETTE = (
     # Ruler ink: a dark grey, reading as labelling rather than data against
     # the page's own background, which shows through the transparent margins.
     (0x61, 0x61, 0x61),
+    (0x1B, 0x5E, 0x20),  # verified by SHA-256: Quasar "green-10"
+    (0x00, 0x79, 0x6B),  # verified by CRC16: Quasar "teal-8"
 )
+_COVERAGE_VERIFIED_INDEX = {"sha256": 5, "crc16": 6}
 
 
 def coverage_label_interval_rows(row_count: int) -> int:
@@ -814,7 +918,10 @@ def _draw_coverage_rulers(
 
 
 def render_coverage_png(
-    result: ReassemblyResult, *, row_width_bytes: int = COVERAGE_ROW_WIDTH_BYTES
+    result: ReassemblyResult,
+    *,
+    row_width_bytes: int = COVERAGE_ROW_WIDTH_BYTES,
+    verified: Sequence[tuple[int, int, str]] = (),
 ) -> bytes:
     """A one-pixel-per-byte PNG of `result`'s per-byte assessment: green
     where the byte is good, red where it's missing, yellow where it arrived
@@ -822,6 +929,10 @@ def render_coverage_png(
     inset by the two rulers `_draw_coverage_rulers` draws around it. The
     caller (the web UI) displays it at its natural size, one byte per screen
     pixel, so the image's own dimensions are the on-screen ones.
+
+    `verified` `[start, end, kind)` ranges (see
+    `ExpectedChecksums.confirmed_ranges`) are drawn dark green ("sha256") or
+    teal ("crc16").
 
     Returns a 1x1 (single good-color pixel) PNG if `result` is empty, rather
     than a 0-byte image some browsers may refuse to render.
@@ -836,6 +947,11 @@ def render_coverage_png(
     for segment in result.segments:
         index = _COVERAGE_STATUS_INDEX[segment.status]
         pixels[segment.start : segment.end] = bytes([index]) * segment.length
+    for start, end, kind in verified:
+        end = min(end, span)  # noqa: PLW2901
+        if start < end:
+            index = _COVERAGE_VERIFIED_INDEX[kind]
+            pixels[start:end] = bytes([index]) * (end - start)
 
     remainder = span % row_width_bytes
     if remainder:
@@ -858,6 +974,50 @@ def render_coverage_png(
     return _encode_coverage_png(image)
 
 
+# -- Satellite checksums of parts of a file ----------------------------------
+
+_CRC16_MAP_RE = re.compile(r'"crc16_map"\s*:\s*\{([^}]*)(\})?')
+_CRC16_MAP_ENTRY_RE = re.compile(r'"(\d+)"\s*:\s*"0x([0-9a-fA-F]{4})"')
+
+
+def crc16(data: bytes) -> int:
+    """The satellite's file CRC16 (ADCS ICD `CRC_Calc()`, as `get_file_map_v1`
+    and the ADCS/v3 downlink headers send): CRC-16/XMODEM, i.e. `crc_hqx`
+    from 0.
+    """
+    return binascii.crc_hqx(data, 0)
+
+
+def parse_crc16_map(text: str, size: int | None) -> list[tuple[int, int, int]]:
+    """`(start, end, crc16)` of each chunk in a `get_file_map_v1` response's
+    `crc16_map` (`{"<start>":"0x<crc16>",...}`, chunks running to the next
+    start, the last to `size`).
+
+    Salvaged from broken JSON like `parse_response_properties`: a response
+    can be cut off at the end of its buffer, or lose a frame to `?`s. Chunks
+    are all one size: the gcd of the gaps between surviving starts, so a lost
+    entry doesn't stretch the one before it -- unless every other one is
+    lost, and then a too-long chunk just won't match its CRC16. With only one
+    entry, it can only be trusted as the whole file if the map closes right after it.
+    """
+    if size is None or (m := _CRC16_MAP_RE.search(text)) is None:
+        return []
+    entries = sorted(
+        (int(start), int(crc, 16))
+        for start, crc in _CRC16_MAP_ENTRY_RE.findall(m.group(1))
+    )
+    starts = [start for start, _ in entries]
+    if len(entries) > 1:
+        step = gcd(*(b - a for a, b in pairwise(starts)))
+    elif starts == [0] and m.group(2):
+        step = size
+    else:
+        return []
+    return [
+        (start, min(start + step, size), crc) for start, crc in entries if start < size
+    ]
+
+
 # -- Header candidates --------------------------------------------------------
 
 # Deliberately not *only* a JSON parser: a response with a frame that never
@@ -866,24 +1026,19 @@ def render_coverage_png(
 # mid-key, or over the closing brace. So each `"key": value` pair is pulled
 # out independently, and a broken one just comes back missing rather than
 # failing the whole parse. Only string/number/bool/null values are matched,
-# which is all a file descriptor carries.
+# which is all a file descriptor carries. A number has to be followed by
+# what ends it: `"length":3511???` is a cut-off number, not 3511.
 _JSON_PAIR_RE = re.compile(
     r'"([A-Za-z0-9_]+)"\s*:\s*'
-    r'("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)'
+    r'("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?=\s*[,}\]])'
+    r"|true|false|null)"
 )
 # A whole-file hash cut off before its closing quote (by a missing frame) is
 # still worth a prefix match, so it gets its own unterminated-string pattern.
-# The leading quote keeps it from matching `"chunk_sha256"`.
-_SHA256_PREFIX_RE = re.compile(r'"((?:file_)?sha256)"\s*:\s*"([0-9a-fA-F]+)')
+_SHA256_PREFIX_RE = re.compile(r'"((?:file_|chunk_)?sha256)"\s*:\s*"([0-9a-fA-F]+)')
 
-# Keys holding the whole file's hash/CRC, most preferred first. Newer actions
-# (e.g. `bulk_downlink_start_v3_blob`) send `file_sha256`/`file_crc16`
-# alongside `chunk_sha256`/`chunk_crc16` for just the requested
-# `offset`/`length` range. The `chunk_` values describe one piece rather than
-# the reassembled file, so they're left in `properties` only. Older actions
-# send the whole-file values as plain `sha256`/`crc16`.
-_FILE_SHA256_KEYS = ("file_sha256", "sha256")
-_FILE_CRC16_KEYS = ("file_crc16", "crc16")
+_FULL_SHA256_RE = re.compile(rf"[0-9a-fA-F]{{{SHA256_HEX_LEN}}}")
+FILE_MAP_ACTION = "get_file_map"
 
 # The response to this action carries a `datetime` property: the ADCS's own
 # last-modified timestamp for the file (UTC), which the older
@@ -920,17 +1075,81 @@ def _str_or_none(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _first_str(properties: dict[str, Any], keys: tuple[str, ...]) -> str | None:
-    """The first of `keys` in `properties` that holds a string, if any."""
-    for key in keys:
-        if (value := _str_or_none(properties.get(key))) is not None:
-            return value
-    return None
-
-
 def _int_or_none(value: object) -> int | None:
     # `bool` is an `int` subclass, but `"file_size": true` is not a size.
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def split_checksums(
+    properties: dict[str, Any], kind: str
+) -> tuple[str | None, str | None]:
+    """A response's (whole-file, chunk) `kind` ("sha256" or "crc16"), as sent
+    (not validated).
+
+    `bulk_downlink_start_v3` says which it sent: `file_<kind>`, or
+    `chunk_<kind>` for just its `offset`/`length` range. Older downlink
+    headers (`bulk_downlink_start_blob`, v1/v2) send a plain `sha256` of that
+    same range, so a plain one is the whole file's only when the range is the
+    whole file (or there's no range, as with file maps and MPI analyses) --
+    except an ADCS file header's, which is always the whole file's.
+    """
+    whole = _str_or_none(properties.get(f"file_{kind}"))
+    chunk = _str_or_none(properties.get(f"chunk_{kind}"))
+    plain = _str_or_none(properties.get(kind))
+    if plain is not None:
+        action = _str_or_none(properties.get("action")) or ""
+        offset = _int_or_none(properties.get("offset"))
+        length = _int_or_none(properties.get("length"))
+        size = _int_or_none(properties.get("file_size"))
+        if action.startswith(ADCS_SD_FILE_BLOB_ACTION) or (
+            offset in (0, None) and (length is None or length == size)
+        ):
+            whole = whole or plain
+        else:
+            chunk = chunk or plain
+    return whole, chunk
+
+
+def _normal_checksum(kind: str, value: str) -> str | None:
+    """`value` as a `RangeChecksum` holds it, or None if it's garbled."""
+    if kind == "sha256":
+        return value.lower() if _FULL_SHA256_RE.fullmatch(value) else None
+    try:
+        crc = int(value, 16)
+    except ValueError:
+        return None
+    return f"0x{crc:04x}" if 0 <= crc <= 0xFFFF else None  # noqa: PLR2004
+
+
+def range_checksums(
+    text: str, properties: dict[str, Any], file_size: int | None
+) -> list[RangeChecksum]:
+    """Every checksum of a byte range in one response (`properties` as
+    `parse_response_properties` gave them from `text`): its `chunk_` (or
+    range-only plain, see `split_checksums`) SHA-256/CRC16 over its
+    `offset`/`length`, its whole-file CRC16 over `[0, file_size)`, and a
+    file map's `crc16_map` chunks. Not a whole-file SHA-256: that's what a
+    file is verified by, so it's kept apart.
+    """
+    offset = _int_or_none(properties.get("offset"))
+    length = _int_or_none(properties.get("length"))
+    found: list[tuple[int, int, str, str]] = []
+    for kind in ("sha256", "crc16"):
+        whole, chunk = split_checksums(properties, kind)
+        if chunk is not None and offset is not None and length is not None:
+            found.append((offset, offset + length, kind, chunk))
+        if kind == "crc16" and whole is not None and file_size is not None:
+            found.append((0, file_size, kind, whole))
+    if (_str_or_none(properties.get("action")) or "").startswith(FILE_MAP_ACTION):
+        found += [
+            (start, end, "crc16", f"0x{crc:04x}")
+            for start, end, crc in parse_crc16_map(text, file_size)
+        ]
+    return [
+        (start, end, kind, normal)
+        for start, end, kind, value in found
+        if (normal := _normal_checksum(kind, value)) is not None
+    ]
 
 
 @dataclass(slots=True, frozen=True)
@@ -952,9 +1171,10 @@ class BulkHeaderCandidate:
     action: str | None
     file: str | None
     file_size: int | None
-    # Whole-file hash/CRC: `file_sha256`/`file_crc16` if sent, else the plain
-    # `sha256`/`crc16` of older actions (never the `chunk_` variants).
+    # Whole-file hash and CRC (see `split_checksums`).
     sha256: str | None
+    # The hash of just `offset`..`offset + length`, when that's not the file.
+    chunk_sha256: str | None
     crc16: str | None
     offset: int | None
     length: int | None
@@ -970,7 +1190,7 @@ class BulkHeaderCandidate:
 # Responses to these actions mention a `file`/`file_size` but describe
 # something other than a bulk downlink (MPI analysis results, file listings),
 # so they're never header candidates.
-_NON_HEADER_ACTION_PREFIXES = ("analyze_mpi_data", "get_file_map")
+_NON_HEADER_ACTION_PREFIXES = ("analyze_mpi_data", FILE_MAP_ACTION)
 
 
 def _looks_like_file_descriptor(properties: dict[str, Any]) -> bool:
@@ -1011,7 +1231,7 @@ def find_header_candidates(
             continue
 
         action = _str_or_none(properties.get("action"))
-        sha256 = _first_str(properties, _FILE_SHA256_KEYS)
+        sha256, chunk_sha256 = split_checksums(properties, "sha256")
         candidates.append(
             BulkHeaderCandidate(
                 received_at=received_at,
@@ -1020,7 +1240,8 @@ def find_header_candidates(
                 file=_str_or_none(properties.get("file")),
                 file_size=_int_or_none(properties.get("file_size")),
                 sha256=sha256.lower() if sha256 else None,
-                crc16=_first_str(properties, _FILE_CRC16_KEYS),
+                chunk_sha256=chunk_sha256.lower() if chunk_sha256 else None,
+                crc16=split_checksums(properties, "crc16")[0],
                 offset=_int_or_none(properties.get("offset")),
                 length=_int_or_none(properties.get("length")),
                 adcs_modified_timestamp_utc=(

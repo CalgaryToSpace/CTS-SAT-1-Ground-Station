@@ -102,6 +102,8 @@ from cts1_mo_tools.cts1_processing_pipeline.file_metadata import (
 from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import (
     SHA256_HEX_LEN,
     parse_response_properties,
+    range_checksums,
+    split_checksums,
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses import (
     pipeline as step_5_pipeline,
@@ -182,7 +184,10 @@ _MENTIONS_SCHEMA = {
     "tcmd_sent_at": pl.Datetime("us", "UTC"),
     "file_size": pl.Int64,
     "sha256": pl.String,  # lowercase; whole-file only, never a chunk's
-    "crc16": pl.String,
+    "crc16": pl.String,  # whole-file only, as sent
+    # JSON array of [start, end, kind, value]: every SHA-256/CRC16 of a byte
+    # range (`file_reassembly.range_checksums`); null if none.
+    "range_checksums": pl.String,
     # For an ADCS file header: when the ADCS last modified the file. For an
     # MPI analysis: when the file's recording started.
     "file_timestamp": pl.Datetime("us", "UTC"),
@@ -213,6 +218,9 @@ _FILES_SCHEMA = {
     "file_sizes_seen": pl.String,  # JSON array, ascending
     "sha256": pl.String,  # from the latest mention with one
     "sha256s_seen": pl.String,  # JSON array
+    # JSON array of every distinct [start, end, kind, value] in `mentions`'
+    # `range_checksums`.
+    "range_checksums_seen": pl.String,
     "file_timestamp": pl.Datetime("us", "UTC"),  # from the latest mention with one
     "sources": pl.String,  # JSON array of `MentionSource`s
     "mention_count": pl.Int64,
@@ -263,12 +271,10 @@ def _str_or_none(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _whole_sha256(properties: dict[str, Any]) -> str | None:
-    """The whole file's SHA-256 (never a `chunk_sha256`), if it's all there."""
-    for key in ("file_sha256", "sha256"):
-        value = _str_or_none(properties.get(key))
-        if value is not None and _SHA256_RE.fullmatch(value):
-            return value.lower()
+def _full_sha256(value: str | None) -> str | None:
+    """`value`, lowercased, if it's a whole (untruncated) SHA-256."""
+    if value is not None and _SHA256_RE.fullmatch(value):
+        return value.lower()
     return None
 
 
@@ -363,15 +369,13 @@ def _action_mention(text: str, base: dict[str, Any]) -> dict[str, Any] | None:
     path = normalize_path(file)
     if path is None:
         return None
-    crc16 = _str_or_none(properties.get("file_crc16")) or _str_or_none(
-        properties.get("crc16")
-    )
     file_size = (
         _int_or_none(properties.get("file_size"))
         if "file_size" in properties
         else _int_or_none(properties.get("size"))
     )
     source = _source_of(action)
+    checksums = range_checksums(text, properties, file_size)
     downlink: dict[str, Any] = {}
     if source in DOWNLINK_HEADER_SOURCES:
         offset = _int_or_none(properties.get("offset")) or 0
@@ -388,8 +392,9 @@ def _action_mention(text: str, base: dict[str, Any]) -> dict[str, Any] | None:
             "source": source.value,
             "action": action,
             "file_size": file_size,
-            "sha256": _whole_sha256(properties),
-            "crc16": crc16,
+            "sha256": _full_sha256(split_checksums(properties, "sha256")[0]),
+            "crc16": split_checksums(properties, "crc16")[0],
+            "range_checksums": _json_list(checksums) if checksums else None,
             "file_timestamp": _file_timestamp(source, properties),
         }
     )
@@ -537,6 +542,15 @@ def summarize_satellite_files(mentions: pl.DataFrame) -> pl.DataFrame:
                 "file_sizes_seen": _json_list(sorted(set(sizes.to_list()))),
                 "sha256": sha256s[-1] if len(sha256s) else None,
                 "sha256s_seen": _json_list(list(dict.fromkeys(sha256s.to_list()))),
+                "range_checksums_seen": _json_list(
+                    list(
+                        dict.fromkeys(
+                            tuple(checksum)
+                            for checksums in group["range_checksums"].drop_nulls()
+                            for checksum in orjson.loads(checksums)
+                        )
+                    )
+                ),
                 "file_timestamp": timestamps[-1] if len(timestamps) else None,
                 "sources": _json_list(sorted(set(group["source"].to_list()))),
                 "mention_count": group.height,

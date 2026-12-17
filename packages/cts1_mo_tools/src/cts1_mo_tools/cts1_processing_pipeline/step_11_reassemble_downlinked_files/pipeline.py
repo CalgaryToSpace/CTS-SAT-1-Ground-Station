@@ -39,6 +39,12 @@ chunks in its range until its downlink would have finished at
 sent again by a time-tagged telecommand whose header nobody heard. A beacon
 saying nothing is downlinking doesn't stop that: seen in flight while a
 file's chunks were coming down. Otherwise the chunk is `unattributed`.
+But a chunk fitting two different files' headers' timing at once, or
+attributed any way but its own header's timing while headers for two or
+more files were sent within `ALTERNATING_WINDOW` of it, is `ambiguous`:
+discarded (never filled into a gap either), unless its file only matches
+the satellite's SHA-256 with it (`ambiguous_verified`). And a chunk running
+past the biggest its file was ever reported to be is `unattributed`.
 
 Consecutive chunks of one file, with no gap over `DOWNLINK_GAP`, no new
 header in between, and starting within `DOWNLINK_RESTART` of each other
@@ -82,7 +88,9 @@ All the kept chunks of a file -- over every downlink of it -- are
 reassembled together
 (`file_reassembly.reassemble_bulk_chunks`, judging every byte good, missing
 or conflicting), padded with missing bytes out to its known size, and
-checked against every SHA-256 the satellite reported for it
+checked against every SHA-256 the satellite reported for it -- the
+whole file's, else every range's it reported (`ExpectedChecksums.check`) --
+and which bytes any checksum vouches for found (`confirmed_ranges`)
 (`downlinked_files.parquet`, with the bytes themselves). Chunks of no
 named file -- a prefix matching no known path, or unattributed and not
 rescued -- are left out of both outputs. Every file step 10 knows of but that
@@ -149,6 +157,8 @@ from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import (
     ByteSegment,
     ByteStatus,
     DetectedImage,
+    ExpectedChecksums,
+    RangeChecksum,
     detect_image,
     reassemble_bulk_chunks,
 )
@@ -188,6 +198,19 @@ DOWNLINK_RATE_SLACK = 0.25
 # same file sent again by a telecommand whose header was never heard.
 MIN_DOWNLINK_BYTES_PER_SEC = 500
 HEADER_MARGIN = timedelta(minutes=2)
+# Downlinks of different files alternating (headers for two or more files
+# within this either side of a chunk) leave anything but a chunk's own
+# header's timing unreliable: a beacon may still name the last file, or
+# another file's header may have been lost. So a chunk attributed any other
+# way in such a window -- or fitting two files' headers' timing at once --
+# is `ambiguous`, and left out unless it's what verifies its file: seen in
+# flight, another image's first chunk attributed both ways, while two
+# files' headers alternated every 15-45 s. Measured on 2026-05..12 against
+# verified files' bytes: 0 (ties only) / 1 / 2 / 5 min make 369 / 1,427 /
+# 2,964 / 5,695 chunks ambiguous, of which 1 / 61 / 218 / 612 were wrong
+# and 8 / 22 / 75 / 464 can't be judged (their file isn't verified); 2 min
+# is the least that leaves no wrong chunk conflicting in a file.
+ALTERNATING_WINDOW = timedelta(minutes=2)
 # Live beacons come every ~10 s during a pass; this spans a few lost ones.
 # Stored ones fill in between.
 BEACON_CONTEXT = timedelta(minutes=2)
@@ -234,6 +257,11 @@ class Attribution(StrEnum):
     BEACON = "beacon"
     NEXT_BEACON = "next_beacon"
     UNATTRIBUTED = "unattributed"
+    # Could be either of two files' -- see `ALTERNATING_WINDOW`. Discarded,
+    # unless its file only matches the satellite's SHA-256 with it, when it's
+    # `ambiguous_verified` (see `_settle_ambiguous`).
+    AMBIGUOUS = "ambiguous"
+    AMBIGUOUS_VERIFIED = "ambiguous_verified"
     # Unattributed, then taken into a file's gaps by `rescue_nearby_chunks`.
     TIME_WINDOW = "time_window"
 
@@ -286,8 +314,14 @@ _FILES_SCHEMA = {
     "is_complete": pl.Boolean,
     "sha256": pl.String,  # of `data`, as reassembled
     "expected_sha256s": pl.String,  # JSON array, from the satellite
-    # True: complete and matches one of `expected_sha256s`; False: complete
-    # and matches none; null: incomplete, or no hash to check against.
+    # JSON array of [start, end, kind, value]: SHA-256s/CRC16s of ranges of
+    # the file (see `file_reassembly.range_checksums`), from the satellite.
+    "expected_range_checksums": pl.String,
+    # Null if any bytes are missing; else `ExpectedChecksums.check` -- True:
+    # matches a
+    # reported whole-file SHA-256 (or, with none, every range's SHA-256,
+    # covering it all); False: doesn't; null: nothing (or not all of it) to
+    # check against.
     "sha256_verified": pl.Boolean,
     "first_downlinked_at": pl.Datetime("us", "UTC"),
     "last_downlinked_at": pl.Datetime("us", "UTC"),
@@ -299,6 +333,10 @@ _FILES_SCHEMA = {
     # JSON array of [start, end, status, min_copies, max_copies] runs
     # tiling `data` -- status "G"ood, "M"issing or "C"onflicting.
     "segments": pl.String,
+    # JSON array of [start, end, "sha256" | "crc16"]: downlinked bytes a
+    # satellite checksum matches -- the whole file by "sha256" once verified,
+    # else every matching range checksum, "sha256" where both match.
+    "confirmed_ranges": pl.String,
     "content_kind": pl.String,  # "image", "text" or "binary"
     "preview_media_type": pl.String,
     "preview_label": pl.String,
@@ -505,6 +543,10 @@ def attribute_chunks(
     )
     joined = joined.with_columns(
         _from_header=latest_fits | (use_previous & _header_fits("ph")),
+        # Fits two different files' headers at once.
+        _tied=latest_fits
+        & _header_fits("ph")
+        & pl.col("h_path").ne_missing(pl.col("ph_path")),
         **{
             c: pl.when(use_previous).then(pl.col(f"p{c}")).otherwise(pl.col(c))
             for c in header_columns
@@ -549,6 +591,21 @@ def attribute_chunks(
         pl.col("nb_prefix").is_not_null()
         & (pl.col("hn_at").is_null() | (pl.col("nb_at") < pl.col("hn_at")))
     ).fill_null(value=False)
+    alternating = (
+        chunks.select("packet_id", "sent_at")
+        .join_where(
+            headers.select("h_at", "h_path"),
+            pl.col("h_at") >= pl.col("sent_at") - ALTERNATING_WINDOW,
+            pl.col("h_at") <= pl.col("sent_at") + ALTERNATING_WINDOW,
+        )
+        .group_by("packet_id")
+        .agg(_alternating=pl.col("h_path").n_unique() > 1)
+    )
+    joined = joined.join(alternating, on="packet_id", how="left").with_columns(
+        pl.col("_alternating").fill_null(value=False)
+    )
+    # What an `ambiguous` chunk would otherwise be: still tied to that file,
+    # for `_settle_ambiguous` to keep only if it's what verifies it.
     attribution = (
         pl.when(pl.col("_from_header") | header_window_applies)
         .then(pl.lit(Attribution.HEADER.value))
@@ -558,20 +615,33 @@ def attribute_chunks(
         .then(pl.lit(Attribution.NEXT_BEACON.value))
         .otherwise(pl.lit(Attribution.UNATTRIBUTED.value))
     )
+    ambiguous = pl.col("_tied") | (
+        pl.col("_alternating")
+        & ~pl.col("_from_header")
+        & (header_window_applies | beacon_applies | next_beacon_applies)
+    )
     attributed = (
-        joined.with_columns(attribution=attribution)
+        joined.with_columns(_by=attribution, _ambiguous=ambiguous)
         .with_columns(
-            path_sha256_prefix=pl.when(
-                pl.col("attribution") == Attribution.HEADER.value
-            )
+            path_sha256_prefix=pl.when(pl.col("_by") == Attribution.HEADER.value)
             .then(pl.col("h_prefix"))
-            .when(pl.col("attribution") == Attribution.BEACON.value)
+            .when(pl.col("_by") == Attribution.BEACON.value)
             .then(pl.col("b_prefix"))
-            .when(pl.col("attribution") == Attribution.NEXT_BEACON.value)
+            .when(pl.col("_by") == Attribution.NEXT_BEACON.value)
             .then(pl.col("nb_prefix")),
+            attribution=pl.when("_ambiguous")
+            .then(pl.lit(Attribution.AMBIGUOUS.value))
+            .otherwise("_by"),
         )
         .drop(
-            "_lead", "_h", "_from_header", "hn_at", *(f"p{c}" for c in header_columns)
+            "_ambiguous",
+            "_lead",
+            "_h",
+            "_from_header",
+            "_tied",
+            "_alternating",
+            "hn_at",
+            *(f"p{c}" for c in header_columns),
         )
     )
 
@@ -582,11 +652,39 @@ def attribute_chunks(
         right_on="prefix",
         how="left",
     ).with_columns(
-        file_path=pl.when(pl.col("attribution") == Attribution.HEADER.value)
+        file_path=pl.when(pl.col("_by") == Attribution.HEADER.value)
         .then(pl.col("h_path"))
         .otherwise(pl.col("prefix_path"))
     )
-    return _assign_downlinks(attributed.drop("prefix_path"))
+    # A chunk running past the biggest its file was ever reported to be is
+    # some other file's: `unattributed`, for `rescue_nearby_chunks` to place.
+    # Seen in flight: an image's next beacon taking the tail of a file twice
+    # its size, downlinked right after it.
+    max_sizes = files.select(
+        "file_path",
+        _max_size=pl.col("file_sizes_seen")
+        .str.json_decode(pl.List(pl.Int64))
+        .list.max(),
+    )
+    past_end = (
+        pl.col("bulk_file_offset") + pl.col("bulk_data_len") > pl.col("_max_size")
+    ).fill_null(value=False)
+    attributed = (
+        attributed.join(max_sizes, on="file_path", how="left")
+        .with_columns(_past_end=past_end)
+        .with_columns(
+            attribution=pl.when("_past_end")
+            .then(pl.lit(Attribution.UNATTRIBUTED.value))
+            .otherwise("attribution"),
+            **{
+                c: pl.when("_past_end").then(None).otherwise(c)
+                for c in ("file_path", "path_sha256_prefix")
+            },
+        )
+    )
+    return _assign_downlinks(
+        attributed.drop("prefix_path", "_by", "_max_size", "_past_end")
+    )
 
 
 def _assign_downlinks(attributed: pl.DataFrame) -> pl.DataFrame:
@@ -795,27 +893,26 @@ class _FileClusters:
 
 def _file_size_and_sha256s(
     file_key: str, chunks: pl.DataFrame, known: dict[str, dict[str, Any]]
-) -> tuple[int | None, list[str]]:
-    """A file's size as last reported, and every whole-file SHA-256 the
-    satellite reported for it -- from step 10, and the headers it came
-    down under.
+) -> tuple[int | None, ExpectedChecksums]:
+    """A file's size as last reported, and every checksum the satellite
+    reported for it -- from step 10, and the headers it came down under
+    (only those naming it: another chunk's `h_*` is some other file's).
     """
     row = known.get(file_key) or {}
-    header_sizes = chunks.filter(pl.col("attribution") == Attribution.HEADER.value)[
-        "h_file_size"
-    ].drop_nulls()
+    own = chunks.filter(pl.col("attribution") == Attribution.HEADER.value)
+    header_sizes = own["h_file_size"].drop_nulls()
     file_size = row.get("file_size") or (
         header_sizes[-1] if len(header_sizes) else None
     )
-    sha256s = list(
-        dict.fromkeys(
-            [
-                *cast("list[str]", orjson.loads(row.get("sha256s_seen") or "[]")),
-                *chunks["h_sha256"].drop_nulls().to_list(),
-            ]
-        )
-    )
-    return file_size, sha256s
+    sha256s = [
+        *cast("list[str]", orjson.loads(row.get("sha256s_seen") or "[]")),
+        *own["h_sha256"].drop_nulls().to_list(),
+    ]
+    ranges = [
+        cast("RangeChecksum", tuple(checksum))
+        for checksum in orjson.loads(row.get("range_checksums_seen") or "[]")
+    ]
+    return file_size, ExpectedChecksums(list(dict.fromkeys(sha256s)), ranges)
 
 
 def reject_inconsistent_downlinks(
@@ -828,6 +925,7 @@ def reject_inconsistent_downlinks(
     schema = {"downlink_index": pl.Int64, "rejected_reason": pl.String}
     if attributed.is_empty():
         return pl.DataFrame(schema=schema)
+    attributed = attributed.filter(pl.col("attribution") != Attribution.AMBIGUOUS.value)
 
     known = {row["file_path"]: row for row in files.iter_rows(named=True)}
     attributed = attributed.filter(
@@ -842,7 +940,7 @@ def reject_inconsistent_downlinks(
     # verified files become what the rest are checked against.
     for (file_key,), chunks in attributed.group_by("file_key"):
         key = cast("str", file_key)
-        file_size, sha256s = _file_size_and_sha256s(key, chunks, known)
+        file_size, expected = _file_size_and_sha256s(key, chunks, known)
         downlinks = [
             _DownlinkBytes.of(cast("int", index), group)
             for (index,), group in chunks.group_by("downlink_index")
@@ -850,11 +948,7 @@ def reject_inconsistent_downlinks(
         clusters = _consistent_clusters(downlinks)
         datas = [_cluster_data(cluster, file_size) for cluster in clusters]
         verified_at = next(
-            (
-                i
-                for i, data in enumerate(datas)
-                if hashlib.sha256(data).hexdigest() in sha256s
-            ),
+            (i for i, data in enumerate(datas) if expected.check(data) is True),
             None,
         )
         if verified_at is not None:
@@ -947,17 +1041,17 @@ class _FileBytes:
             self.data, self.covered = trial_data, trial_covered
         return fills
 
-    @property
-    def sha256_if_complete(self) -> str | None:
-        """The hash of the whole file, once every byte of it is known."""
+    def check(self, expected: ExpectedChecksums) -> bool | None:
+        """`expected.check` of the whole file, once every byte of it is known."""
         if self.size is None or not self.covered[: self.size].all():
             return None
-        return hashlib.sha256(self.data[: self.size].tobytes()).hexdigest()
+        return expected.check(self.data[: self.size].tobytes())
 
 
 def rescue_nearby_chunks(attributed: pl.DataFrame, files: pl.DataFrame) -> pl.DataFrame:
     """Fill files' gaps with unattributed chunks received near their
-    downlinks -- see the module docstring.
+    downlinks -- see the module docstring -- then settle `ambiguous` ones
+    (`_settle_ambiguous`).
 
     `attributed` is `attribute_chunks`' output with `rejected_reason` joined
     on (see `reject_inconsistent_downlinks`). Returns it with every rescued
@@ -965,11 +1059,64 @@ def rescue_nearby_chunks(attributed: pl.DataFrame, files: pl.DataFrame) -> pl.Da
     `file_key`/`file_path`/`path_sha256_prefix`, and a `downlink_index` of
     its own per (file, unattributed downlink it came from).
     """
+    return _settle_ambiguous(_rescue(attributed, files), files)
+
+
+def _settle_ambiguous(attributed: pl.DataFrame, files: pl.DataFrame) -> pl.DataFrame:
+    """Keep a file's `ambiguous` chunks (as `ambiguous_verified`) only if
+    it matches the satellite's SHA-256 with them and not without; else
+    discard them (no `file_path`, so in no file).
+    """
+    if attributed.is_empty():
+        return attributed
+    is_ambiguous = pl.col("attribution") == Attribution.AMBIGUOUS.value
+    usable = (
+        pl.col("rejected_reason").is_null()
+        & pl.col("file_path").is_not_null()
+        & (
+            pl.col("bulk_file_offset") + pl.col("bulk_data_len")
+            <= MAX_REASSEMBLY_SPAN_BYTES
+        )
+    )
+    known = {row["file_path"]: row for row in files.iter_rows(named=True)}
+    keep: list[str] = []
+    for key in attributed.filter(is_ambiguous & usable)["file_key"].unique():
+        mine = attributed.filter((pl.col("file_key") == key) & usable)
+        firm = mine.filter(~is_ambiguous)
+        size, expected = _file_size_and_sha256s(key, mine, known)
+
+        def verifies(chunks: pl.DataFrame, size: int | None = size) -> bool:
+            if chunks.is_empty():
+                return False
+            data = reassemble_bulk_chunks(chunks).data
+            if size is not None:
+                data = data[:size].ljust(size, b"\0")
+            return expected.check(data) is True  # noqa: B023 -- used right here
+
+        if not verifies(firm) and verifies(mine):
+            keep.append(key)
+    kept = is_ambiguous & pl.col("file_key").is_in(keep)
+    dropped = is_ambiguous & ~kept
+    return attributed.with_columns(
+        attribution=pl.when(kept)
+        .then(pl.lit(Attribution.AMBIGUOUS_VERIFIED.value))
+        .otherwise("attribution"),
+        file_path=pl.when(dropped).then(None).otherwise("file_path"),
+        path_sha256_prefix=pl.when(dropped).then(None).otherwise("path_sha256_prefix"),
+    )
+
+
+def _rescue(attributed: pl.DataFrame, files: pl.DataFrame) -> pl.DataFrame:
+    """`rescue_nearby_chunks`' gap filling."""
     if attributed.is_empty():
         return attributed
 
     is_named = ~pl.col("file_key").str.starts_with(UNIDENTIFIED_KEY_PREFIX)
-    kept = attributed.filter(is_named & pl.col("rejected_reason").is_null())
+    kept = attributed.filter(
+        is_named
+        & pl.col("rejected_reason").is_null()
+        & (pl.col("attribution") != Attribution.AMBIGUOUS.value)
+    )
     loose = attributed.filter(pl.col("attribution") == Attribution.UNATTRIBUTED.value)
     if kept.is_empty() or loose.is_empty():
         return attributed
@@ -1030,7 +1177,7 @@ def rescue_nearby_chunks(attributed: pl.DataFrame, files: pl.DataFrame) -> pl.Da
     for (target,), offered in candidates.group_by("_target"):
         key = cast("str", target)
         mine = kept.filter(pl.col("file_key") == key)
-        size, sha256s = _file_size_and_sha256s(key, mine, known)
+        size, expected = _file_size_and_sha256s(key, mine, known)
         groups: list[pl.DataFrame] = [
             group.sort("sent_at")
             for _, group in offered.sort("_away").group_by(
@@ -1042,15 +1189,14 @@ def rescue_nearby_chunks(attributed: pl.DataFrame, files: pl.DataFrame) -> pl.Da
 
         file_bytes = _FileBytes.of(mine, size)
         taken = [g for g in same_epoch if file_bytes.try_add(g)]
-        completed = file_bytes.sha256_if_complete
-        if completed is not None and sha256s and completed not in sha256s:
+        if file_bytes.check(expected) is False:
             logger.info(
                 f"Not rescuing chunks into {key}: they'd complete it with the "
                 "wrong SHA-256."
             )
             taken, file_bytes = [], _FileBytes.of(mine, size)
         across = [g for g in across_header if file_bytes.try_add(g)]
-        if across and file_bytes.sha256_if_complete in sha256s:
+        if across and file_bytes.check(expected) is True:
             taken += across
         if not taken:
             continue
@@ -1200,8 +1346,12 @@ def _reassemble_one(
     good = sum(s.length for s in segments if s.status is ByteStatus.GOOD)
     missing = sum(s.length for s in segments if s.status is ByteStatus.MISSING)
     conflicting = sum(s.length for s in segments if s.status is ByteStatus.CONFLICTING)
-    is_complete = bool(data) and good == len(data)
     reassembled = hashlib.sha256(data).hexdigest()
+    # With every byte here, the satellite's SHA-256 settles any conflicts:
+    # matching it, the copies `reassemble_bulk_chunks` chose were right.
+    sha256_verified = expected.check(data) if data and not missing else None
+    is_complete = bool(data) and (good == len(data) or sha256_verified is True)
+    confirmed = expected.confirmed_ranges(data, segments)
 
     image = _detect_preview(file_key, data)
     file_path = cast("str | None", all_chunks["file_path"].drop_nulls().first())
@@ -1222,10 +1372,9 @@ def _reassemble_one(
         "received_fraction": (good + conflicting) / len(data) if data else 0.0,
         "is_complete": is_complete,
         "sha256": reassembled,
-        "expected_sha256s": orjson.dumps(expected).decode(),
-        "sha256_verified": (reassembled in expected)
-        if is_complete and expected
-        else None,
+        "expected_sha256s": orjson.dumps(expected.file).decode(),
+        "expected_range_checksums": orjson.dumps(expected.ranges).decode(),
+        "sha256_verified": sha256_verified,
         "first_downlinked_at": chunks["received_at"].min(),
         "last_downlinked_at": chunks["received_at"].max(),
         "downlink_count": chunks["downlink_index"].n_unique(),
@@ -1236,6 +1385,7 @@ def _reassemble_one(
             (chunks["attribution"] == Attribution.TIME_WINDOW.value).sum()
         ),
         "segments": encode_segments(segments),
+        "confirmed_ranges": orjson.dumps(confirmed).decode(),
         "content_kind": "image" if image else _content_kind(data, segments),
         "preview_media_type": image.media_type if image else None,
         "preview_label": image.label if image else None,
@@ -1283,6 +1433,7 @@ def reassemble_downlinked_files(
         _file_timestamp=pl.col("file_timestamp"),
         _prefix=pl.col("path_sha256_prefix"),
         _sha256s=pl.col("sha256s_seen"),
+        _range_checksums=pl.col("range_checksums_seen"),
     )
     never = pl.col("file_key").is_null()  # in step 10, but never downlinked
     return (
@@ -1295,6 +1446,9 @@ def reassemble_downlinked_files(
             expected_sha256s=pl.when(never)
             .then(pl.col("_sha256s").fill_null("[]"))
             .otherwise("expected_sha256s"),
+            expected_range_checksums=pl.when(never)
+            .then(pl.col("_range_checksums").fill_null("[]"))
+            .otherwise("expected_range_checksums"),
             **{
                 name: pl.when(never).then(0).otherwise(name)
                 for name in (

@@ -37,10 +37,12 @@ from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import (
     ByteStatus,
     ConflictPolicy,
     DetectedImage,
+    ExpectedChecksums,
     ReassemblyResult,
     coverage_png_size,
     detect_image,
     find_header_candidates,
+    range_checksums,
     reassemble_bulk_chunks,
     render_coverage_png,
 )
@@ -57,7 +59,7 @@ from .layout import page_shell
 from .preview_image_route import preview_image_url
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from nicegui import events
 
@@ -383,10 +385,13 @@ def _build_segments_table(result: ReassemblyResult) -> Callable[[], None]:
 # immediately spends. `image-rendering: pixelated` stays on so a browser
 # zoom (or a HiDPI display's own scaling) shows hard block edges instead of
 # blurring bytes into each other.
-def coverage_map(result: ReassemblyResult) -> None:
-    """A byte-coverage map: one pixel per byte, green if good, red if
-    missing, yellow if conflicting (received with multiple disagreeing
-    values), `COVERAGE_ROW_WIDTH_BYTES` bytes per row.
+def coverage_map(
+    result: ReassemblyResult, verified: Sequence[tuple[int, int, str]] = ()
+) -> None:
+    """A byte-coverage map: one pixel per byte, green if downlinked (dark
+    green or teal if in `verified`, by a satellite SHA-256 or CRC16), red if
+    missing, yellow if conflicting (received with multiple disagreeing values),
+    `COVERAGE_ROW_WIDTH_BYTES` bytes per row.
 
     Both rulers -- packet boundaries across the top, byte offsets down the
     left -- are drawn into the PNG by `render_coverage_png` rather than
@@ -397,7 +402,7 @@ def coverage_map(result: ReassemblyResult) -> None:
     if result.span_bytes == 0:
         return
     data_uri = "data:image/png;base64," + base64.b64encode(
-        render_coverage_png(result)
+        render_coverage_png(result, verified=verified)
     ).decode("ascii")
     width_px, height_px = coverage_png_size(result)
     with ui.row().classes("w-full overflow-x-auto"):
@@ -411,12 +416,15 @@ def coverage_map(result: ReassemblyResult) -> None:
             "offset within a row, ticked once per packet. Left: byte offset of "
             "the row."
         )
-        for status, label in (
-            (ByteStatus.GOOD, "good"),
-            (ByteStatus.MISSING, "missing (needs re-downlink)"),
-            (ByteStatus.CONFLICTING, "conflicting (multiple values)"),
-        ):
-            color_class = _STATUS_TEXT_CLASS[status]
+        kinds = {kind for _, _, kind in verified}
+        legend = [
+            *([("text-green-10", "verified by SHA-256")] if "sha256" in kinds else []),
+            *([("text-teal-8", "verified by CRC16")] if "crc16" in kinds else []),
+            ("text-positive", "downlinked"),
+            ("text-negative", "missing (needs re-downlink)"),
+            ("text-warning", "conflicting (multiple values)"),
+        ]
+        for color_class, label in legend:
             with ui.row().classes("items-center gap-1"):
                 ui.icon("square", color=color_class.removeprefix("text-")).classes(
                     "text-xs"
@@ -427,13 +435,28 @@ def coverage_map(result: ReassemblyResult) -> None:
 PARTIAL_FILENAME_SUFFIX = "_partial"
 
 
-def _full_sha256s(candidates: list[BulkHeaderCandidate]) -> set[str]:
-    """Every distinct untruncated SHA-256 among the header candidates."""
-    return {
-        c.sha256
-        for c in candidates
-        if c.sha256 is not None and len(c.sha256) == SHA256_HEX_LEN
-    }
+def _expected_checksums(candidates: list[BulkHeaderCandidate]) -> ExpectedChecksums:
+    """Every distinct untruncated whole-file SHA-256 among the header
+    candidates, and every checksum of a range of the file they sent.
+    """
+    return ExpectedChecksums(
+        list(
+            dict.fromkeys(
+                c.sha256
+                for c in candidates
+                if c.sha256 is not None and len(c.sha256) == SHA256_HEX_LEN
+            )
+        ),
+        list(
+            dict.fromkeys(
+                checksum
+                for c in candidates
+                for checksum in range_checksums(
+                    c.raw_text, dict(c.properties), c.file_size
+                )
+            )
+        ),
+    )
 
 
 def _partial_reason(
@@ -447,7 +470,7 @@ def _partial_reason(
     Ordered worst-first, so the reason shown is the one worth acting on:
     bytes that never arrived, then bytes that arrived disagreeing, then the
     two checks that only a header can provide (the assembled span being the
-    wrong size, and the hash matching none of the candidates' full SHA-256s).
+    wrong size, and the hash not matching the candidates' full SHA-256s).
     Anything but None gets `PARTIAL_FILENAME_SUFFIX` appended to the
     exported file's stem, so a
     half-assembled file can't be mistaken for the real thing later just
@@ -458,7 +481,11 @@ def _partial_reason(
         return "nothing was assembled"
     if not result.is_gapless:
         return f"{plural(result.missing_bytes, 'byte')} never arrived"
-    if result.has_conflicts:
+    # Unless the satellite's SHA-256 says the copies chosen were right.
+    if (
+        result.has_conflicts
+        and _expected_checksums(candidates).check(result.data) is not True
+    ):
         return (
             f"{plural(result.conflict_bytes, 'byte')} arrived with conflicting values"
         )
@@ -471,9 +498,8 @@ def _partial_reason(
             f"the header's file_size ({header.file_size:,} bytes) doesn't match "
             f"the {plural(result.span_bytes, 'byte')} assembled"
         )
-    full_hashes = _full_sha256s(candidates)
-    if full_hashes and result.sha256 not in full_hashes:
-        return "the SHA-256 doesn't match any header's"
+    if _expected_checksums(candidates).check(result.data) is False:
+        return "the SHA-256 doesn't match the headers'"
     return None
 
 
@@ -536,7 +562,7 @@ def _verification_section(
                 "Matches a header candidate's truncated SHA-256 (longest: "
                 f"{max(map(len, prefix_matches))}/{SHA256_HEX_LEN} hex chars)."
             ).classes("text-positive")
-    else:
+    elif hashes:
         with ui.row().classes("items-center gap-2"):
             ui.icon("error", color="negative")
             ui.label(
@@ -544,6 +570,36 @@ def _verification_section(
                 f"{plural(len(hashes), 'distinct header SHA-256')} in the selected "
                 "range(s)."
             ).classes("text-negative")
+    else:
+        # No whole-file hash: fall back on the headers' chunk hashes, if any.
+        expected = _expected_checksums(candidates)
+        icon, color, text = {
+            True: ("check_circle", "positive", "Matches every header's chunk SHA-256."),
+            False: (
+                "error",
+                "negative",
+                "Does NOT match the chunk SHA-256 of every header in the "
+                "selected range(s).",
+            ),
+            None: (
+                (
+                    "warning",
+                    "warning",
+                    "Matches every header's chunk SHA-256, but "
+                    "they don't cover the whole file.",
+                )
+                if any(kind == "sha256" for _, _, kind, _ in expected.ranges)
+                else (
+                    "warning",
+                    "warning",
+                    "No header in the selected range(s) reported a SHA-256 -- "
+                    "nothing to check against.",
+                )
+            ),
+        }[expected.check(result.data)]
+        with ui.row().classes("items-center gap-2"):
+            ui.icon(icon, color=color)
+            ui.label(text).classes(f"text-{color}")
 
     if partial_reason is None:
         with ui.row().classes("items-center gap-2"):
@@ -878,7 +934,8 @@ def _header_candidates_table(
             "file": group.file or "",
             "file_size": f"{group.file_size:,}" if group.file_size is not None else "",
             "crc16": group.crc16 or "",
-            "sha256": group.sha256 or "",
+            "sha256": group.sha256
+            or (f"chunk: {h}" if (h := group.members[0].chunk_sha256) else ""),
             "adcs_modified_timestamp_utc": group.adcs_modified_timestamp_utc or "",
             "byte_range": byte_range.label() if byte_range is not None else "",
             "byte_range_is_whole_file": (
