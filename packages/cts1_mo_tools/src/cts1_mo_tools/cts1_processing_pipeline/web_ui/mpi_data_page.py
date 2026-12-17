@@ -22,7 +22,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
 from typing import TYPE_CHECKING, Any, cast
 
-import fracturedjson
 import polars as pl
 from fastapi import FastAPI, HTTPException, Response
 from nicegui import run, ui
@@ -50,6 +49,7 @@ from .attitude_sparkline import attitude_sparkline_svg
 from .charts import collection_timeline_option
 from .layout import page_shell
 from .mpi_strip_view import DEFAULT_INTENSITY_MODE, collection_key, vis_page_url
+from .pretty_json import pretty_json
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -340,7 +340,8 @@ def _analysis_details(analysis: dict[str, Any]) -> None:
             ).classes("w-full").props("dense flat")
         else:
             ui.code(
-                fracturedjson.dumps(signals, indent=2, line_length=60), language="json"
+                pretty_json(signals),
+                language="json",
             ).classes("w-full")
 
 

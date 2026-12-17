@@ -21,7 +21,6 @@ from datetime import UTC, datetime
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
 from typing import TYPE_CHECKING
 
-import fracturedjson
 import orjson
 import polars as pl
 from nicegui import run, ui
@@ -33,6 +32,7 @@ from cts1_mo_tools.plural import plural
 
 from . import packet_browser
 from .layout import page_shell
+from .pretty_json import pretty_json
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -164,7 +164,7 @@ def _pretty_json(value: object) -> str | None:
     if not isinstance(value, str) or not value.startswith(("[", "{")):
         return None
     try:
-        return fracturedjson.dumps(orjson.loads(value), indent=2, line_length=60)
+        return pretty_json(orjson.loads(value))
     except ValueError:
         return None
 
@@ -478,7 +478,7 @@ def build_packet_browser_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
                         "JSON",
                         icon="content_copy",
                         on_click=lambda: _copy_to_clipboard(
-                            fracturedjson.dumps(present, indent=2, line_length=60),
+                            pretty_json(present),
                             what="row as JSON",
                         ),
                     ).props("flat dense").tooltip("Copy every field as JSON")
