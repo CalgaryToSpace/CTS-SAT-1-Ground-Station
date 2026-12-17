@@ -1900,7 +1900,9 @@ def parse_places(text: str) -> list[tuple[float, float, float]]:
         if not line.strip():
             continue
         try:
-            nums = [float(x) for x in re.split(r"[\s,;]+", line.strip())]
+            # U+2212 MINUS SIGN, as copied from e.g. Wikipedia coordinates.
+            ascii_line = line.strip().replace("\u2212", "-")
+            nums = [float(x) for x in re.split(r"[\s,;]+", ascii_line)]
         except ValueError:
             nums = []
         if len(nums) not in {2, 3} or not (
