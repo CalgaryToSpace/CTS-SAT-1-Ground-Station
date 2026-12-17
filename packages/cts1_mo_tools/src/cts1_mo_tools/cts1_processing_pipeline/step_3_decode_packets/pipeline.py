@@ -16,10 +16,10 @@ packet's type. A packet whose bytes don't decode at all (too short, unknown
 type) still gets a row, just with the decoded columns left null rather than
 being dropped.
 
-Like step 2, this is parquet-in-parquet-out (no database involved), month
+Like step 2, this is parquet-in-parquet-out (no database involved), partition
 partitioned (see `partitions`), and runs either in full or incrementally:
 a packet's decoded fields depend on nothing but its own row, so an
-incremental run (`run(incremental=True)`) only re-decodes the months of
+incremental run (`run(incremental=True)`) only re-decodes the partitions of
 step 2's output that changed since the last run.
 """
 
@@ -127,34 +127,36 @@ def compute_decoded_packets(distinct_packets: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def _run_incremental(in_path: Path, out_path: Path, changed_months: set[str]) -> bool:
-    """Re-decode just `changed_months`, returning False (having written
+def _run_incremental(
+    in_path: Path, out_path: Path, changed_partitions: set[str]
+) -> bool:
+    """Re-decode just `changed_partitions`, returning False (having written
     nothing) if they don't come out with the rest of the output's schema --
     only possible when `decode_to_df` has grown a column `DECODED_SCHEMA`
-    doesn't list yet. Every month's file must share one schema, so then the
+    doesn't list yet. Every partition's file must share one schema, so then the
     whole output is rebuilt."""
-    out_files = partitions.month_files(out_path)
+    out_files = partitions.partition_files(out_path)
     if not out_files:
         return False
     schema = pl.Schema(pl.read_parquet_schema(next(iter(out_files.values()))))
-    in_files = partitions.month_files(in_path)
-    months: list[pl.DataFrame] = []
-    for month in sorted(changed_months & set(in_files)):
-        decoded = compute_decoded_packets(pl.read_parquet(in_files[month]))
+    in_files = partitions.partition_files(in_path)
+    decoded_parts: list[pl.DataFrame] = []
+    for partition in sorted(changed_partitions & set(in_files)):
+        decoded = compute_decoded_packets(pl.read_parquet(in_files[partition]))
         if decoded.schema != schema:
-            logger.info(f"Month {month} doesn't fit the existing schema")
+            logger.info(f"Partition {partition} doesn't fit the existing schema")
             return False
-        months.append(decoded)
+        decoded_parts.append(decoded)
     partitions.write_frame(
-        pl.concat(months) if months else pl.DataFrame(schema=schema),
+        pl.concat(decoded_parts) if decoded_parts else pl.DataFrame(schema=schema),
         out_path,
-        months=changed_months,
+        partitions=changed_partitions,
         row_group_size=ROW_GROUP_SIZE,
     )
-    rows = sum(month.height for month in months)
+    rows = sum(part.height for part in decoded_parts)
     logger.info(
-        f"Done. Re-decoded {plural(rows, 'packet')} of changed month(s) "
-        f"{sorted(changed_months)}, written to {out_path}."
+        f"Done. Re-decoded {plural(rows, 'packet')} of changed partition(s) "
+        f"{sorted(changed_partitions)}, written to {out_path}."
     )
     return True
 
@@ -166,9 +168,9 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR, incremental: bool = False) -> None
     2 writes it) and writes the result back into the same directory --
     parquet-in-parquet-out, no database involved.
 
-    With `incremental`, only the months step 2 changed since the last run
+    With `incremental`, only the partitions step 2 changed since the last run
     are re-decoded -- falling back to a full run when that's not possible
-    (see `partitions.changed_input_months` and `_run_incremental`).
+    (see `partitions.changed_input_partitions` and `_run_incremental`).
     """
     distinct_packets_path = data_dir / step_2_pipeline.OUTPUT_FILENAME
     if not distinct_packets_path.exists():
@@ -177,15 +179,15 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR, incremental: bool = False) -> None
 
     out_path = data_dir / OUTPUT_FILENAME
     input_signatures = partitions.signatures(distinct_packets_path)
-    changed_months = (
-        partitions.changed_input_months(out_path, input_signatures)
+    changed_partitions = (
+        partitions.changed_input_partitions(out_path, input_signatures)
         if incremental
         else None
     )
-    if changed_months is not None and not changed_months:
+    if changed_partitions is not None and not changed_partitions:
         logger.info("Done. No distinct packets changed since the last run.")
-    elif changed_months is None or not _run_incremental(
-        distinct_packets_path, out_path, changed_months
+    elif changed_partitions is None or not _run_incremental(
+        distinct_packets_path, out_path, changed_partitions
     ):
         _run_full(distinct_packets_path, out_path)
     partitions.write_state(out_path, input_signatures)

@@ -127,9 +127,9 @@ web UI as two containers sharing that directory.
 
 ### Partitioned outputs and incremental runs
 
-* `raw_packets.parquet`, `distinct_packets_over_time.parquet` and `everything_decoded.parquet` are directories holding one file per UTC month of `received_at` (e.g. `everything_decoded.parquet/2026-11.parquet`). Polars reads such a directory just like a single file (`pl.scan_parquet(path)`). Never put any other file in one: polars then refuses to read it. See `partitions.py`.
-* Every month file of a directory has the same schema. For `everything_decoded`, that's `step_3_decode_packets/schema.py`'s `DECODED_SCHEMA`: when the decoder grows a field, add it there (a test checks this).
-* Step 1 only re-exports months whose row count in DuckDB changed. Steps 2 and 3 run either in full or incrementally (`incremental=True`), reprocessing only what's affected by the months of their input that changed since their last run, as recorded in `<output>.state.json` next to their output. An incremental run's output is the same as a full run's.
+* `raw_packets.parquet`, `distinct_packets_over_time.parquet` and `everything_decoded.parquet` are directories holding one file per UTC day of `received_at` (e.g. `everything_decoded.parquet/2026-11-05.parquet`). Polars reads such a directory just like a single file (`pl.scan_parquet(path)`). Never put any other file in one: polars then refuses to read it. See `partitions.py`.
+* Every partition file of a directory has the same schema. For `everything_decoded`, that's `step_3_decode_packets/schema.py`'s `DECODED_SCHEMA`: when the decoder grows a field, add it there (a test checks this).
+* Step 1 only re-exports partitions whose row count in DuckDB changed. Steps 2 and 3 run either in full or incrementally (`incremental=True`), reprocessing only what's affected by the partitions of their input that changed since their last run, as recorded in `<output>.state.json` next to their output. An incremental run's output is the same as a full run's.
 * The daemon's first run after it starts is always in full (so a new deploy reprocesses everything); every run after that is incremental, and picks up history landed by idle backfill too. Deleting an output directory (or its `.state.json`) forces a full rebuild of it on the next run.
 
 ### Daemon

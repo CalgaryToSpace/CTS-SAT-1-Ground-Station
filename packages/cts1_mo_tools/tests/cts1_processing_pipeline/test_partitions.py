@@ -18,7 +18,7 @@ def _frame(*rows: tuple[str, int]) -> pl.DataFrame:
     ).sort("received_at")
 
 
-def test_write_frame_full_then_some_months(tmp_path: Path) -> None:
+def test_write_frame_full_then_some_partitions(tmp_path: Path) -> None:
     path = tmp_path / "table.parquet"
     df = _frame(
         ("2026-08-01T00:00:00", 1),
@@ -29,7 +29,7 @@ def test_write_frame_full_then_some_months(tmp_path: Path) -> None:
 
     partitions.write_frame(df, path)
 
-    assert sorted(partitions.month_files(path)) == [
+    assert sorted(partitions.partition_files(path)) == [
         "2026-08-01",
         "2026-09-15",
         "2026-10-01",
@@ -37,13 +37,18 @@ def test_write_frame_full_then_some_months(tmp_path: Path) -> None:
     assert pl.read_parquet(path).equals(df)
 
     # September changes, October goes away, August is left alone.
-    august_mtime = partitions.month_files(path)["2026-08-01"].stat().st_mtime_ns
+    august_mtime = partitions.partition_files(path)["2026-08-01"].stat().st_mtime_ns
     partitions.write_frame(
-        _frame(("2026-09-15T12:00:00", 5)), path, months={"2026-09-15", "2026-10-01"}
+        _frame(("2026-09-15T12:00:00", 5)),
+        path,
+        partitions={"2026-09-15", "2026-10-01"},
     )
 
-    assert sorted(partitions.month_files(path)) == ["2026-08-01", "2026-09-15"]
-    assert partitions.month_files(path)["2026-08-01"].stat().st_mtime_ns == august_mtime
+    assert sorted(partitions.partition_files(path)) == ["2026-08-01", "2026-09-15"]
+    assert (
+        partitions.partition_files(path)["2026-08-01"].stat().st_mtime_ns
+        == august_mtime
+    )
     assert pl.read_parquet(path)["value"].to_list() == [1, 2, 5]
     # Nothing but partition files in the directory, or polars can't read it.
     assert {p.suffix for p in path.iterdir()} == {".parquet"}
@@ -67,7 +72,7 @@ def test_empty_output_is_still_readable(tmp_path: Path) -> None:
     assert pl.read_parquet(path).is_empty()
 
 
-def test_changed_input_months(tmp_path: Path) -> None:
+def test_changed_input_partitions(tmp_path: Path) -> None:
     inputs = tmp_path / "in.parquet"
     output = tmp_path / "out.parquet"
     partitions.write_frame(
@@ -77,30 +82,33 @@ def test_changed_input_months(tmp_path: Path) -> None:
 
     # No record of a previous run: has to be a full one.
     assert (
-        partitions.changed_input_months(output, partitions.signatures(inputs)) is None
+        partitions.changed_input_partitions(output, partitions.signatures(inputs))
+        is None
     )
 
     partitions.write_state(output, partitions.signatures(inputs))
     assert (
-        partitions.changed_input_months(output, partitions.signatures(inputs)) == set()
+        partitions.changed_input_partitions(output, partitions.signatures(inputs))
+        == set()
     )
 
     time.sleep(0.01)  # So the rewrite gets a new mtime.
     partitions.write_frame(
-        _frame(("2026-09-01T12:00:00", 3)), inputs, months={"2026-09-01"}
+        _frame(("2026-09-01T12:00:00", 3)), inputs, partitions={"2026-09-01"}
     )
-    assert partitions.changed_input_months(output, partitions.signatures(inputs)) == {
-        "2026-09-01"
-    }
+    assert partitions.changed_input_partitions(
+        output, partitions.signatures(inputs)
+    ) == {"2026-09-01"}
 
     # A partition gone from the input: has to be a full run.
-    partitions.write_frame(_frame(), inputs, months={"2026-09-01"})
+    partitions.write_frame(_frame(), inputs, partitions={"2026-09-01"})
     assert (
-        partitions.changed_input_months(output, partitions.signatures(inputs)) is None
+        partitions.changed_input_partitions(output, partitions.signatures(inputs))
+        is None
     )
 
 
-def test_raw_packets_export_rewrites_only_changed_months(tmp_path: Path) -> None:
+def test_raw_packets_export_rewrites_only_changed_partitions(tmp_path: Path) -> None:
     db_path = tmp_path / landing_db.DB_FILENAME
     out_path = tmp_path / "raw_packets.parquet"
     # A single-file export from before raw_packets was partitioned.
@@ -112,7 +120,7 @@ def test_raw_packets_export_rewrites_only_changed_months(tmp_path: Path) -> None
         con.execute("CREATE TABLE raw_packets AS SELECT * FROM _rows")
         db.export_parquets(con, db_path)
 
-        files = partitions.month_files(out_path)
+        files = partitions.partition_files(out_path)
         assert sorted(files) == ["2026-08-01", "2026-09-01"]
         august_mtime = files["2026-08-01"].stat().st_mtime_ns
 
@@ -122,6 +130,6 @@ def test_raw_packets_export_rewrites_only_changed_months(tmp_path: Path) -> None
         )
         db.export_parquets(con, db_path)
 
-    files = partitions.month_files(out_path)
+    files = partitions.partition_files(out_path)
     assert files["2026-08-01"].stat().st_mtime_ns == august_mtime
     assert pl.read_parquet(out_path)["value"].to_list() == [1, 2, 3]

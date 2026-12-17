@@ -185,9 +185,9 @@ def pipeline_counts(data_dir: Path = DEFAULT_DATA_DIR) -> PipelineCounts:
 
 
 def _last_written(path: Path) -> datetime | None:
-    """`_file_mtime`, but for a month-partitioned output directory (see
+    """`_file_mtime`, but for a day-partitioned output directory (see
     `partitions`) the newest partition file's mtime -- a directory's own
-    mtime only moves when a month file is added, not rewritten.
+    mtime only moves when a partition file is added, not rewritten.
     """
     if path.is_dir():
         return max(

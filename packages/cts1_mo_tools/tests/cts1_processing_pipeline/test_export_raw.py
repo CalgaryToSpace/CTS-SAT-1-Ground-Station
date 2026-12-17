@@ -28,11 +28,11 @@ def test_head_reports_size_without_body(tmp_path: Path) -> None:
     assert int(head.headers["content-length"]) == len(get.content)
 
 
-def test_partitioned_table_serves_each_month_off_disk(tmp_path: Path) -> None:
+def test_partitioned_table_serves_each_partition_off_disk(tmp_path: Path) -> None:
     table = tmp_path / "raw_packets.parquet"
     table.mkdir()
-    for month in ["2026-10", "2026-11"]:
-        pl.DataFrame({"m": [month]}).write_parquet(table / f"{month}.parquet")
+    for partition in ["2026-10", "2026-11"]:
+        pl.DataFrame({"m": [partition]}).write_parquet(table / f"{partition}.parquet")
     app = FastAPI()
     register_raw_export_route(app, tmp_path)
     client = TestClient(app)

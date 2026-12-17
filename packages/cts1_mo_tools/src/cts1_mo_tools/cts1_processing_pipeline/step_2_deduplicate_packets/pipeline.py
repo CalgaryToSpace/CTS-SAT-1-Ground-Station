@@ -56,15 +56,15 @@ this step and every step after it are parquet-in-parquet-out: it reads
 and writes `distinct_packets_over_time.parquet` straight back out, no
 database involved.
 
-Both are month-partitioned directories (see `partitions`). A full run
+Both are day-partitioned directories (see `partitions`). A full run
 reprocesses everything; an incremental one (`run(incremental=True)`, every
 daemon run after its first) only the packets whose raw decodes could have
 changed: no distinct packet ever spans two contents, so every distinct
-packet whose content appears in a raw month that changed since the last run
-is recomputed -- from all of that content's decodes, whatever their month --
+packet whose content appears in a raw partition that changed since the last run
+is recomputed -- from all of that content's decodes, whatever their partition --
 and every other one is left as it was. As `transmitted_at_sat_clock` also
 depends on a recording's anchors, so is every packet of a recording with an
-anchor in a changed month (one can straddle two months), and recomputing a
+anchor in a changed partition (one can straddle two partitions), and recomputing a
 packet reads the anchors of every recording it's in. The result is the same
 as a full run's (as long as `raw_packets` is only ever appended to, which step
 1 guarantees, and `raw_observations` windows don't change after the fact).
@@ -606,21 +606,25 @@ def _observation_ids(packets: pl.LazyFrame) -> pl.Series:
 
 
 def _recompute_contents(
-    packets_path: Path, observations: pl.LazyFrame, changed_months: set[str]
+    packets_path: Path, observations: pl.LazyFrame, changed_partitions: set[str]
 ) -> tuple[pl.Series, pl.DataFrame]:
     """The incremental run's work: every content (as `data_hex`) with a
-    decode in `changed_months` of `raw_packets`, or in a recording with an
+    decode in `changed_partitions` of `raw_packets`, or in a recording with an
     anchor there, and its distinct packets recomputed from every one of its
     decodes plus the anchors of their recordings."""
-    files = partitions.month_files(packets_path)
+    files = partitions.partition_files(packets_path)
     is_baseline = pl.col("decoder").is_in(BASELINE_DECODERS)
     is_anchor = is_baseline & pl.col("data_hex").str.slice(
         2 * CSP_HEADER_SIZE, 2
     ).str.to_lowercase().is_in(sat_clock.ANCHOR_TYPE_HEX)
-    changed_rows = pl.scan_parquet([files[month] for month in sorted(changed_months)])
+    changed_rows = pl.scan_parquet(
+        [files[partition] for partition in sorted(changed_partitions)]
+    )
     to_recompute = [changed_rows]
-    if unchanged := [files[month] for month in files if month not in changed_months]:
-        # A recording straddling a month boundary: an anchor landing on one
+    if unchanged := [
+        files[partition] for partition in files if partition not in changed_partitions
+    ]:
+        # A recording straddling a partition boundary: an anchor landing on one
         # side changes the times of the packets on the other.
         anchor_recordings = _observation_ids(changed_rows.filter(is_anchor))
         straddling = (
@@ -678,49 +682,55 @@ def _run_incremental(
     packets_path: Path,
     observations: pl.LazyFrame,
     out_path: Path,
-    changed_months: set[str],
+    changed_partitions: set[str],
 ) -> None:
     contents, recomputed = _recompute_contents(
-        packets_path, observations, changed_months
+        packets_path, observations, changed_partitions
     )
     previous = pl.scan_parquet(out_path)
     is_recomputed = pl.col("data_hex").is_in(contents.implode())
-    affected_months = set(
+    affected_partitions = set(
         pl.concat(
             [
-                previous.filter(is_recomputed).select(month=partitions.month_expr()),
-                recomputed.lazy().select(month=partitions.month_expr()),
+                previous.filter(is_recomputed).select(
+                    partition=partitions.partition_expr()
+                ),
+                recomputed.lazy().select(partition=partitions.partition_expr()),
             ]
         )
         .unique()
-        .collect()["month"]
+        .collect()["partition"]
     )
-    out_files = partitions.month_files(out_path)
-    recomputed_months = recomputed.with_columns(_month=partitions.month_expr())
+    out_files = partitions.partition_files(out_path)
+    recomputed_partitions = recomputed.with_columns(
+        _partition=partitions.partition_expr()
+    )
     rewritten: list[str] = []
-    # A month is only rewritten if its rows actually changed: recomputing a
-    # content that recurs across months (identical packets weeks apart)
-    # usually reproduces those other months' rows exactly, and leaving their
+    # A partition is only rewritten if its rows actually changed: recomputing a
+    # content that recurs across partitions (identical packets weeks apart)
+    # usually reproduces those other partitions' rows exactly, and leaving their
     # files alone is what keeps step 3 from re-decoding them.
-    for month in sorted(affected_months):
-        previous_month = (
-            pl.read_parquet(out_files[month])
-            if month in out_files
+    for partition in sorted(affected_partitions):
+        previous_partition = (
+            pl.read_parquet(out_files[partition])
+            if partition in out_files
             else recomputed.clear()
         )
         updated = pl.concat(
             [
-                previous_month.filter(~is_recomputed),
-                recomputed_months.filter(pl.col("_month") == month).drop("_month"),
+                previous_partition.filter(~is_recomputed),
+                recomputed_partitions.filter(pl.col("_partition") == partition).drop(
+                    "_partition"
+                ),
             ]
         ).sort("received_at", "packet_id")
-        if not updated.equals(previous_month):
-            partitions.write_frame(updated, out_path, months={month})
-            rewritten.append(month)
+        if not updated.equals(previous_partition):
+            partitions.write_frame(updated, out_path, partitions={partition})
+            rewritten.append(partition)
     logger.info(
         f"Done. Recomputed {plural(recomputed.height, 'distinct packet')} of "
-        f"{plural(len(contents), 'content')} seen in changed raw month(s) "
-        f"{sorted(changed_months)}; month(s) {rewritten} of {out_path} changed."
+        f"{plural(len(contents), 'content')} seen in changed raw partition(s) "
+        f"{sorted(changed_partitions)}; partition(s) {rewritten} of {out_path} changed."
     )
 
 
@@ -745,14 +755,14 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR, incremental: bool = False) -> None
     out_path = data_dir / OUTPUT_FILENAME
     input_signatures = partitions.signatures(packets_path)
     observations = pl.scan_parquet(observations_path)
-    changed_months = (
-        partitions.changed_input_months(out_path, input_signatures)
+    changed_partitions = (
+        partitions.changed_input_partitions(out_path, input_signatures)
         if incremental
         else None
     )
-    if changed_months is not None:
-        if changed_months:
-            _run_incremental(packets_path, observations, out_path, changed_months)
+    if changed_partitions is not None:
+        if changed_partitions:
+            _run_incremental(packets_path, observations, out_path, changed_partitions)
         else:
             logger.info("Done. No raw packets changed since the last run.")
     else:

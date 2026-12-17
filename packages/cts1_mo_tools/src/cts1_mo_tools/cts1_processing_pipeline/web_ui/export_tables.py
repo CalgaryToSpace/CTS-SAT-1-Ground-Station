@@ -475,11 +475,11 @@ def non_null_columns(
 
 def _file_version(path: Path) -> tuple[tuple[str, int, int], ...]:
     """Changes whenever the pipeline rewrites `path` (a file, or a
-    month-partitioned directory -- see `partitions`)."""
+    day-partitioned directory -- see `partitions`)."""
     if path.is_dir():
         return tuple(
-            (month, mtime_ns, size)
-            for month, (mtime_ns, size) in partitions.signatures(path).items()
+            (partition, mtime_ns, size)
+            for partition, (mtime_ns, size) in partitions.signatures(path).items()
         )
     stat = path.stat()
     return (("", stat.st_mtime_ns, stat.st_size),)

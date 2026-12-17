@@ -225,43 +225,44 @@ def export_parquets(con: duckdb.DuckDBPyConnection, db_path: Path) -> None:
         )
 
 
-# `partitions.month_expr`, in DuckDB.
-_MONTH_SQL = (
+# `partitions.partition_expr`, in DuckDB.
+_PARTITION_SQL = (
     "coalesce(strftime(received_at AT TIME ZONE 'UTC', "
     f"{quote_literal(partitions.PARTITION_FORMAT)}), "
-    f"{quote_literal(partitions.NO_MONTH)})"
+    f"{quote_literal(partitions.NO_PARTITION)})"
 )
 
 
 def _export_raw_packets(con: duckdb.DuckDBPyConnection, out_path: Path) -> None:
     """Write raw_packets to the partitioned directory `out_path`.
 
-    raw_packets is append-only, so a month whose row count matches its
+    raw_packets is append-only, so a partition whose row count matches its
     file's is unchanged and left alone; the rest are rewritten. If that
-    leaves the months' schemas disagreeing (a column was added or widened
-    since -- see `landing_db`), every month is rewritten instead.
+    leaves the partitions' schemas disagreeing (a column was added or widened
+    since -- see `landing_db`), every partition is rewritten instead.
     """
     counts = dict(
         con.execute(
-            f"SELECT {_MONTH_SQL} AS month, count(*) "  # noqa: S608
-            f"FROM {quote_ident(RAW_PACKETS_TABLE)} GROUP BY month"
+            f"SELECT {_PARTITION_SQL} AS part_key, count(*) "  # noqa: S608
+            f"FROM {quote_ident(RAW_PACKETS_TABLE)} GROUP BY part_key"
         ).fetchall()
     )
-    existing = partitions.month_files(out_path)
+    existing = partitions.partition_files(out_path)
     stale = {
-        month
-        for month, file in existing.items()
-        if counts.get(month) != pl.scan_parquet(file).select(pl.len()).collect().item()
+        partition
+        for partition, file in existing.items()
+        if counts.get(partition)
+        != pl.scan_parquet(file).select(pl.len()).collect().item()
     }
     changed = stale | (set(counts) - set(existing))
 
-    def writer(month: str) -> Callable[[Path], None]:
+    def writer(partition: str) -> Callable[[Path], None]:
         def write(tmp: Path) -> None:
             con.execute(
                 f"""
                     COPY (
                         SELECT * FROM {quote_ident(RAW_PACKETS_TABLE)}
-                        WHERE {_MONTH_SQL} = {quote_literal(month)}
+                        WHERE {_PARTITION_SQL} = {quote_literal(partition)}
                         ORDER BY received_at, observation_id
                     ) TO {quote_literal(str(tmp))} (FORMAT PARQUET, COMPRESSION ZSTD)
                 """  # noqa: S608
@@ -271,24 +272,27 @@ def _export_raw_packets(con: duckdb.DuckDBPyConnection, out_path: Path) -> None:
 
     full = not existing
     if not full:
-        partitions.replace_months(
+        partitions.replace_partitions(
             out_path,
-            {month: writer(month) if month in counts else None for month in changed},
+            {
+                partition: writer(partition) if partition in counts else None
+                for partition in changed
+            },
             full=False,
         )
         schemas = {
             str(pl.read_parquet_schema(file))
-            for file in partitions.month_files(out_path).values()
+            for file in partitions.partition_files(out_path).values()
         }
         full = len(schemas) > 1
     if full:
-        partitions.replace_months(
-            out_path, {month: writer(month) for month in counts}, full=True
+        partitions.replace_partitions(
+            out_path, {partition: writer(partition) for partition in counts}, full=True
         )
         changed = set(counts)
     logger.info(
         f"{RAW_PACKETS_TABLE}: exported {len(changed)} "
-        f"of {plural(len(counts), 'month')} to {out_path}"
+        f"of {plural(len(counts), 'partition')} to {out_path}"
     )
 
 

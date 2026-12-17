@@ -1,9 +1,9 @@
 """The columns step 3 adds to step 2's, in order, with their dtypes.
 
-Every month of `everything_decoded.parquet` is written with exactly these
+Every partition of `everything_decoded.parquet` is written with exactly these
 (see `partitions`: polars needs one schema across a partitioned
-directory's files), whichever packet types that month happens to hold --
-so a field's first-ever value, or a month without some packet type, never
+directory's files), whichever packet types that partition happens to hold --
+so a field's first-ever value, or a partition without some packet type, never
 changes the schema. Columns `decode_to_df` produces that aren't listed here
 are kept (after these, with a warning to add them), at the cost of a full
 rebuild of step 3's output whenever one first appears.
