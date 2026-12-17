@@ -77,7 +77,7 @@ BUILTIN_RECIPES: Final[list[dict[str, Any]]] = [
             ),
             _single(
                 "LOS + 50s",
-                "exec_blob_from_fs(blobs/extended_beacon_v6.blob,0,9000;8)",
+                "exec_blob_from_fs(blobs/extended_beacon_v7.blob,0,9000;8)",
                 "Re-enable extended beacon",
             ),
             _single(

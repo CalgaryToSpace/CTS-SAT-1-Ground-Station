@@ -119,6 +119,20 @@ _EXTENDED_BEACON: Final = Blob(
     kwargs=(_u("mpi_interval_ms", "interval while the MPI is sensing (default 1500)"),),
     check=_check_extended_beacon,
 )
+_EXTENDED_BEACON_V7: Final = Blob(
+    _EXTENDED_BEACON.doc + " Also repairs a stuck I2C1 bus at the start of each run.",
+    _EXTENDED_BEACON.fields,
+    _EXTENDED_BEACON.optional,
+    (
+        *_EXTENDED_BEACON.kwargs,
+        _u(
+            "mpi_history_count",
+            "beacons a history run extends to once it reaches MPI-sensing ones"
+            " (default 30, max 50)",
+        ),
+    ),
+    check=_check_extended_beacon,
+)
 _GNSS_RING_FLAGS: Final = ("STOP", "FAKE", "TRACK_MPI", "NO_EPS_CTRL", "GOOD_ONLY")
 _GNSS_RING_V2: Final = Blob(
     "Keeps a ring of GNSS BESTXYZB fixes, downlinking a random run of them each"
@@ -163,6 +177,7 @@ BLOBS: Final[dict[str, Blob]] = {
     "bulk_downlink_start_v2": _BULK_DOWNLINK,
     "bulk_downlink_start_v3": _BULK_DOWNLINK,
     **{f"extended_beacon_v{n}": _EXTENDED_BEACON for n in range(2, 7)},
+    "extended_beacon_v7": _EXTENDED_BEACON_V7,
     **{
         f"adcs_get_latest_sd_file_v{n}": Blob(
             "Copies the latest ADCS SD card file into ADCS/, then downlinks it.", _ZERO
