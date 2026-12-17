@@ -1385,6 +1385,30 @@ _PLACES_COLUMNS: Final = [
     },
     {"name": "at", "label": "Photo at (UTC)", "field": "at", "align": "left"},
     {
+        "name": "closest",
+        "label": "Closest approach (UTC)",
+        "field": "closest",
+        "align": "left",
+    },
+    {
+        "name": "closest_off_nadir",
+        "label": "Closest off-nadir (°)",
+        "field": "closest_off_nadir",
+        "align": "right",
+    },
+    {
+        "name": "sun_at_place",
+        "label": "Sun at place (°)",
+        "field": "sun_at_place",
+        "align": "right",
+    },
+    {
+        "name": "satellite_sun",
+        "label": "Satellite in",
+        "field": "satellite_sun",
+        "align": "left",
+    },
+    {
         "name": "brightness",
         "label": "Brightness",
         "field": "brightness",
@@ -2063,7 +2087,11 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     "= the horizon (Earth's curve and space behind); negative "
                     "looks back after it has flown past. Est. "
                     "off-nadir: what the planner's chosen pass gets (the "
-                    "closest pass, if none gets within 5°). Brightness: auto "
+                    "closest pass, if none gets within 5°). Closest approach: "
+                    "when that pass is nearest overhead, and how far off nadir "
+                    "then. Sun at place: its elevation at the photo. Satellite "
+                    "in: sun, Earth's shadow (umbra) or partly (penumbra). "
+                    "Brightness: auto "
                     "is by the Sun's elevation at the place (up = d, to -6° "
                     "= m, else n)."
                 ).classes("text-xs text-grey-7")
@@ -2236,6 +2264,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 if places_error.text:  # Not just the good lines.
                     raise ValueError(places_error.text.splitlines()[0])
                 problems: list[str] = []
+                details: list[dict[str, Any]] = []
                 rows = await run.io_bound(
                     plan_ops.place_photo_rows,
                     tle,
@@ -2248,6 +2277,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     mode_lead_sec=float(place_mode_lead.value or 0),
                     daily_folders=place_folder.value == "day",
                     problems=problems,
+                    details=details,
                 )
                 # One per planned place, in order. Each command ends
                 # ";<mode>)": show auto's, then override it.
@@ -2257,15 +2287,31 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     if r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX)
                 )
                 changed = False
-                for problem, p in zip(problems, place_table.rows, strict=True):
+                for problem, d, p in zip(
+                    problems, details, place_table.rows, strict=True
+                ):
+                    near, sun = d["closest"], d.get("satellite_sun")
                     # The rest still fill in when one place can't be planned.
                     c = None if problem else next(captures)
                     # As _place_photo_rows' notes put it.
                     got = re.search(r"(-?\d+)° off-nadir", c["notes"]) if c else None
                     shown = {
                         "auto": c["telecommand"][-2] if c else "?",
-                        "at": c["tsexec_start"] if c else problem.split("): ")[-1],
+                        "at": c["tsexec_start"]
+                        if c
+                        else problem.split("): ", 1)[-1].split(": closest approach")[0],
                         "off_nadir": f"≈{got[1]}" if got else "",
+                        # Also when it can't be planned: explains why.
+                        "closest": plan_ops.format_time(near[0]) if near else "",
+                        "closest_off_nadir": f"{near[1]:.0f}" if near else "",
+                        "sun_at_place": f"{d['sun_at_place_deg']:.0f}" if c else "",
+                        "satellite_sun": ""
+                        if sun is None
+                        else "sun"
+                        if sun >= 1
+                        else "umbra"
+                        if sun <= 0
+                        else f"penumbra ({sun:.0%} sun)",
                     }
                     changed |= any(p[k] != v for k, v in shown.items())
                     p.update(shown)
@@ -2466,6 +2512,10 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     "lon": lon,
                     "height": height,
                     "at": "",
+                    "closest": "",
+                    "closest_off_nadir": "",
+                    "sun_at_place": "",
+                    "satellite_sun": "",
                     "off_nadir": "",
                     "auto": "?",
                     "look": 0,

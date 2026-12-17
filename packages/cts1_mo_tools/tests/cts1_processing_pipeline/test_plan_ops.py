@@ -593,11 +593,13 @@ def test_region_photo_rows_daily_folders() -> None:
 
 def test_place_photo_rows() -> None:
     start = TLE_EPOCH
+    info: list[dict[str, Any]] = []
     rows = place_photo_rows(
         TLE.to_satkit(),
         start,
         start + timedelta(days=1),
         places=[(53.5, -113.5, 0, 60)],
+        details=info,
     )
     _checked_tracking_rows(rows)
     assert len(rows) == 5  # Target, mode 7, setup, capture, mode 6.
@@ -633,8 +635,32 @@ def test_place_photo_rows() -> None:
         start,
         start + timedelta(days=1),
         places=[(53.5, -113.5, 0, -60)],
+        details=info,
     )
     _checked_tracking_rows(back)
+    # Same pass's closest approach (kept out of the notes): forward before it,
+    # back after.
+    near = [d["closest"] for d in info]
+    assert near[0] == near[1]
+    assert near[0] is not None
+    assert -90 <= info[0]["sun_at_place_deg"] <= 90
+    assert f"Sun {info[0]['sun_at_place_deg']:.0f}°" in rows[3]["notes"]
+    assert 0 <= info[0]["satellite_sun"] <= 1
+    assert "closest" not in rows[3]["notes"]
+    capture = parse_stored_time(rows[3]["tsexec_start"])
+    assert capture < near[0][0] < parse_stored_time(back[3]["tsexec_start"])
+    assert 0 <= near[0][1] < 60
+    # The whole pass's, though planning starts after it (looking back).
+    got: list[dict[str, Any]] = []
+    place_photo_rows(
+        TLE.to_satkit(),
+        near[0][0] + timedelta(seconds=30),
+        start + timedelta(days=1),
+        places=[(53.5, -113.5, 0, -50)],
+        mode_lead_sec=35,
+        details=got,
+    )
+    assert got[0]["closest"] == near[0]
     assert "-" in back[3]["notes"].split("° off-nadir")[0].split(", ")[-1]
     assert parse_stored_time(back[3]["tsexec_start"]) > parse_stored_time(
         rows[3]["tsexec_start"]
@@ -692,6 +718,9 @@ def test_place_photo_rows_several() -> None:
         not p for p in problems
     )
     assert [bool(p) for p in problems] == [False, False, True], problems
+    assert re.search(
+        r"Not enough time: closest approach 2\S+ \S+ at \d+°$", problems[2]
+    )
     with pytest.raises(ValueError, match="No places"):
         place_photo_rows(TLE.to_satkit(), start, start, places=[])
 
