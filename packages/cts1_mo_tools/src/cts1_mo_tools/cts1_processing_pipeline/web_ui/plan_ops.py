@@ -1599,7 +1599,7 @@ class _Capture:
 
 @dataclass(frozen=True, slots=True)
 class _Timing:
-    setup_lead_sec: float = 30
+    setup_lead_sec: float = 10
     """camera_setup -> capture."""
     retarget_after_sec: float = 15
     """capture -> the next capture's target."""
@@ -1779,7 +1779,7 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
     every_sec: float = 60,
     night_sun_elevation_deg: float = -12,
     merge_gap_sec: float = 60,
-    setup_lead_sec: float = 30,
+    setup_lead_sec: float = 10,
     daily_folders: bool = False,
 ) -> list[dict[str, Any]]:
     """Tracked photos of the aurora/STEVE right under the satellite: on each
@@ -1887,10 +1887,13 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
     return rows
 
 
-def parse_places(text: str) -> list[tuple[float, float, float]]:
+def parse_places(
+    text: str, problems: list[str] | None = None
+) -> list[tuple[float, float, float]]:
     """Places pasted one per line (from a spreadsheet, or typed): latitude,
     longitude and optional height (m), split by tabs, commas, semicolons or
-    spaces. Blank lines are skipped.
+    spaces. Blank lines are skipped. With `problems`, a bad line's message is
+    added to it and the line skipped, instead of raising.
 
     Raises:
         ValueError: On a line that isn't 2 or 3 numbers in range.
@@ -1909,12 +1912,15 @@ def parse_places(text: str) -> list[tuple[float, float, float]]:
             -90 <= nums[0] <= 90 and -180 <= nums[1] <= 180  # noqa: PLR2004
         ):
             msg = f"Line {n} isn't latitude, longitude[, height m]: {line.strip()!r}"
-            raise ValueError(msg)
+            if problems is None:
+                raise ValueError(msg)
+            problems.append(msg)
+            continue
         places.append((nums[0], nums[1], nums[2] if len(nums) == 3 else 0))  # noqa: PLR2004
     return places
 
 
-def place_photo_rows(  # noqa: PLR0913
+def place_photo_rows(  # noqa: C901, PLR0913
     tle: sk.TLE,
     start: datetime,
     end: datetime,
@@ -1922,13 +1928,23 @@ def place_photo_rows(  # noqa: PLR0913
     places: Sequence[tuple[float, float, float, float]],
     tolerance_deg: float = 5,
     mode_lead_sec: float = 300,
+    setup_lead_sec: float = 10,
     daily_folders: bool = False,
+    problems: list[str] | None = None,
+    details: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """A tracked photo of each of `places` (geodetic latitude, longitude,
-    height in m above the ellipsoid, and look angle off nadir), in the order
+    height in m above the ellipsoid, and look angle off nadir: negative looks
+    back after passing), in the order
     given: each planned (as `_place_photo_rows`) from after the one before's
     last command. With
-    `daily_folders`, as `region_photo_rows`.
+    `daily_folders`, as `region_photo_rows`. With `problems`, it gets one
+    entry per place: why it can't be planned ("" if it was), and those are
+    skipped instead of raising. With `details`, it gets one dict per place:
+    "closest", its closest approach (time, degrees off nadir) on its chosen
+    pass (if not planned, in the whole range; None if never seen); and, if
+    planned, at the photo, "sun_at_place_deg" (the Sun's elevation there) and
+    "satellite_sun" (the fraction of the Sun the satellite sees: 0 in umbra).
 
     Raises:
         ValueError: If there are no places, or the satellite never sees one.
@@ -1936,7 +1952,13 @@ def place_photo_rows(  # noqa: PLR0913
     if not places:
         msg = "No places given."
         raise ValueError(msg)
-    timing = _Timing(mode_lead_sec=mode_lead_sec)
+    timing = _Timing(mode_lead_sec=mode_lead_sec, setup_lead_sec=setup_lead_sec)
+    if mode_lead_sec < setup_lead_sec + timing.min_gap_sec:
+        msg = (
+            f"Point tracking must be at least {setup_lead_sec + timing.min_gap_sec:g}"
+            f" s with a {setup_lead_sec:g} s setup (tracking mode first)."
+        )
+        raise ValueError(msg)
     filename_format = (
         CAMERA_DAILY_FILENAME_FORMAT if daily_folders else CAMERA_FILENAME_FORMAT
     )
@@ -1949,7 +1971,7 @@ def place_photo_rows(  # noqa: PLR0913
             else start
         )
         try:
-            rows += _place_photo_rows(
+            place_rows, info = _place_photo_rows(
                 tle,
                 after,
                 end,
@@ -1963,11 +1985,57 @@ def place_photo_rows(  # noqa: PLR0913
             )
         except ValueError as exc:
             msg = f"({lat:g}, {lon:g}): {exc}"
-            raise ValueError(msg) from exc
+            # Seen in the whole range, just not after `after`: say so, and when.
+            near = _closest_approach(tle, start, end, lat, lon, height)
+            info = {"closest": near}
+            if near:
+                msg = (
+                    f"({lat:g}, {lon:g}): Not enough time: closest approach "
+                    f"{format_time(near[0])} at {near[1]:.0f}°"
+                )
+            if problems is None:
+                raise ValueError(msg) from exc
+            problems.append(msg)
+        else:
+            rows += place_rows
+            if problems is not None:
+                problems.append("")
+        if details is not None:
+            details.append(info)
     if daily_folders:
         rows = _add_make_directory_rows(rows, timing.min_gap_sec)
     _check_tracking_rows(rows, timing.min_gap_sec)
     return rows
+
+
+_HALF_PASS: Final = timedelta(minutes=20)
+"""Longer than half a LEO pass, shorter than half an orbit (~95 min): one pass."""
+
+
+def _closest_approach(  # noqa: PLR0913
+    tle: sk.TLE,
+    start: datetime,
+    end: datetime,
+    latitude_deg: float,
+    longitude_deg: float,
+    height_m: float,
+) -> tuple[datetime, float] | None:
+    """When the satellite, seeing the place, is nearest overhead of it between
+    `start` and `end`, and how far off nadir it is then (None if it never sees
+    it)."""
+    if start >= end:
+        return None
+    times, eph = _ephemeris(tle, start, end, magnetic=False)
+    sat = pointing.geodetic_to_ecef_m(
+        eph.latitude_deg, eph.longitude_deg, eph.altitude_km * 1000
+    )
+    place = pointing.geodetic_to_ecef_m(latitude_deg, longitude_deg, height_m)
+    visible = pointing.elevation_deg(place, latitude_deg, longitude_deg, sat) > 0
+    if not visible.any():
+        return None
+    off_nadir = np.where(visible, pointing.off_nadir_deg(sat, place), np.inf)
+    i = int(np.argmin(off_nadir))
+    return times[i], float(off_nadir[i])
 
 
 def _place_photo_rows(  # noqa: PLR0913
@@ -1982,13 +2050,15 @@ def _place_photo_rows(  # noqa: PLR0913
     tolerance_deg: float,
     timing: _Timing,
     filename_format: str,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """A tracked photo of a place (geodetic, `height_m` above the ellipsoid)
     seen `look_angle_deg` off nadir -- larger shows more of Earth's curve, up
     to the horizon (~68 deg), past which there's space. On the first pass
     between `start` and `end` that gets within `tolerance_deg` of it (as the
-    satellite approaches), else the pass that gets closest. Point tracking
-    starts `timing.mode_lead_sec` before the capture.
+    satellite approaches; if negative, as it recedes, looking back), else the
+    pass that gets closest. Point tracking
+    starts `timing.mode_lead_sec` before the capture. With its
+    `place_photo_rows` details.
 
     Raises:
         ValueError: If the satellite never sees the place in that time.
@@ -2006,21 +2076,22 @@ def _place_photo_rows(  # noqa: PLR0913
     earliest = int(timing.mode_lead_sec + timing.min_gap_sec)
     visible[:earliest] = False  # Room for its target and tracking mode first.
 
-    best: tuple[float, int] | None = None  # (miss, sample)
+    best: tuple[float, int, int] | None = None  # (miss, sample, closest)
     for a, b in mpi_ops._mask_to_intervals(visible, times):  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
         ia, ib = times.index(a), times.index(b)
         closest = ia + int(np.argmin(off_nadir[ia : ib + 1]))
-        # While approaching: the sample nearest the asked-for angle.
-        i = ia + int(np.argmin(np.abs(off_nadir[ia : closest + 1] - look_angle_deg)))
-        miss = abs(float(off_nadir[i]) - look_angle_deg)
+        # Approaching (>= 0) or receding (< 0): the sample nearest the angle.
+        lo, hi = (ia, closest) if look_angle_deg >= 0 else (closest, ib)
+        i = lo + int(np.argmin(np.abs(off_nadir[lo : hi + 1] - abs(look_angle_deg))))
+        miss = abs(float(off_nadir[i]) - abs(look_angle_deg))
         if best is None or miss < best[0]:
-            best = (miss, i)
+            best = (miss, i, closest)
         if miss <= tolerance_deg:
             break
     if best is None:
         msg = "The satellite never sees that place in the time range."
         raise ValueError(msg)
-    i = best[1]
+    _, i, closest = best
     sun_el = float(
         orbit.ground_sun_elevation_deg([times[i]], latitude_deg, longitude_deg)[0]
     )
@@ -2033,10 +2104,23 @@ def _place_photo_rows(  # noqa: PLR0913
         about=(
             f"({latitude_deg:g}, {longitude_deg:g}"
             f"{f', {height_m:g} m' if height_m else ''}), "
-            f"{float(off_nadir[i]):.0f}° off-nadir, "
+            f"{'-' if look_angle_deg < 0 else ''}{float(off_nadir[i]):.0f}° off-nadir, "
             f"{_LIGHTING_NAMES[_camera_mode(sun_el)]} (Sun {sun_el:.0f}°)"
         ),
     )
     return _tracking_pass_rows(
         [capture], _sunlit_after(tle, times, eph), timing, filename_format
-    )
+    ), {
+        # The whole pass: not cut short by `start` or the lead.
+        "closest": _closest_approach(
+            tle,
+            times[i] - _HALF_PASS,
+            times[i] + _HALF_PASS,
+            latitude_deg,
+            longitude_deg,
+            height_m,
+        )
+        or (times[closest], float(off_nadir[closest])),
+        "sun_at_place_deg": sun_el,
+        "satellite_sun": float(eph.sun_fraction[i]),
+    }

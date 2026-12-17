@@ -538,12 +538,12 @@ def test_load_satnogs_windows(tmp_path: Path) -> None:
 
 
 def _checked_tracking_rows(rows: list[dict[str, str]]) -> None:
-    """Every capture has its setup 30 s before; mode 7 and 6 alternate."""
+    """Every capture has its setup 10 s before; mode 7 and 6 alternate."""
     by_time = {r["tsexec_start"]: r["telecommand"] for r in rows}
     captures = [r for r in rows if "camera_capture" in r["telecommand"]]
     assert captures
     for c in captures:
-        setup_at = parse_stored_time(c["tsexec_start"]) - timedelta(seconds=30)
+        setup_at = parse_stored_time(c["tsexec_start"]) - timedelta(seconds=10)
         assert by_time[format_time(setup_at)] == "CTS1+camera_setup()"
     modes = [r["telecommand"][-4] for r in rows if "control_mode" in r["telecommand"]]
     assert modes == ["7", "6"] * (len(modes) // 2)
@@ -593,16 +593,18 @@ def test_region_photo_rows_daily_folders() -> None:
 
 def test_place_photo_rows() -> None:
     start = TLE_EPOCH
+    info: list[dict[str, Any]] = []
     rows = place_photo_rows(
         TLE.to_satkit(),
         start,
         start + timedelta(days=1),
         places=[(53.5, -113.5, 0, 60)],
+        details=info,
     )
     _checked_tracking_rows(rows)
     assert len(rows) == 5  # Target, mode 7, setup, capture, mode 6.
     assert re.fullmatch(
-        r"Photo of \(53\.5, -113\.5\), \d+° off-nadir, (day|twilight|night) "
+        r"Photo of \(53\.5, -113\.5\), -?\d+° off-nadir, (day|twilight|night) "
         r"\(Sun -?\d+°\)",
         rows[3]["notes"],
     ), rows[3]["notes"]
@@ -627,6 +629,62 @@ def test_place_photo_rows() -> None:
         )
         == 60
     )
+    # Negative looks back: the same pass, after flying past.
+    back = place_photo_rows(
+        TLE.to_satkit(),
+        start,
+        start + timedelta(days=1),
+        places=[(53.5, -113.5, 0, -60)],
+        details=info,
+    )
+    _checked_tracking_rows(back)
+    # Same pass's closest approach (kept out of the notes): forward before it,
+    # back after.
+    near = [d["closest"] for d in info]
+    assert near[0] == near[1]
+    assert near[0] is not None
+    assert -90 <= info[0]["sun_at_place_deg"] <= 90
+    assert f"Sun {info[0]['sun_at_place_deg']:.0f}°" in rows[3]["notes"]
+    assert 0 <= info[0]["satellite_sun"] <= 1
+    assert "closest" not in rows[3]["notes"]
+    capture = parse_stored_time(rows[3]["tsexec_start"])
+    assert capture < near[0][0] < parse_stored_time(back[3]["tsexec_start"])
+    assert 0 <= near[0][1] < 60
+    # The whole pass's, though planning starts after it (looking back).
+    got: list[dict[str, Any]] = []
+    place_photo_rows(
+        TLE.to_satkit(),
+        near[0][0] + timedelta(seconds=30),
+        start + timedelta(days=1),
+        places=[(53.5, -113.5, 0, -50)],
+        mode_lead_sec=15,
+        details=got,
+    )
+    assert got[0]["closest"] == near[0]
+    assert "-" in back[3]["notes"].split("° off-nadir")[0].split(", ")[-1]
+    assert parse_stored_time(back[3]["tsexec_start"]) > parse_stored_time(
+        rows[3]["tsexec_start"]
+    )
+    setup, capture = place_photo_rows(
+        TLE.to_satkit(),
+        start,
+        start + timedelta(days=1),
+        places=[(53.5, -113.5, 0, 0)],
+        setup_lead_sec=20,
+    )[2:4]
+    assert setup["telecommand"] == "CTS1+camera_setup()"
+    assert parse_stored_time(capture["tsexec_start"]) - parse_stored_time(
+        setup["tsexec_start"]
+    ) == timedelta(seconds=20)
+    with pytest.raises(ValueError, match="at least 50 s"):
+        place_photo_rows(
+            TLE.to_satkit(),
+            start,
+            start + timedelta(days=1),
+            places=[(53.5, -113.5, 0, 0)],
+            mode_lead_sec=40,
+            setup_lead_sec=45,
+        )
     with pytest.raises(ValueError, match="never sees"):
         place_photo_rows(
             TLE.to_satkit(),
@@ -660,6 +718,29 @@ def test_place_photo_rows_several() -> None:
     assert sum("fs_make_directory" in r["telecommand"] for r in rows) == 2
     with pytest.raises(ValueError, match="Line 2"):
         parse_places("1, 2\nlat, lon")
+    problems: list[str] = []
+    assert parse_places("1, 2\nlat, lon\n95, 0\n3, 4", problems) == [
+        (1, 2, 0),
+        (3, 4, 0),
+    ]
+    assert [p.split(" isn't")[0] for p in problems] == ["Line 2", "Line 3"]
+    # One unseen place doesn't stop the rest; its reason is kept in its place.
+    problems = []
+    rows = place_photo_rows(
+        TLE.to_satkit(),
+        start,
+        start + timedelta(hours=1),
+        places=[(53.5, -113.5, 0, 0), (-53.5, 66.5, 0, 0), (53.5, -113.5, 0, 0)],
+        problems=problems,
+    )
+    assert len(problems) == 3
+    assert sum("camera_capture" in r["telecommand"] for r in rows) == sum(
+        not p for p in problems
+    )
+    assert [bool(p) for p in problems] == [False, False, True], problems
+    assert re.search(
+        r"Not enough time: closest approach 2\S+ \S+ at \d+°$", problems[2]
+    )
     with pytest.raises(ValueError, match="No places"):
         place_photo_rows(TLE.to_satkit(), start, start, places=[])
 
