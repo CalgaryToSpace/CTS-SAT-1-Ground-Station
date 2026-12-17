@@ -51,6 +51,7 @@ def errors(line: str) -> list[str]:
         "CTS1+bulkup64(SGVsbG8=)!",
         "CTS1+config_set_str_var(CONFIG_str_demo_var_1, hi there )!",
         "CTS1+exec_blob_from_fs(blobs/extended_beacon_v6.blob,0,3000;10)!",
+        "CTS1+exec_blob_from_fs(blobs/extended_beacon_v7.blob,0,9000;5;mpi_history_count=20)!",
         "CTS1+exec_blob_from_fs(blobs/get_stored_beacons_v1.blob,0,ALL;max_count=5)!",
         "CTS1+exec_blob_from_fs(blobs/gnss_bestxyzb_ring_v2.blob,0,1;2;stop|FAKE)!",
         "CTS1+exec_blob_from_fs(blobs/adcs_tweak_config_v1.blob,0,25;203;112;64;16;int;23)!",
@@ -95,6 +96,10 @@ def test_valid(line: str) -> None:
         ("CTS1+echo_back_args(" + "x" * 200 + ")!", "uplink limit"),
         ("CTS1+exec_blob_from_fs(blobs/recover_i2c_v1.blob,0,5;INFO_ONLY)!", "1..4"),
         ("CTS1+exec_blob_from_fs(blobs/copy_file_v1.blob,0,a;b;0)!", "takes 4 args"),
+        (
+            "CTS1+exec_blob_from_fs(blobs/extended_beacon_v6.blob,0,9000;mpi_history_count=20)!",
+            "has no 'mpi_history_count' option",
+        ),
         ("CTS1+exec_blob_from_fs(blobs/x.blob,00,1)!", "no spaces around"),
         ("SSO+ping()!", "SSO+ lines are"),
     ],
