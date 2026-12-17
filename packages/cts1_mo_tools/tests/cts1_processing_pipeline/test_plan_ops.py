@@ -538,12 +538,12 @@ def test_load_satnogs_windows(tmp_path: Path) -> None:
 
 
 def _checked_tracking_rows(rows: list[dict[str, str]]) -> None:
-    """Every capture has its setup 30 s before; mode 7 and 6 alternate."""
+    """Every capture has its setup 10 s before; mode 7 and 6 alternate."""
     by_time = {r["tsexec_start"]: r["telecommand"] for r in rows}
     captures = [r for r in rows if "camera_capture" in r["telecommand"]]
     assert captures
     for c in captures:
-        setup_at = parse_stored_time(c["tsexec_start"]) - timedelta(seconds=30)
+        setup_at = parse_stored_time(c["tsexec_start"]) - timedelta(seconds=10)
         assert by_time[format_time(setup_at)] == "CTS1+camera_setup()"
     modes = [r["telecommand"][-4] for r in rows if "control_mode" in r["telecommand"]]
     assert modes == ["7", "6"] * (len(modes) // 2)
@@ -657,7 +657,7 @@ def test_place_photo_rows() -> None:
         near[0][0] + timedelta(seconds=30),
         start + timedelta(days=1),
         places=[(53.5, -113.5, 0, -50)],
-        mode_lead_sec=35,
+        mode_lead_sec=15,
         details=got,
     )
     assert got[0]["closest"] == near[0]
@@ -665,6 +665,26 @@ def test_place_photo_rows() -> None:
     assert parse_stored_time(back[3]["tsexec_start"]) > parse_stored_time(
         rows[3]["tsexec_start"]
     )
+    setup, capture = place_photo_rows(
+        TLE.to_satkit(),
+        start,
+        start + timedelta(days=1),
+        places=[(53.5, -113.5, 0, 0)],
+        setup_lead_sec=20,
+    )[2:4]
+    assert setup["telecommand"] == "CTS1+camera_setup()"
+    assert parse_stored_time(capture["tsexec_start"]) - parse_stored_time(
+        setup["tsexec_start"]
+    ) == timedelta(seconds=20)
+    with pytest.raises(ValueError, match="at least 50 s"):
+        place_photo_rows(
+            TLE.to_satkit(),
+            start,
+            start + timedelta(days=1),
+            places=[(53.5, -113.5, 0, 0)],
+            mode_lead_sec=40,
+            setup_lead_sec=45,
+        )
     with pytest.raises(ValueError, match="never sees"):
         place_photo_rows(
             TLE.to_satkit(),

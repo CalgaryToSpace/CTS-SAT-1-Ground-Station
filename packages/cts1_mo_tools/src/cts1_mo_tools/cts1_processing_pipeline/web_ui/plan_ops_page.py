@@ -2007,7 +2007,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         "Photo every (s)", value=60, min=1, precision=0
                     ).classes("flex-1")
                     photo_setup_lead = (
-                        ui.number("Setup to capture (s)", value=30, min=0, precision=0)
+                        ui.number("Setup to capture (s)", value=10, min=0, precision=0)
                         .classes("flex-1")
                         .tooltip(
                             "camera_setup this long before each capture. Photo "
@@ -2052,15 +2052,20 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         ui.number(
                             "Point tracking to capture (s)",
                             value=300,
-                            min=35,
+                            min=5,
                             precision=0,
                         )
                         .classes("flex-1")
                         .tooltip(
                             "Tracking mode this long before the capture (its target "
-                            "5 s before that), to settle on the place. At least 35 s: "
-                            "camera_setup is 30 s before the capture."
+                            "5 s before that), to settle on the place. At least "
+                            "setup to capture + 5 s: tracking mode first."
                         )
+                    )
+                    place_setup_lead = (
+                        ui.number("Setup to capture (s)", value=10, min=0, precision=0)
+                        .classes("flex-1")
+                        .tooltip("camera_setup this long before each capture.")
                     )
                 with ui.row().classes("w-full gap-4 no-wrap items-center"):
                     place_folder = ui.select(
@@ -2275,6 +2280,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         for r in place_table.rows
                     ],
                     mode_lead_sec=float(place_mode_lead.value or 0),
+                    setup_lead_sec=float(place_setup_lead.value or 0),
                     daily_folders=place_folder.value == "day",
                     problems=problems,
                     details=details,
@@ -2493,6 +2499,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             night_sun,
             photo_folder,
             place_mode_lead,
+            place_setup_lead,
             place_folder,
             list_page,
         ):

@@ -1599,7 +1599,7 @@ class _Capture:
 
 @dataclass(frozen=True, slots=True)
 class _Timing:
-    setup_lead_sec: float = 30
+    setup_lead_sec: float = 10
     """camera_setup -> capture."""
     retarget_after_sec: float = 15
     """capture -> the next capture's target."""
@@ -1779,7 +1779,7 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
     every_sec: float = 60,
     night_sun_elevation_deg: float = -12,
     merge_gap_sec: float = 60,
-    setup_lead_sec: float = 30,
+    setup_lead_sec: float = 10,
     daily_folders: bool = False,
 ) -> list[dict[str, Any]]:
     """Tracked photos of the aurora/STEVE right under the satellite: on each
@@ -1920,7 +1920,7 @@ def parse_places(
     return places
 
 
-def place_photo_rows(  # noqa: PLR0913
+def place_photo_rows(  # noqa: C901, PLR0913
     tle: sk.TLE,
     start: datetime,
     end: datetime,
@@ -1928,6 +1928,7 @@ def place_photo_rows(  # noqa: PLR0913
     places: Sequence[tuple[float, float, float, float]],
     tolerance_deg: float = 5,
     mode_lead_sec: float = 300,
+    setup_lead_sec: float = 10,
     daily_folders: bool = False,
     problems: list[str] | None = None,
     details: list[dict[str, Any]] | None = None,
@@ -1951,7 +1952,13 @@ def place_photo_rows(  # noqa: PLR0913
     if not places:
         msg = "No places given."
         raise ValueError(msg)
-    timing = _Timing(mode_lead_sec=mode_lead_sec)
+    timing = _Timing(mode_lead_sec=mode_lead_sec, setup_lead_sec=setup_lead_sec)
+    if mode_lead_sec < setup_lead_sec + timing.min_gap_sec:
+        msg = (
+            f"Point tracking must be at least {setup_lead_sec + timing.min_gap_sec:g}"
+            f" s with a {setup_lead_sec:g} s setup (tracking mode first)."
+        )
+        raise ValueError(msg)
     filename_format = (
         CAMERA_DAILY_FILENAME_FORMAT if daily_folders else CAMERA_FILENAME_FORMAT
     )
