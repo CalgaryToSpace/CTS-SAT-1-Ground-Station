@@ -537,6 +537,15 @@ def _build_planner(  # noqa: C901, PLR0915
             else "Practise on a shared copy of the plan"
         ).set_enabled(not trainee)
 
+        # Off on each page load: its warnings get in the way while drafting.
+        validate = ui.switch(
+            "Validate", value=False, on_change=lambda: _reload(force=True)
+        )
+        validate.props("dense").tooltip(
+            "Show the Check column's warnings and invalid fields in red. Turn on"
+            " when reviewing."
+        )
+
     note_inputs: dict[str, ui.input | ui.textarea | ui.select] = {}
     loaded_notes: dict[str, str] = {}  # As stored when last shown.
     notes_aos: str | None = None  # The pass they're of.
@@ -680,15 +689,25 @@ def _build_planner(  # noqa: C901, PLR0915
                         label, on_click=lambda _, key=key, action=action: action(key)
                     ).on("mousedown", js_handler=_KEEP_SELECTION)
         locked = _locked_passes()
+
+        def _checks(c: dict[str, Any]) -> dict[str, str]:
+            """Its Check warning and red fields: none with Validate off."""
+            if not validate.value:
+                return {"check": "", "bad": ""}
+            los = _uplink_los(c["uplink_aos"])
+            return {
+                "check": plan_ops.check_command(c, los),
+                "bad": ",".join(plan_ops.invalid_fields(c, los)),
+            }
+
         shown[:] = [
             c
             | {
                 "locked": "1" if c["uplink_aos"] in locked else "",
                 "uplink": f"{c['uplink_aos'][5:16]}Z" if c["uplink_aos"] else "Later",
-                "check": plan_ops.check_command(c, los := _uplink_los(c["uplink_aos"])),
-                "bad": ",".join(plan_ops.invalid_fields(c, los)),
                 "updated": f"{c['updated_by']} @ {c['updated_at']}Z",
             }
+            | _checks(c)
             for c in store.list_commands()
             if view.value == _ALL or (c["uplink_aos"] or _LATER) == view.value
         ]
