@@ -31,6 +31,7 @@ __all__ = [
     "check_login",
     "downlink_all_rows",
     "downlink_targets",
+    "file_made_times",
     "invalid_fields",
     "is_locked",
     "list_directory_rows",
@@ -789,14 +790,48 @@ def _invalid_telecommand(command: dict[str, Any]) -> dict[str, str]:
     return bad
 
 
-def check_command(command: dict[str, Any], uplink_los: datetime | None) -> str:
-    """`invalid_fields`' reasons and the telecommand's warnings, as one
-    warning; "" if none."""
+def check_command(
+    command: dict[str, Any],
+    uplink_los: datetime | None,
+    made_at: dict[str, datetime] | None = None,
+) -> str:
+    """`invalid_fields`' reasons, the telecommand's warnings, and (by
+    `made_at`, as `file_made_times` gives them) a bulk downlink of a file
+    before it's made, as one warning; "" if none."""
     reasons = [
         *invalid_fields(command, uplink_los).values(),
         *(i.message for i in telecommand_issues(command) if i.severity == "warning"),
     ]
+    if early := _downlinked_before_made(command, made_at or {}):
+        reasons.append(early)
     return "; ".join(f"⚠ {r}" for r in reasons)
+
+
+def _run_time(command: dict[str, Any]) -> datetime | None:
+    """When `command` first runs: its tsexec start, else ("" or "0": at once)
+    its uplink; None if unknown or mistyped."""
+    start = str(command.get("tsexec_start") or "").strip()
+    at = start if start not in {"", "0"} else str(command.get("uplink_aos") or "")
+    try:
+        return parse_stored_time(at) if at.strip() else None
+    except ValueError:
+        return None
+
+
+def _downlinked_before_made(
+    command: dict[str, Any], made_at: dict[str, datetime]
+) -> str:
+    """Why `command` bulk-downlinks a file before it's made; "" if it doesn't."""
+    prefix = BULK_DOWNLINK_COMMAND.split("{", 1)[0]
+    telecommand = str(command.get("telecommand") or "").strip()
+    if not telecommand.startswith(prefix) or (at := _run_time(command)) is None:
+        return ""
+    name = telecommand.removeprefix(prefix).rstrip(")").split(";", 1)[0]
+    path = step_10_pipeline.normalize_path(name)
+    made = made_at.get(path) if path else None
+    if made is None or at >= made:
+        return ""
+    return f"downlinks {path} before it's made ({format_time(made)}Z)"
 
 
 def pass_info_rows(
@@ -1158,6 +1193,37 @@ def load_planned_files(
         pl.lit(PLANNED).alias("listing_status"),
         pl.lit(None, pl.Datetime("us", "UTC")).alias("last_downlinked_at"),
     )
+
+
+CAMERA_CAPTURE_SEC: Final = 25
+"""A capture's time to write its file (cts1_plan_mpi_ops' default)."""
+
+
+def file_made_times(commands: Iterable[dict[str, Any]]) -> dict[str, datetime]:
+    """When each file the plan's MPI recordings and camera captures
+    (`commands`, as `PlanOpsStore.list_commands` gives them) make is done, by
+    path: a capture `CAMERA_CAPTURE_SEC` after it runs, a recording at the next
+    mpi_disable_active_mode (else when it starts). Leaves out ones run as soon
+    as an unknown uplink is: they're made before anything else it uplinks runs.
+    """
+    timed = [
+        (at, str(c["telecommand"] or "")) for c in commands if (at := _run_time(c))
+    ]
+    stops = sorted(
+        t for t, cmd in timed if cmd.startswith("CTS1+mpi_disable_active_mode(")
+    )
+    made: dict[str, datetime] = {}
+    for t, cmd in timed:
+        name = mpi_ops.filename_arg(cmd)
+        if name is None or (path := step_10_pipeline.normalize_path(name)) is None:
+            continue
+        done = (
+            t + timedelta(seconds=CAMERA_CAPTURE_SEC)
+            if cmd.startswith(mpi_ops.CAMERA_CAPTURE_PREFIX)
+            else next((s for s in stops if s >= t), t)
+        )
+        made[path] = max(done, made.get(path, done))  # Remade: the last one.
+    return made
 
 
 def downlink_ranges(
@@ -1545,6 +1611,7 @@ def downlink_all_rows(  # noqa: PLR0913
     gap_sec: int,
     min_repeats: int = 3,
     max_repeats: int = 10,
+    made_at: dict[str, datetime] | None = None,
 ) -> list[dict[str, Any]]:
     """An Interval row per bulk downlink `(target, bytes it sends)`, as
     `downlink_targets` gives them, between `start` and `end`, `gap_sec`
@@ -1556,8 +1623,11 @@ def downlink_all_rows(  # noqa: PLR0913
     with the first targets. A target that doesn't fit there makes way for the
     next one that does; targets that never fit are left out. A target whose
     one pass outlasts every stretch of `min_stations` listening throughout is
-    started just once, in its turn, and gets however far it gets. In time order.
+    started just once, in its turn, and gets however far it gets. A target's
+    file in `made_at` (by path, as `file_made_times` gives them) is only
+    downlinked once it's made. In time order.
     """
+    made_at = made_at or {}
     events = sorted({_ceil_second(t) for _, a, b in schedule for t in (a, b)})
 
     def listening_at(t: datetime) -> list[int]:
@@ -1573,7 +1643,12 @@ def downlink_all_rows(  # noqa: PLR0913
     stretches = sorted(
         (
             t
-            for t in {_ceil_second(start), *events}
+            # A file made mid-stretch can start there.
+            for t in {
+                _ceil_second(start),
+                *events,
+                *map(_ceil_second, made_at.values()),
+            }
             if start <= t < end and len(listening_at(t)) >= min_stations
         ),
         key=lambda t: (miss_chance(t), t),
@@ -1596,7 +1671,9 @@ def downlink_all_rows(  # noqa: PLR0913
                 continue
             next_busy = min((a for a, _ in busy if a > t), default=None)
             listening = listening_at(t)
-            for target, length in queue if len(listening) >= min_stations else []:  # noqa: B007 -- used after the break
+            for target, length in queue if len(listening) >= min_stations else []:
+                if made_at.get(target.split(";", 1)[0], t) > t:
+                    continue  # Not made yet.
                 interval = downlink_interval_sec(length)
                 too_long = interval > longest_sec  # Never fully heard: start once.
                 # shortcut: repeats are for the stations listening at the start,

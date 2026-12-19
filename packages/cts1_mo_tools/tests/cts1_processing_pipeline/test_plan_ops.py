@@ -404,6 +404,74 @@ def test_downlink_all_rows() -> None:
     )
 
 
+def test_downlink_all_rows_waits_for_files_to_be_made() -> None:
+    def at(minutes: float) -> datetime:
+        return AOS + timedelta(minutes=minutes)
+
+    cmd = mpi_ops.CAMERA_CAPTURE_PREFIX
+    commands = [
+        {"uplink_aos": None, "tsexec_start": format_time(t), "telecommand": c}
+        for t, c in [
+            (at(5), f"{cmd}c/late.jpg;1)"),
+            (at(1), "CTS1+mpi_enable_active_mode(/m/a.mpi)"),
+            (at(8), "CTS1+mpi_disable_active_mode()"),
+        ]
+    ]
+    made = plan_ops.file_made_times(
+        [*commands, {"uplink_aos": None, "tsexec_start": "", "telecommand": cmd}]
+    )
+    assert made == {"c/late.jpg": at(5) + timedelta(seconds=25), "m/a.mpi": at(8)}
+    schedule = [(1, at(0), at(30))]
+    targets = [("c/late.jpg;0;0", 750), ("m/a.mpi;0;0", 750), ("seen;0;0", 750)]
+    rows = downlink_all_rows(
+        schedule,
+        {},
+        targets,
+        at(0),
+        at(30),
+        min_stations=1,
+        gap_sec=0,
+        min_repeats=1,
+        max_repeats=1,
+        made_at=made,
+    )
+    assert [(r["tsexec_start"], r["telecommand"].rsplit(",", 1)[1]) for r in rows] == [
+        ("2026-10-25 17:10:00", "seen;0;0)"),  # Not planned: straight away.
+        ("2026-10-25 17:15:25", "c/late.jpg;0;0)"),
+        ("2026-10-25 17:18:00", "m/a.mpi;0;0)"),
+    ]
+
+
+def test_check_command_downlink_before_made() -> None:
+    made = {"c/x.jpg": AOS + timedelta(minutes=5)}
+    downlink = {
+        "mode": "Single",
+        "uplink_aos": format_time(AOS),
+        "telecommand": plan_ops.BULK_DOWNLINK_COMMAND.format(target="c/x.jpg;0;0"),
+        "repeat": "1",
+        "random": "0",
+    }
+
+    def check(start: str) -> str:
+        return plan_ops.check_command(downlink | {"tsexec_start": start}, None, made)
+
+    early = "⚠ downlinks c/x.jpg before it's made (2026-10-25 17:15:00Z)"
+    assert check(format_time(AOS + timedelta(minutes=1))) == early
+    assert check("0") == early  # At uplink.
+    assert check(format_time(AOS + timedelta(minutes=5))) == ""
+    assert plan_ops.check_command(downlink | {"tsexec_start": "0"}, None) == ""
+    # "0" and mistyped times don't break working out when files are made.
+    assert (
+        plan_ops.file_made_times(
+            [
+                {"uplink_aos": None, "tsexec_start": t, "telecommand": c}
+                for t, c in [("0", "x"), ("soon", "x"), ("", "x")]
+            ]
+        )
+        == {}
+    )
+
+
 def test_downlink_all_rows_fills_best_listening_first() -> None:
     def at(minutes: float) -> datetime:
         return AOS + timedelta(minutes=minutes)
