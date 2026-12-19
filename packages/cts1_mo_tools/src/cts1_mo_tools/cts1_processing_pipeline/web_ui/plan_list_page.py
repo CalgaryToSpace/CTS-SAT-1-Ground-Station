@@ -235,7 +235,7 @@ def timeline_option(
     """
     rows = sorted(rows, key=lambda r: r["aos_ms"])
     done = [r for r in rows if r["status"] == "Past"]
-    rows = done[len(done) - past :] + [r for r in rows if r["status"] != "Past"]
+    rows = done[max(len(done) - past, 0) :] + [r for r in rows if r["status"] != "Past"]
     data: dict[str, list[Any]] = {"Uplink window": [], "Interval": [], "Single": []}
     for y, r in enumerate(rows):
         if r["uplink_ms"]:
@@ -260,11 +260,18 @@ def timeline_option(
     data["Reboot"] = []
     return {
         "animation": False,
-        "grid": {"left": 130, "right": 30, "top": 30, "bottom": 30},
+        "useUTC": True,
+        "grid": {"left": 150, "right": 30, "top": 30, "bottom": 30},
         "legend": {"top": 0},
         "tooltip": {"trigger": "item", ":formatter": "p => p.data.tip"},
         "xAxis": {"type": "time"},
-        "yAxis": {"type": "category", "data": [r["aos"] for r in rows]},
+        "yAxis": {
+            "type": "category",
+            "data": [r["aos"] for r in rows],
+            "name": "Uplink pass (AOS, UTC)",
+            "nameLocation": "middle",
+            "nameGap": 130,
+        },
         "series": [
             {
                 "name": name,
@@ -336,7 +343,7 @@ def _build_table(data_dir: Path) -> None:
     with ui.row().classes("w-full items-center gap-4"):
         ui.label("Plan List").classes("text-h5")
         ui.label(
-            "Every RAO uplink pass in the plan (with rows or notes), newest "
+            "Every RAO uplink pass in the plan, newest "
             "first. Click a pass's AOS to open it on the Plan page."
         ).classes("text-gray-600")
         ui.space()
@@ -354,20 +361,22 @@ def _build_table(data_dir: Path) -> None:
             more = ui.button(icon="add").props("dense flat round")
         timeline = ui.echart({}).classes("w-full")
 
-    def _draw_timeline() -> None:
+    def _draw_timeline(by: int = 0) -> None:
+        nonlocal past
+        total = sum(r["status"] == "Past" for r in table.rows)
+        past = min(max(past + by, 0), total)
         option = timeline_option(table.rows, datetime.now(UTC), past, reboot_times)
         timeline.options.update(option)
         timeline.style(f"height: {80 + 28 * max(len(option['yAxis']['data']), 1)}px")
         timeline.update()
-        past_label.text = f"Last {past} past passes, and any upcoming"
+        past_label.text = (
+            f"All {total} past passes" if past >= total else f"Last {past} past passes"
+        ) + ", and any upcoming"
+        more.set_enabled(past < total)
+        less.set_enabled(past > 0)
 
-    def _step(by: int) -> None:
-        nonlocal past
-        past = max(past + by, 0)
-        _draw_timeline()
-
-    less.on_click(lambda: _step(-TIMELINE_PAST_STEP))
-    more.on_click(lambda: _step(TIMELINE_PAST_STEP))
+    less.on_click(lambda: _draw_timeline(-TIMELINE_PAST_STEP))
+    more.on_click(lambda: _draw_timeline(TIMELINE_PAST_STEP))
     table = ui.table(
         columns=_COLUMNS,
         rows=[],
