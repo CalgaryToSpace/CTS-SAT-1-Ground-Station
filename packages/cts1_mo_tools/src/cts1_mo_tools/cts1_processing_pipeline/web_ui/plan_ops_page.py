@@ -1915,7 +1915,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     all_agenda = ui.checkbox("From this agenda").tooltip(
                         "This agenda's MPI recordings and photos, run yet or not, "
                         "that no listing or response has mentioned yet; sizes "
-                        "guessed. Mind each is made before its downlink."
+                        "guessed. Each is downlinked only after it's made."
                     )
                 with ui.row().classes("w-full gap-4 no-wrap"):
                     all_chunk_bytes = ui.number(
@@ -2266,6 +2266,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     gap_sec=int(gap_sec.value or 0),
                     min_repeats=int(min_repeats.value or 1),
                     max_repeats=int(max_repeats.value or 1),
+                    made_at=plan_ops.file_made_times(commands),
                 )
             if _on(windows_tab):
                 ticked = {r["start"] for r in windows_table.selected}
