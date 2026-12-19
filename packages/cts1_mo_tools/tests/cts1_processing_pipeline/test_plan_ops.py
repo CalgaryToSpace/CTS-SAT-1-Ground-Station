@@ -442,6 +442,36 @@ def test_downlink_all_rows_waits_for_files_to_be_made() -> None:
     ]
 
 
+def test_check_command_downlink_before_made() -> None:
+    made = {"c/x.jpg": AOS + timedelta(minutes=5)}
+    downlink = {
+        "mode": "Single",
+        "uplink_aos": format_time(AOS),
+        "telecommand": plan_ops.BULK_DOWNLINK_COMMAND.format(target="c/x.jpg;0;0"),
+        "repeat": "1",
+        "random": "0",
+    }
+
+    def check(start: str) -> str:
+        return plan_ops.check_command(downlink | {"tsexec_start": start}, None, made)
+
+    early = "⚠ downlinks c/x.jpg before it's made (2026-10-25 17:15:00Z)"
+    assert check(format_time(AOS + timedelta(minutes=1))) == early
+    assert check("0") == early  # At uplink.
+    assert check(format_time(AOS + timedelta(minutes=5))) == ""
+    assert plan_ops.check_command(downlink | {"tsexec_start": "0"}, None) == ""
+    # "0" and mistyped times don't break working out when files are made.
+    assert (
+        plan_ops.file_made_times(
+            [
+                {"uplink_aos": None, "tsexec_start": t, "telecommand": c}
+                for t, c in [("0", "x"), ("soon", "x"), ("", "x")]
+            ]
+        )
+        == {}
+    )
+
+
 def test_downlink_all_rows_fills_best_listening_first() -> None:
     def at(minutes: float) -> datetime:
         return AOS + timedelta(minutes=minutes)

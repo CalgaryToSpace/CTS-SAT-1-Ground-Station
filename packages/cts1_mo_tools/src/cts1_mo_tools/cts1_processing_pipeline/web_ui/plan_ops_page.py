@@ -705,6 +705,8 @@ def _build_planner(  # noqa: C901, PLR0915
                         ),
                     ).on("mousedown", js_handler=_KEEP_SELECTION)
         locked = _locked_passes()
+        commands = store.list_commands()
+        made_at = plan_ops.file_made_times(commands) if validate.value else {}
 
         def _checks(c: dict[str, Any]) -> dict[str, str]:
             """Its Check warning and red fields: none with Validate off."""
@@ -712,7 +714,7 @@ def _build_planner(  # noqa: C901, PLR0915
                 return {"check": "", "bad": ""}
             los = _uplink_los(c["uplink_aos"])
             return {
-                "check": plan_ops.check_command(c, los),
+                "check": plan_ops.check_command(c, los, made_at),
                 "bad": ",".join(plan_ops.invalid_fields(c, los)),
             }
 
@@ -724,7 +726,7 @@ def _build_planner(  # noqa: C901, PLR0915
                 "updated": f"{c['updated_by']} @ {c['updated_at']}Z",
             }
             | _checks(c)
-            for c in store.list_commands()
+            for c in commands
             if view.value == _ALL or (c["uplink_aos"] or _LATER) == view.value
         ]
         view_lock = locked.get(view.value)

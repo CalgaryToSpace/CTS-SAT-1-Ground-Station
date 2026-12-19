@@ -790,14 +790,48 @@ def _invalid_telecommand(command: dict[str, Any]) -> dict[str, str]:
     return bad
 
 
-def check_command(command: dict[str, Any], uplink_los: datetime | None) -> str:
-    """`invalid_fields`' reasons and the telecommand's warnings, as one
-    warning; "" if none."""
+def check_command(
+    command: dict[str, Any],
+    uplink_los: datetime | None,
+    made_at: dict[str, datetime] | None = None,
+) -> str:
+    """`invalid_fields`' reasons, the telecommand's warnings, and (by
+    `made_at`, as `file_made_times` gives them) a bulk downlink of a file
+    before it's made, as one warning; "" if none."""
     reasons = [
         *invalid_fields(command, uplink_los).values(),
         *(i.message for i in telecommand_issues(command) if i.severity == "warning"),
     ]
+    if early := _downlinked_before_made(command, made_at or {}):
+        reasons.append(early)
     return "; ".join(f"⚠ {r}" for r in reasons)
+
+
+def _run_time(command: dict[str, Any]) -> datetime | None:
+    """When `command` first runs: its tsexec start, else ("" or "0": at once)
+    its uplink; None if unknown or mistyped."""
+    start = str(command.get("tsexec_start") or "").strip()
+    at = start if start not in {"", "0"} else str(command.get("uplink_aos") or "")
+    try:
+        return parse_stored_time(at) if at.strip() else None
+    except ValueError:
+        return None
+
+
+def _downlinked_before_made(
+    command: dict[str, Any], made_at: dict[str, datetime]
+) -> str:
+    """Why `command` bulk-downlinks a file before it's made; "" if it doesn't."""
+    prefix = BULK_DOWNLINK_COMMAND.split("{", 1)[0]
+    telecommand = str(command.get("telecommand") or "").strip()
+    if not telecommand.startswith(prefix) or (at := _run_time(command)) is None:
+        return ""
+    name = telecommand.removeprefix(prefix).rstrip(")").split(";", 1)[0]
+    path = step_10_pipeline.normalize_path(name)
+    made = made_at.get(path) if path else None
+    if made is None or at >= made:
+        return ""
+    return f"downlinks {path} before it's made ({format_time(made)}Z)"
 
 
 def pass_info_rows(
@@ -1173,9 +1207,7 @@ def file_made_times(commands: Iterable[dict[str, Any]]) -> dict[str, datetime]:
     as an unknown uplink is: they're made before anything else it uplinks runs.
     """
     timed = [
-        (parse_stored_time(at), c["telecommand"])
-        for c in commands
-        if (at := c["tsexec_start"] or c["uplink_aos"])
+        (at, str(c["telecommand"] or "")) for c in commands if (at := _run_time(c))
     ]
     stops = sorted(
         t for t, cmd in timed if cmd.startswith("CTS1+mpi_disable_active_mode(")
