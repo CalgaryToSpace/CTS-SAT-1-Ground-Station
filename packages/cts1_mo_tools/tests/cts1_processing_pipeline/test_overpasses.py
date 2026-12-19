@@ -7,7 +7,7 @@ import pytest
 from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
     pipeline as step_7_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.web_ui import plan_ops
+from cts1_mo_tools.cts1_processing_pipeline.web_ui import plan_list_page, plan_ops
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses import (
     RAO,
     Tle,
@@ -19,6 +19,7 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses import (
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_list_page import (
     pass_rows,
+    timeline_option,
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import pass_key
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops_page import (
@@ -104,6 +105,60 @@ def test_uplink_pass_rows(tmp_path: Path) -> None:
     assert rows[noted]["summary"] == "Just notes"
     assert rows[noted]["status"] == "Upcoming"
     assert (rows[noted]["rows"], rows[noted]["uplink"]) == (0, 0)
+    # "At once" rows aren't on the timeline; the uplink window is.
+    assert rows[key]["uplink_ms"] == [
+        rows[key]["aos_ms"],
+        int(p.los.timestamp() * 1000),
+    ]
+    assert (rows[key]["singles"], rows[noted]["uplink_ms"]) == ([], None)
+
+
+def test_timeline_option() -> None:
+    aos = datetime(2026, 12, 10, 8, 0, tzinfo=UTC)
+    single = dict(plan_ops.FIELD_DEFAULTS, telecommand="CTS1+a()!")
+    interval = {**single, "mode": "Interval", "interval": "5m"}
+    commands = [
+        {**single, "tsexec_start": "2026-12-10 09:00:00"},
+        {**single, "tsexec_start": "2026-12-10 09:00:00", "telecommand": "<b>"},
+        {
+            **interval,
+            "tsexec_start": "2026-12-10 10:00:00",
+            "tsexec_end": "2026-12-10 11:00:00",
+        },
+        {**interval, "tsexec_start": "2026-12-10 10:00:00"},  # No end: left out.
+    ]
+    row: dict[str, Any] = {
+        "status": "Past",
+        "aos": "2026-12-10 08:00Z",
+        "los": "08:10Z",
+        "aos_ms": int(aos.timestamp() * 1000),
+        "uplink_ms": [
+            int(aos.timestamp() * 1000),
+            int(aos.timestamp() * 1000) + 600_000,
+        ],
+        **plan_list_page._timeline_items(commands),  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    }
+    option = timeline_option([row], aos, 1, [])
+    uplink, intervals, singles, _ = (s["data"] for s in option["series"])
+    assert [d["value"][2] for d in uplink] == [0]
+    assert len(intervals) == 1
+    assert intervals[0]["value"][1] - intervals[0]["value"][0] == 3_600_000
+    assert len(singles) == 1  # The two at 09:00 together, HTML escaped.
+    assert "CTS1+a()!<br>&lt;b&gt;" in singles[0]["tip"]
+    # The last `past` past passes, then every upcoming one.
+    rows: list[dict[str, Any]] = [
+        {**row, "aos_ms": row["aos_ms"] + i, "aos": str(i), "status": status}
+        for i, status in enumerate(["Past"] * 3 + ["In progress", "Upcoming"])
+    ]
+    assert timeline_option(rows, aos, 2, [])["yAxis"]["data"] == ["1", "2", "3", "4"]
+    assert timeline_option(rows, aos, 0, [])["yAxis"]["data"] == ["3", "4"]
+    assert len(timeline_option(rows, aos, 25, [])["yAxis"]["data"]) == 5  # All.
+    # Reboots only within the passes' time.
+    ms = row["aos_ms"]
+    reboot_lines = timeline_option([row], aos, 1, [[ms + 1, "in"], [ms - 1, "out"]])[
+        "series"
+    ][3]["markLine"]["data"]
+    assert reboot_lines == [{"xAxis": ms + 1, "tip": "in"}]
 
 
 def test_load_latest_tle_raises_without_history(tmp_path: Path) -> None:

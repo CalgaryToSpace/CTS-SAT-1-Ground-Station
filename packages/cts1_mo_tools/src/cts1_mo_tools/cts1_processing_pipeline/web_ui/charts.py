@@ -470,6 +470,7 @@ def chart_option(spec: ChartSpec, df: pl.DataFrame) -> dict[str, Any] | None:
         categories = sorted({row[1] for row in data})
         return {
             "animation": False,
+            "useUTC": True,  # axis labels in UTC, matching the tooltips
             "title": {"text": spec.title, "textStyle": {"fontSize": 14}},
             "grid": {"left": 110, "right": 20, "top": 40, "bottom": 30},
             "tooltip": {
@@ -543,6 +544,7 @@ def chart_option(spec: ChartSpec, df: pl.DataFrame) -> dict[str, Any] | None:
         )
     return {
         "animation": False,
+        "useUTC": True,  # axis labels in UTC, matching the tooltips
         "title": {"text": spec.title, "textStyle": {"fontSize": 14}},
         "grid": {
             "left": 60,
@@ -594,6 +596,7 @@ def packet_counts_histogram_option(
     ]
     return {
         "animation": False,
+        "useUTC": True,  # axis labels in UTC, matching the tooltips
         "title": {"text": title, "textStyle": {"fontSize": 14}},
         "grid": {"left": 60, "right": 20, "top": 64, "bottom": 30},
         "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
@@ -661,6 +664,7 @@ def receive_delay_option(medians: pl.DataFrame, *, title: str) -> dict[str, Any]
     }
     return {
         "animation": False,
+        "useUTC": True,  # axis labels in UTC, matching the tooltips
         "title": {"text": title, "textStyle": {"fontSize": 14}},
         "grid": {"left": 60, "right": 20, "top": 64, "bottom": 30},
         "tooltip": {
@@ -794,6 +798,7 @@ def channel_states_option(
 
     return {
         "animation": False,
+        "useUTC": True,  # axis labels in UTC, matching the tooltips
         "title": {"text": title, "textStyle": {"fontSize": 14}},
         "grid": {"left": 190, "right": 20, "top": 50, "bottom": 30},
         "tooltip": {
@@ -878,6 +883,7 @@ def collection_timeline_option(
         )
     return {
         "animation": False,
+        "useUTC": True,  # axis labels in UTC, matching the tooltips
         "title": {"text": title, "textStyle": {"fontSize": 14}},
         "grid": {"left": 170, "right": 30, "top": 40, "bottom": 70},
         "tooltip": {
