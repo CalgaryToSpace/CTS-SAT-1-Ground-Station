@@ -640,6 +640,10 @@ def _adcs_chart_option(adcs: pl.DataFrame, extent: float) -> dict[str, Any]:
 _MOMENT_CHART_HEIGHT = 120  # px
 # Moment points by signal strength, weakest first: faint grey, so a frame
 # with no signal (whose moment is just mid-strip) fades out, to bright red.
+# The strength at which points reach the strongest colour, as a percentile of
+# the collection's: low, as most frames hold no signal, so the few that do
+# stand out rather than only the very strongest of them.
+_MOMENT_STRONG_PERCENTILE = 90.0
 _MOMENT_COLORS = ("#d1d5db", "#f8c932", "#f98e09", "#b91c1c")
 
 
@@ -653,7 +657,7 @@ def _moment_chart_option(
     whose x axis runs 0..`extent` strip columns and y axis over the strip's
     pixels, top to bottom as the strip has them, so it lines up with it --
     each point coloured by its frame's signal strength, from the 1st to the
-    99.5th percentile of them.
+    `_MOMENT_STRONG_PERCENTILE`th percentile of them.
     """
     moment = mpi_strip.MOMENT_MODE_COLUMNS[mode]
     strength = mpi_strip.STRENGTH_MODE_COLUMNS[mode]
@@ -667,8 +671,11 @@ def _moment_chart_option(
         for i, c in enumerate(strip.columns)
         if c.frame_index is not None and frames[c.frame_index][moment] is not None
     ]
+    strengths = [p[3] for p in points]
     low, high = (
-        np.percentile([p[3] for p in points], (1.0, 99.5)) if points else (0.0, 1.0)
+        np.percentile(strengths, (1.0, _MOMENT_STRONG_PERCENTILE))
+        if points
+        else (0.0, 1.0)
     )
     no_axis = {"show": False}
     return {
@@ -851,6 +858,13 @@ def _strip_body(  # noqa: PLR0913
                     .style(f"height: {_MOMENT_CHART_HEIGHT}px")
                 ):
                     ui.label("Signal moment (pixel)").classes("text-xs font-bold")
+                    ui.label("Proxy for ion arrival angle").classes(
+                        "text-xs text-grey"
+                    ).tooltip(
+                        "The detector pixel the frame's signal centres on: "
+                        "where along the strip ions land, which follows the "
+                        "angle they arrive at."
+                    )
                     ui.label("Coloured by signal strength:").classes("text-xs")
                     _legend(
                         f"linear-gradient(to right, {', '.join(_MOMENT_COLORS)})",
