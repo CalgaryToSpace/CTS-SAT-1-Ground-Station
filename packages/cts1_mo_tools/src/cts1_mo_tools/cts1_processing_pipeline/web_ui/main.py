@@ -307,7 +307,7 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
     @ui.page(SPACE_WEATHER_PATH, title=_page_title(SPACE_WEATHER_PATH))
     def space_weather_page() -> None:
         _nav()
-        build_space_weather_page()
+        build_space_weather_page(args.data_dir)
 
     register_raw_export_route(app, args.data_dir)
     register_preview_image_route(app)

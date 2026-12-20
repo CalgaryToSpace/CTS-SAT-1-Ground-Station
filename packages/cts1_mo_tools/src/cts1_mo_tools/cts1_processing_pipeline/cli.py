@@ -24,6 +24,7 @@ Usage (uv):
     uv run cts1_processing_pipeline step_11
     uv run cts1_processing_pipeline step_12
     uv run cts1_processing_pipeline step_13
+    uv run cts1_processing_pipeline step_14
     uv run cts1_processing_pipeline parquet_steps
     uv run cts1_processing_pipeline daemon
     uv run cts1_processing_pipeline daemon --start "3 days" --interval 5
@@ -75,6 +76,9 @@ from .step_11_reassemble_downlinked_files import (
 )
 from .step_12_detect_tx_outages import pipeline as step_12_detect_tx_outages
 from .step_13_fetch_satnogs_schedule import pipeline as step_13_fetch_satnogs_schedule
+from .step_14_archive_geomag_forecasts import (
+    pipeline as step_14_archive_geomag_forecasts,
+)
 
 DEFAULT_DATA_DIR = step_0_list_observations.DEFAULT_DATA_DIR
 
@@ -223,11 +227,17 @@ class Step13Args:
 
 
 @dataclass(frozen=True, slots=True)
+class Step14Args:
+    """Step 14: append GFZ's latest Kp, Hp30 and Hp60 forecast runs to
+    geomag_forecasts, skipping any already archived."""
+
+
+@dataclass(frozen=True, slots=True)
 class ParquetStepsArgs:
     """Run every parquet-in-parquet-out step (2-6 and 8-12) once, in order --
     e.g. to regenerate their outputs after changing one of them. Unlike the
-    daemon, this doesn't list, download or fetch anything (steps 0, 1, 7
-    and 13): step 8 uses whatever tle_history is already in --data-dir."""
+    daemon, this doesn't list, download or fetch anything (steps 0, 1, 7,
+    13 and 14): step 8 uses whatever tle_history is already in --data-dir."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,6 +300,7 @@ Command = (
     | Annotated[Step11Args, tyro.conf.subcommand(name="step_11", prefix_name=False)]
     | Annotated[Step12Args, tyro.conf.subcommand(name="step_12", prefix_name=False)]
     | Annotated[Step13Args, tyro.conf.subcommand(name="step_13", prefix_name=False)]
+    | Annotated[Step14Args, tyro.conf.subcommand(name="step_14", prefix_name=False)]
     | Annotated[
         ParquetStepsArgs,
         tyro.conf.subcommand(name="parquet_steps", prefix_name=False),
@@ -422,6 +433,8 @@ def main() -> None:
             step_13_fetch_satnogs_schedule.run(
                 norad_id=args.command.norad_id, data_dir=args.data_dir
             )
+        elif isinstance(args.command, Step14Args):
+            step_14_archive_geomag_forecasts.run(data_dir=args.data_dir)
         elif isinstance(args.command, ParquetStepsArgs):
             _run_parquet_steps(args.data_dir)
         elif isinstance(args.command, DaemonArgs):  # pyright: ignore[reportUnnecessaryIsInstance]

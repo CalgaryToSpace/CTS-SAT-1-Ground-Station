@@ -56,6 +56,9 @@ from cts1_mo_tools.cts1_processing_pipeline.step_12_detect_tx_outages import (
 from cts1_mo_tools.cts1_processing_pipeline.step_13_fetch_satnogs_schedule import (
     pipeline as step_13_pipeline,
 )
+from cts1_mo_tools.cts1_processing_pipeline.step_14_archive_geomag_forecasts import (
+    pipeline as step_14_pipeline,
+)
 from loguru import logger
 
 # ---------------------------------------------------------------------------
@@ -406,6 +409,7 @@ def test_every_step_announces_itself(
         step_11_pipeline,
         step_12_pipeline,
         step_13_pipeline,
+        step_14_pipeline,
     ):
         monkeypatch.setattr(module, "run", do_nothing)
 

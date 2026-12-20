@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 # produces it -- kept in sync with `export_tables.TABLE_SPECS` and
 # `daemon.STEP_NAMES` by hand (checked by `test_export_page`), rather than
 # generated from them, since the diagram also needs to show each step's
-# inputs and the external sources (SatNOGS, Hugging Face), which aren't
+# inputs and the external sources (SatNOGS, Hugging Face, GFZ), which aren't
 # tables at all. Laid out top-to-bottom: there are too many steps for a
 # left-to-right layout to stay readable at page width.
 PIPELINE_FLOWCHART = """
@@ -78,6 +78,9 @@ flowchart TD
     step12 --> tx_outages[("tx_outages")]
     satnogs --> step13["Step 13\\nFetch SatNOGS Schedule"]
     step13 --> satnogs_schedule[("satnogs_schedule")]
+    gfz[("GFZ Potsdam\\nKp/Hpo Forecasts")]
+    gfz --> step14["Step 14\\nArchive Geomagnetic Forecasts"]
+    step14 --> geomag_forecasts[("geomag_forecasts")]
     %% Invisible links holding step 7 (which only step 8 reads) up top with
     %% step 0 -- the layout otherwise pulls it down, right next to step 8.
     huggingface ~~~ step0
@@ -86,9 +89,9 @@ flowchart TD
     classDef source fill:#eceff1,stroke:#607d8b,color:#263238
     classDef step fill:#bbdefb,stroke:#1565c0,color:#0d47a1,font-weight:bold
     classDef output fill:#c8e6c9,stroke:#2e7d32,color:#1b5e20
-    class satnogs,huggingface source
+    class satnogs,huggingface,gfz source
     class step0,step1,step2,step3,step4,step5,step6,step7 step
-    class step8,step9,step10,step11,step12,step13 step
+    class step8,step9,step10,step11,step12,step13,step14 step
     class raw_observations,observation_listing_windows output
     class observation_listing_history,raw_packets,decoder_runs output
     class distinct_packets,everything_decoded output
@@ -96,7 +99,7 @@ flowchart TD
     class mpi_collections,mpi_analyses,mpi_frames_cleaned output
     class satellite_files,satellite_file_mentions output
     class file_downlink_time_periods,downlinked_files,tx_outages output
-    class satnogs_schedule output
+    class satnogs_schedule,geomag_forecasts output
 """
 
 RANGE_INPUT_MASK = "####-##-## ##:##:##"

@@ -120,10 +120,16 @@ web UI as two containers sharing that directory.
 * Refetched at most every 30 minutes. A failed fetch keeps the previous file and only logs a warning.
 * Output: `satnogs_schedule.parquet` -- one row per scheduled observation: `observation_id`, `ground_station_id`, `start`, `end` (UTC), and `fetched_at`. For planning downlinks for when stations are listening.
 
+### Step 14: Archive geomagnetic forecasts
+
+* Fetch GFZ Potsdam's latest ensemble forecasts of Kp, Hp30 and Hp60 (the next 3 days), and append each run that differs from the last one archived for its index. Doesn't depend on any other step. A failed fetch skips that index and only logs a warning.
+* GFZ's files carry no issue time, so `fetched_at` (first fetch of the run) stands in for it, late by up to one daemon interval.
+* Output: `geomag_forecasts.parquet` -- one row per forecast interval per run: `index`, `fetched_at`, `time` (interval start, UTC), and the ensemble's `minimum`, `median`, `maximum`. The web UI's Space Weather page scores it against the observed indices (`score_forecasts`: error of the median, bias, and how often the observed value fell within the min-max range, by lead time).
+
 ### Parquet steps
 
 * `cts1_processing_pipeline parquet_steps` runs every parquet-in-parquet-out step (2-6 and 8-12) once, in order -- e.g. to regenerate their outputs after changing one of them.
-* Unlike the daemon, it doesn't list, download or fetch anything (steps 0, 1, 7 and 13), and runs once rather than continuously. Step 8 uses whatever `tle_history.parquet` is already in `--data-dir`.
+* Unlike the daemon, it doesn't list, download or fetch anything (steps 0, 1, 7, 13 and 14), and runs once rather than continuously. Step 8 uses whatever `tle_history.parquet` is already in `--data-dir`.
 
 ### Partitioned outputs and incremental runs
 
@@ -134,7 +140,7 @@ web UI as two containers sharing that directory.
 
 ### Daemon
 
-* Runs steps 0-13 continuously instead of one-off: an initial backfill of `--start` (default: 24h), then a rerun of steps 0 through 13 every `--interval` minutes (default: 15).
+* Runs steps 0-14 continuously instead of one-off: an initial backfill of `--start` (default: 24h), then a rerun of steps 0 through 14 every `--interval` minutes (default: 15).
 * `--start` is resolved to an absolute time once, at startup, and every run covers the same span: step 0 only re-lists the tail of the listing windows that haven't settled yet (about the last hour of observations), and step 1 only decodes observations not already recorded in `decoder_runs`. So a SatNOGS observation that was still uploading during one run is picked up by the next.
 * With `--idle-backfill` (or `CTS1_IDLE_BACKFILL=1`), the time between runs is spent backfilling steps 0 and 1 for the history before `--start`, back to the satellite's first observations: one 12h listing window at a time, newest first, picking only windows step 0 hasn't listed or with observations step 1 hasn't decoded. A trigger request or the next scheduled run is honoured between windows. Steps 2-6 pick up the backfilled packets on the next run.
 * Runs until interrupted (Ctrl+C).
