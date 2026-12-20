@@ -157,6 +157,7 @@ AGENDA_LOCK_VALUES: Final = (
     "Locked - Ready to Send",
     "Locked - As Sent",
     "Locked - Planned, Not Sent",
+    "Locked - Pass Skipped",
 )
 """The picklist for a pass's `agenda_lock` note; unset reads as the first.
 Every other value locks the pass's agenda: its commands and other notes."""

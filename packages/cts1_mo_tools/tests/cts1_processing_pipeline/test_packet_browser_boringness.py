@@ -54,6 +54,16 @@ _CASES = [
         BORING,
     ),
     (
+        "extended_beacon_blob_v7 success, store=OK, cursor=r10/140 (wrapped), "
+        "stored=16160, store_fails=3, tx_fails=2, i2c1_repairs=2, history_sent=8/8",
+        BORING,
+    ),
+    (
+        "extended_beacon_blob_v7 success, store=OK, cursor=r10/140 (wrapped), "
+        "stored=16160, store_fails=3, tx_fails=2, i2c1_repairs=2, history_sent=7/8",
+        INTERESTING,
+    ),
+    (
         "extended_beacon_blob_v5 success, store=OK, cursor=r0/146, stored=146, "
         "store_fails=0, history_sent=3/5",
         INTERESTING,

@@ -43,6 +43,7 @@ _LOCK_COLORS: Final = {
     "Locked - Ready to Send": "primary",
     "Locked - As Sent": "positive",
     "Locked - Planned, Not Sent": "negative",
+    "Locked - Pass Skipped": "blue-grey",
 }
 """Each Agenda lock's badge colour (Quasar's), by its stage."""
 assert _LOCK_COLORS.keys() == set(plan_ops.AGENDA_LOCK_VALUES)

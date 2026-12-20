@@ -351,6 +351,9 @@ def _build_planner(  # noqa: C901, PLR0915
         # Items keep their width (else labels wrap in place), so an overflow
         # shows `_FIT_TOOLS` that they don't fit.
         " .plan-tools > * { flex-shrink: 0; }"
+        # Smaller labels, so they fit on smaller laptop screens before hiding.
+        " .plan-tools .q-btn__content > .block, .plan-tools .q-toggle__label"
+        " { font-size: 0.8rem; }"
         " .plan-tools.icons-only { flex-wrap: wrap; }"
         # A locked pass's Agenda lock: as the old banner, in place of it.
         " .agenda-locked .q-field__control { background: #546e7a;"
@@ -403,7 +406,8 @@ def _build_planner(  # noqa: C901, PLR0915
     def _tool(text: str, icon: str, tip: str = "", **kwargs: Any) -> ui.button:
         button = ui.button(text, icon=icon, **kwargs).props("flat dense no-caps")
         if tip:
-            button.tooltip(tip)
+            # Named first: in icons-only mode the tooltip is all that says what it is.
+            button.tooltip(f"{text.rstrip('…')}: {tip}")
         return button
 
     with (
@@ -475,7 +479,12 @@ def _build_planner(  # noqa: C901, PLR0915
         sort_rows = _tool("Sort", "sort", "By uplink pass, then tsexec Start")
         # Seldom-used tools, out of the way: a tool's width, no dropdown arrow.
         # Not auto-close, so the Move/Copy items can open their submenus.
-        with _tool("More", "more_horiz", "More tools"), ui.menu() as more_menu:
+        with (
+            _tool(
+                "More", "more_horiz", "Move/copy rows, save a recipe, clear the agenda"
+            ),
+            ui.menu() as more_menu,
+        ):
 
             def _submenu_item(text: str, tip: str) -> tuple[ui.menu_item, ui.menu]:
                 """An item opening a submenu of passes (filled in by `_reload`)."""
@@ -511,7 +520,7 @@ def _build_planner(  # noqa: C901, PLR0915
         with (
             ui.dropdown_button("Export", icon="download", auto_close=True)
             .props("flat dense no-caps")
-            .tooltip("Download or copy the agenda")
+            .tooltip("Export: Download or copy the agenda")
         ):
             download, copy, copy_with_header, excel, png, copy_png = (
                 ui.menu_item(text).on("mousedown", js_handler=_KEEP_SELECTION)
@@ -664,8 +673,11 @@ def _build_planner(  # noqa: C901, PLR0915
         for aos in keep - options.keys() - {_ALL, _LATER, None}:
             options[aos] = f"{aos}Z"  # Passes too old (or re-predicted).
         labels = {_LATER: "Uplink later"} | dict(sorted(options.items()))
+        now = datetime.now(UTC)
         return {
             key: ("🔒 " if key in locked else "")
+            # Ended: kept listed (for its rows), but not to plan for.
+            + ("past · " if key != _LATER and (_uplink_los(key) or now) < now else "")
             + label
             + _commands_str(counts[None if key == _LATER else key])
             for key, label in labels.items()
@@ -772,9 +784,13 @@ def _build_planner(  # noqa: C901, PLR0915
         copy_with_header.set_enabled(view.value not in {_ALL, _LATER})
         png.set_enabled(view.value not in {_ALL, _LATER})
         copy_png.set_enabled(view.value not in {_ALL, _LATER})
-        sort_rows.set_enabled(
-            view_lock is None and shown != sorted(shown, key=plan_ops.sort_key)
-        )
+        sort_due = view_lock is None and shown != sorted(shown, key=plan_ops.sort_key)
+        sort_rows.set_enabled(sort_due)
+        # Filled orange while due, so it's noticed; flat like the rest otherwise.
+        if sort_due:
+            sort_rows.props("unelevated color=orange-8", remove="flat")
+        else:
+            sort_rows.props("flat color=primary", remove="unelevated")
         undo.set_enabled(store.can_undo(user))
         pass_window.set_content(_pass_info_html(view.value, passes.get(view.value)))
         agenda_counts.set_content(_pass_stats_html(shown, _selected_aos()))
@@ -1208,22 +1224,25 @@ def _build_planner(  # noqa: C901, PLR0915
         old |= {link_aos or ""}
         old -= passes.keys() | {""}
         passes.update(await run.io_bound(passes_at, data_dir, old) or {})
-        _reload(force=True)
-        # Default to planning the next pass the picker lists (setting it
-        # reloads the sheet): one it doesn't (below Min peak) would select
-        # nothing, its value None.
+        # Pick the pass before the first load, so "All rows" doesn't flash
+        # first. Default to the next pass the picker lists: one it doesn't
+        # (below Min peak) would select nothing, its value None.
+        view.set_options({_ALL: "All rows"} | _options())
         upcoming = [
             key
             for key in sorted(view.options)
             if (p := passes.get(key)) is not None and p.aos > now
         ]
-        if link_aos:
-            view.value = link_aos
-        elif upcoming and view.value == _ALL:
-            view.value = upcoming[0]
+        pick = link_aos or (upcoming[0] if upcoming and view.value == _ALL else None)
+        if pick and pick != view.value:
+            view.value = pick  # Reloads the sheet.
+        else:
+            _reload(force=True)
+        poll.activate()
 
     ui.timer(0, _load_passes, once=True)
-    ui.timer(_POLL_SEC, _reload)
+    # Not until the pass is picked: else it would show "All rows" meanwhile.
+    poll = ui.timer(_POLL_SEC, _reload, active=False)
     ui.timer(0, lambda: ui.run_javascript(_FIT_TOOLS % toolbar.id), once=True)
 
 
