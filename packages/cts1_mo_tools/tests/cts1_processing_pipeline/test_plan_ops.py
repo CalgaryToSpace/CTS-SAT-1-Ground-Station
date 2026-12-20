@@ -606,14 +606,26 @@ def test_load_satnogs_windows(tmp_path: Path) -> None:
     assert table[0]["start"] == plan_ops.format_time(AOS + timedelta(minutes=1))
 
 
-def _checked_tracking_rows(rows: list[dict[str, str]]) -> None:
-    """Every capture has its setup 10 s before; mode 7 and 6 alternate."""
+def _checked_tracking_rows(
+    rows: list[dict[str, str]], *, setup_each: bool = False
+) -> None:
+    """A pass's first capture (`setup_each`: every capture) has its setup 10 s
+    before, and no other setups; mode 7 and 6 alternate."""
     by_time = {r["tsexec_start"]: r["telecommand"] for r in rows}
     captures = [r for r in rows if "camera_capture" in r["telecommand"]]
     assert captures
-    for c in captures:
-        setup_at = parse_stored_time(c["tsexec_start"]) - timedelta(seconds=10)
-        assert by_time[format_time(setup_at)] == "CTS1+camera_setup()"
+    first = False
+    for r in rows:
+        if "control_mode" in r["telecommand"] and r["telecommand"][-4] == "7":
+            first = True  # Tracking mode: a new pass.
+        if "camera_capture" in r["telecommand"]:
+            setup_at = parse_stored_time(r["tsexec_start"]) - timedelta(seconds=10)
+            has_setup = by_time.get(format_time(setup_at)) == "CTS1+camera_setup()"
+            assert has_setup == (first or setup_each), r
+            first = False
+    n_setups = sum(r["telecommand"] == "CTS1+camera_setup()" for r in rows)
+    passes = sum("control_mode" in r["telecommand"] for r in rows) // 2
+    assert n_setups == (len(captures) if setup_each else passes)
     modes = [r["telecommand"][-4] for r in rows if "control_mode" in r["telecommand"]]
     assert modes == ["7", "6"] * (len(modes) // 2)
 
@@ -631,10 +643,43 @@ def test_region_photo_rows() -> None:
     assert any(r["notes"].startswith("Aim at STEVE") for r in rows) or any(
         r["notes"].startswith("Aim at Aurora") for r in rows
     )
+    assert all("camera_capture_v3.blob" in c["telecommand"] for c in captures(rows))
+    assert len(captures(rows)) > passes(rows)  # Some passes take several.
+    with pytest.raises(ValueError, match="at least 20 s with camera_capture_v3"):
+        region_photo_rows(TLE.to_satkit(), start, start, every_sec=19)
     with pytest.raises(ValueError, match="at least 65 s with a 45 s setup"):
         region_photo_rows(
-            TLE.to_satkit(), start, start, every_sec=60, setup_lead_sec=45
+            TLE.to_satkit(),
+            start,
+            start,
+            every_sec=60,
+            setup_lead_sec=45,
+            capture_blob="camera_capture_v2",
         )
+    with pytest.raises(ValueError, match="Unknown camera capture blob"):
+        region_photo_rows(
+            TLE.to_satkit(), start, start + timedelta(hours=12), capture_blob="nope"
+        )
+
+
+def captures(rows: list[dict[str, str]]) -> list[dict[str, str]]:
+    return [r for r in rows if "camera_capture" in r["telecommand"]]
+
+
+def passes(rows: list[dict[str, str]]) -> int:
+    return sum("control_mode" in r["telecommand"] for r in rows) // 2
+
+
+def test_region_photo_rows_v2() -> None:
+    start = TLE_EPOCH
+    rows = region_photo_rows(
+        TLE.to_satkit(),
+        start,
+        start + timedelta(hours=12),
+        capture_blob="camera_capture_v2",
+    )
+    _checked_tracking_rows(rows, setup_each=True)
+    assert all("camera_capture_v2.blob" in c["telecommand"] for c in captures(rows))
 
 
 def test_region_photo_rows_daily_folders() -> None:

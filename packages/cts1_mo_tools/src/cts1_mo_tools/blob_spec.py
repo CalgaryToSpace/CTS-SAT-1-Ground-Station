@@ -280,6 +280,32 @@ BLOBS: Final[dict[str, Blob]] = {
             ),
         ),
     ),
+    "camera_capture_v3": Blob(
+        "Takes a photo, saving a .jpg with metadata (the .img deleted if all went"
+        " well). Runs camera_setup itself if the camera's off; leaves it on while"
+        " more captures are pending (unless a camera_setup comes first).",
+        (
+            _path("img_file_path", "where to save the .img (or the .jpg)"),
+            _choice(
+                "lighting_mode",
+                "daylight, medium, night, solar sail",
+                "d",
+                "m",
+                "n",
+                "s",
+            ),
+        ),
+        kwargs=(
+            _choice(
+                "power_after",
+                "camera power after: auto (on if captures are pending)",
+                "auto",
+                "on",
+                "off",
+            ),
+            _choice("keep_img", "keep the raw .img (default false)", "true", "false"),
+        ),
+    ),
 }
 
 
@@ -411,5 +437,5 @@ def usage(blob_path: str) -> str | None:
     return (
         ";".join(map(_name, blob.fields[:n_required]))
         + "".join(f"[;{_name(f)}]" for f in blob.fields[n_required:])
-        + "".join(f"[;{f.name}=N]" for f in blob.kwargs)
+        + "".join(f"[;{_name(f) if f.choices else f'{f.name}=N'}]" for f in blob.kwargs)
     )
