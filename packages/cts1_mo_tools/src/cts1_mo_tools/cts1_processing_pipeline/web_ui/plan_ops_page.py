@@ -673,8 +673,11 @@ def _build_planner(  # noqa: C901, PLR0915
         for aos in keep - options.keys() - {_ALL, _LATER, None}:
             options[aos] = f"{aos}Z"  # Passes too old (or re-predicted).
         labels = {_LATER: "Uplink later"} | dict(sorted(options.items()))
+        now = datetime.now(UTC)
         return {
             key: ("🔒 " if key in locked else "")
+            # Ended: kept listed (for its rows), but not to plan for.
+            + ("past · " if key != _LATER and (_uplink_los(key) or now) < now else "")
             + label
             + _commands_str(counts[None if key == _LATER else key])
             for key, label in labels.items()
