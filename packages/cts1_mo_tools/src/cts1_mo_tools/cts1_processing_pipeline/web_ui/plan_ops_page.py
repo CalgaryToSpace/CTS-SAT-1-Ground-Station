@@ -351,6 +351,9 @@ def _build_planner(  # noqa: C901, PLR0915
         # Items keep their width (else labels wrap in place), so an overflow
         # shows `_FIT_TOOLS` that they don't fit.
         " .plan-tools > * { flex-shrink: 0; }"
+        # Smaller labels, so they fit on smaller laptop screens before hiding.
+        " .plan-tools .q-btn__content > .block, .plan-tools .q-toggle__label"
+        " { font-size: 0.8rem; }"
         " .plan-tools.icons-only { flex-wrap: wrap; }"
         # A locked pass's Agenda lock: as the old banner, in place of it.
         " .agenda-locked .q-field__control { background: #546e7a;"
@@ -403,7 +406,8 @@ def _build_planner(  # noqa: C901, PLR0915
     def _tool(text: str, icon: str, tip: str = "", **kwargs: Any) -> ui.button:
         button = ui.button(text, icon=icon, **kwargs).props("flat dense no-caps")
         if tip:
-            button.tooltip(tip)
+            # Named first: in icons-only mode the tooltip is all that says what it is.
+            button.tooltip(f"{text.rstrip('…')}: {tip}")
         return button
 
     with (
@@ -475,7 +479,12 @@ def _build_planner(  # noqa: C901, PLR0915
         sort_rows = _tool("Sort", "sort", "By uplink pass, then tsexec Start")
         # Seldom-used tools, out of the way: a tool's width, no dropdown arrow.
         # Not auto-close, so the Move/Copy items can open their submenus.
-        with _tool("More", "more_horiz", "More tools"), ui.menu() as more_menu:
+        with (
+            _tool(
+                "More", "more_horiz", "Move/copy rows, save a recipe, clear the agenda"
+            ),
+            ui.menu() as more_menu,
+        ):
 
             def _submenu_item(text: str, tip: str) -> tuple[ui.menu_item, ui.menu]:
                 """An item opening a submenu of passes (filled in by `_reload`)."""
@@ -511,7 +520,7 @@ def _build_planner(  # noqa: C901, PLR0915
         with (
             ui.dropdown_button("Export", icon="download", auto_close=True)
             .props("flat dense no-caps")
-            .tooltip("Download or copy the agenda")
+            .tooltip("Export: Download or copy the agenda")
         ):
             download, copy, copy_with_header, excel, png, copy_png = (
                 ui.menu_item(text).on("mousedown", js_handler=_KEEP_SELECTION)
