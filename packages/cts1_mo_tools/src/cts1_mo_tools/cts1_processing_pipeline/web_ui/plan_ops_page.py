@@ -1217,22 +1217,25 @@ def _build_planner(  # noqa: C901, PLR0915
         old |= {link_aos or ""}
         old -= passes.keys() | {""}
         passes.update(await run.io_bound(passes_at, data_dir, old) or {})
-        _reload(force=True)
-        # Default to planning the next pass the picker lists (setting it
-        # reloads the sheet): one it doesn't (below Min peak) would select
-        # nothing, its value None.
+        # Pick the pass before the first load, so "All rows" doesn't flash
+        # first. Default to the next pass the picker lists: one it doesn't
+        # (below Min peak) would select nothing, its value None.
+        view.set_options({_ALL: "All rows"} | _options())
         upcoming = [
             key
             for key in sorted(view.options)
             if (p := passes.get(key)) is not None and p.aos > now
         ]
-        if link_aos:
-            view.value = link_aos
-        elif upcoming and view.value == _ALL:
-            view.value = upcoming[0]
+        pick = link_aos or (upcoming[0] if upcoming and view.value == _ALL else None)
+        if pick and pick != view.value:
+            view.value = pick  # Reloads the sheet.
+        else:
+            _reload(force=True)
+        poll.activate()
 
     ui.timer(0, _load_passes, once=True)
-    ui.timer(_POLL_SEC, _reload)
+    # Not until the pass is picked: else it would show "All rows" meanwhile.
+    poll = ui.timer(_POLL_SEC, _reload, active=False)
     ui.timer(0, lambda: ui.run_javascript(_FIT_TOOLS % toolbar.id), once=True)
 
 
