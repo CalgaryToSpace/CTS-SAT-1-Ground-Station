@@ -5,8 +5,8 @@ recent beacon(s) at a glance, plus line/scatter charts for every field in
 the basic and extended beacon packets, grouped by subsystem -- see
 `beacon_stats_page`, `time_series_page`, `packet_browser_page`,
 `satellite_events_page`, `mpi_data_page`, `mpi_strip_view`, `downlinked_files_page`,
-`file_reassembler_page`, `overpasses_page`,
-`pipeline_status_page`, and `export_page` for the individual pages, and
+`file_reassembler_page`, `overpasses_page`, `pipeline_status_page`,
+`space_weather_page`, and `export_page` for the individual pages, and
 `nav_pipeline_indicator` for the navbar's live pipeline progress.
 
 Usage (uv):
@@ -59,6 +59,7 @@ from .plan_ops import USERS_FILENAME
 from .plan_ops_page import PLAN_OPS_PATH, build_plan_ops_page
 from .preview_image_route import register_preview_image_route
 from .satellite_events_page import build_satellite_events_page
+from .space_weather_page import SPACE_WEATHER_PATH, build_space_weather_page
 from .time_series_page import build_time_series_page
 
 # Signs the cookie `app.storage.user` uses to remember each browser (its dark
@@ -98,6 +99,7 @@ NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("Overpasses", "/overpasses"),
             ("Plan", PLAN_OPS_PATH),
             ("Plan List", PLAN_LIST_PATH),
+            ("Space Weather", SPACE_WEATHER_PATH),
         ),
     ),
     (
@@ -301,6 +303,11 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
     def plan_list_page() -> None:
         _nav()
         build_plan_list_page(args.data_dir, users_file)
+
+    @ui.page(SPACE_WEATHER_PATH, title=_page_title(SPACE_WEATHER_PATH))
+    def space_weather_page() -> None:
+        _nav()
+        build_space_weather_page(args.data_dir)
 
     register_raw_export_route(app, args.data_dir)
     register_preview_image_route(app)

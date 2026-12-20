@@ -80,6 +80,7 @@ from .step_10_list_satellite_files import pipeline as step_10_pipeline
 from .step_11_reassemble_downlinked_files import pipeline as step_11_pipeline
 from .step_12_detect_tx_outages import pipeline as step_12_pipeline
 from .step_13_fetch_satnogs_schedule import pipeline as step_13_pipeline
+from .step_14_archive_geomag_forecasts import pipeline as step_14_pipeline
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -104,6 +105,7 @@ STEP_NAMES = {
     11: "reassemble downlinked files",
     12: "detect TX outages",
     13: "fetch SatNOGS schedule",
+    14: "archive geomagnetic forecasts",
 }
 LAST_STEP = max(STEP_NAMES)
 
@@ -242,6 +244,9 @@ def run_all_steps(  # noqa: PLR0913
     # doesn't depend on any other step either.
     announce(13)
     step_13_pipeline.run(norad_id=norad_id, data_dir=data_dir)
+    # Step 14 (GFZ's Kp/Hpo forecasts, for the Space Weather page) neither.
+    announce(14)
+    step_14_pipeline.run(data_dir=data_dir)
     finish_current_step()
 
     logger.info(f"Finished steps 0-{LAST_STEP} -- {run_label}.")

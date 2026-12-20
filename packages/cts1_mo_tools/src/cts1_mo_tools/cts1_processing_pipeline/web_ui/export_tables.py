@@ -79,6 +79,9 @@ from cts1_mo_tools.cts1_processing_pipeline.step_12_detect_tx_outages import (
 from cts1_mo_tools.cts1_processing_pipeline.step_13_fetch_satnogs_schedule import (
     pipeline as step_13_pipeline,
 )
+from cts1_mo_tools.cts1_processing_pipeline.step_14_archive_geomag_forecasts import (
+    pipeline as step_14_pipeline,
+)
 
 from . import pipeline_status
 
@@ -387,6 +390,18 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
         ),
         filename=step_13_pipeline.OUTPUT_FILENAME,
         time_column="start",
+        has_packet_type=False,
+    ),
+    TableSpec(
+        key="geomag_forecasts",
+        step="Step 14 -- Archive Geomagnetic Forecasts",
+        description=(
+            "Every GFZ Kp, Hp30 and Hp60 forecast run archived, one row per "
+            "forecast interval per run: when the run was fetched, and the "
+            "ensemble's min/median/max."
+        ),
+        filename=step_14_pipeline.OUTPUT_FILENAME,
+        time_column="time",
         has_packet_type=False,
     ),
 )
