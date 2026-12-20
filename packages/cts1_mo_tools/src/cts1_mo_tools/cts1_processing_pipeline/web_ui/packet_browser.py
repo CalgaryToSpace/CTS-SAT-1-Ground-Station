@@ -98,11 +98,12 @@ _BORING_EXCEPT_IGNORED_PATTERN = r"\bfetch_fails=\d+"
 # the beacon stored OK and every history beacon sent (`history_sent=N/N`,
 # checked separately: Rust regex has no backreferences). Anything else --
 # a failed/skipped store, a partial history send, "duplicate rerun(s)
-# cancelled" -- stays Interesting. `store_fails` is a cumulative counter, so
-# it isn't held against the line.
+# cancelled" -- stays Interesting. `store_fails` (and v7+'s `tx_fails` and
+# `i2c1_repairs`) are cumulative counters, so they aren't held against it.
 _EXT_BEACON_STATUS_PATTERN = (
     r"^\s*extended_beacon_blob_v\d+ success, store=OK, cursor=r\d+/\d+"
     r"(?: \(wrapped\))?, stored=\d+, store_fails=\d+, "
+    r"(?:tx_fails=\d+, i2c1_repairs=\d+, )?"
     r"history_sent=(?<sent>\d+)/(?<attempted>\d+)(?: \(mpi_active\))?\s*$"
 )
 
