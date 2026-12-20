@@ -15,6 +15,7 @@ __all__ = [
     "BAND_HEIGHT",
     "CLEANED_MODE_COLUMNS",
     "INTENSITY_GRADIENT_CSS",
+    "MOMENT_MODE_COLUMNS",
     "TILE_WIDTH",
     "VALUE_GRADIENT_CSS",
     "Band",
@@ -95,6 +96,18 @@ CLEANED_MODE_COLUMNS: dict[IntensityMode, str] = dict(
         strict=True,
     )
 )
+# The step 9 signal moment column for each mode that has one.
+MOMENT_MODE_COLUMNS: dict[IntensityMode, str] = {
+    "levels_restored_minus_median": step_9_pipeline.MOMENT_COLUMNS[
+        step_9_pipeline.LEVELS_RESTORED_COLUMN
+    ],
+    "clean_night_reference": step_9_pipeline.MOMENT_COLUMNS[
+        step_9_pipeline.NIGHT_REFERENCE_COLUMN
+    ],
+    "clean_fixed_calibration": step_9_pipeline.MOMENT_COLUMNS[
+        step_9_pipeline.FIXED_CALIBRATION_COLUMN
+    ],
+}
 # The values mapped onto the colour scale's ends: the 1st to 99.5th
 # percentile of the typical frames' pixels, or the full range. A frame isn't
 # typical when its mean is more than `_TYPICAL_FRAME_MADS` median absolute

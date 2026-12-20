@@ -636,6 +636,60 @@ def _adcs_chart_option(adcs: pl.DataFrame, extent: float) -> dict[str, Any]:
     }
 
 
+_MOMENT_CHART_HEIGHT = 120  # px
+
+
+def _moment_chart_option(
+    strip: mpi_strip.MpiStrip, moments: list[float | None], extent: float
+) -> dict[str, Any]:
+    """Each frame's signal moment (`moments`, by frame index) as a scatter
+    whose x axis runs 0..`extent` strip columns and y axis over the strip's
+    pixels, top to bottom as the strip has them, so it lines up with it.
+    """
+    points = [
+        [i + 0.5, moments[c.frame_index], c.frame_counter]
+        for i, c in enumerate(strip.columns)
+        if c.frame_index is not None and moments[c.frame_index] is not None
+    ]
+    no_axis = {"show": False}
+    return {
+        "animation": False,
+        "grid": {"left": 0, "right": 0, "top": 4, "bottom": 4},
+        "xAxis": {
+            "type": "value",
+            "min": 0,
+            "max": extent,
+            "axisLine": no_axis,
+            "axisTick": no_axis,
+            "axisLabel": no_axis,
+            "splitLine": no_axis,
+        },
+        "yAxis": {
+            "type": "value",
+            "inverse": True,
+            "min": strip.first_pixel_index,
+            "max": strip.first_pixel_index + strip.pixel_count - 1,
+            "axisLabel": {"inside": True, "fontSize": 10},
+            "splitLine": {"lineStyle": {"opacity": 0.3}},
+        },
+        "series": [
+            {
+                "type": "scatter",
+                "symbolSize": 3,
+                "color": _ADCS_COLORS[2],
+                "large": True,
+                "data": points,
+            }
+        ],
+        "tooltip": {
+            "trigger": "item",
+            ":formatter": (
+                "p => 'Frame ' + p.value[2] + ': pixel ' + p.value[1].toFixed(2)"
+            ),
+        },
+    }
+
+
 def _adcs_labels(adcs: pl.DataFrame) -> None:
     """The ADCS panels' titles and series colours, beside them."""
     with (
@@ -727,12 +781,19 @@ def _strip_body(  # noqa: PLR0913
     adcs: pl.DataFrame,
     on_download: Callable[[], Awaitable[None]],
 ) -> ui.element:
-    """Build the strip, its legends and readout, and the ADCS chart under
-    it, at `zoom` screen pixels per
+    """Build the strip, its legends and readout, and under it the signal
+    moment chart (for a mode with one) and the ADCS chart, at `zoom` screen pixels per
     column -- the image stretched to that, pixelated -- or fit to the
     width (None); returns the strip's horizontally-scrolling container.
     """
     fit = zoom is None
+    # The cleaned signal's moment per frame, for a mode step 9 gives one for.
+    moment_column = mpi_strip.MOMENT_MODE_COLUMNS.get(mode)
+    moments = (
+        [f.get(moment_column) for f in frames]
+        if moment_column is not None and frames and moment_column in frames[0]
+        else None
+    )
     with ui.row().classes("w-full items-center gap-6"):
         suffix = " vs median" if mode == _LEVELS_RESTORED_MINUS_MEDIAN else ""
         _legend(
@@ -758,6 +819,10 @@ def _strip_body(  # noqa: PLR0913
         ):
             _labels_column(strip)
             ui.element("div").style("height: 1.25rem")  # Beside the time axis.
+            if moments is not None:
+                ui.label("Signal moment (pixel)").classes("text-xs font-bold").style(
+                    f"height: {_MOMENT_CHART_HEIGHT}px"
+                )
             if not adcs.is_empty():
                 _adcs_labels(adcs)
         with (
@@ -769,11 +834,15 @@ def _strip_body(  # noqa: PLR0913
         ):
             canvas = _strip_canvas(strip, filename, zoom)
             _time_axis(strip, frames, zoom)
+            # In strip columns, as shown: a shrunk (fit-width) strip's
+            # last image pixel may average past the last column.
+            extent = strip.width * strip.bin_columns / strip.zoom
+            width = "100%" if fit else f"{len(strip.columns) * zoom}px"
+            if moments is not None:
+                ui.echart(_moment_chart_option(strip, moments, extent)).style(
+                    f"width: {width}; height: {_MOMENT_CHART_HEIGHT}px"
+                )
             if not adcs.is_empty():
-                # In strip columns, as shown: a shrunk (fit-width) strip's
-                # last image pixel may average past the last column.
-                extent = strip.width * strip.bin_columns / strip.zoom
-                width = "100%" if fit else f"{len(strip.columns) * zoom}px"
                 ui.echart(_adcs_chart_option(adcs, extent)).style(
                     f"width: {width}; height: {_ADCS_CHART_HEIGHT}px"
                 )

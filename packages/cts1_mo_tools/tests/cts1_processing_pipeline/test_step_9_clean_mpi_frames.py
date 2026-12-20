@@ -158,6 +158,7 @@ def test_run_writes_frames_with_each_steps_pixels(tmp_path: Path) -> None:
         step_9_pipeline.NIGHT_REFERENCE_COLUMN,
         step_9_pipeline.FIXED_CALIBRATION_COLUMN,
         step_9_pipeline.LEVELS_RESTORED_COLUMN,
+        *step_9_pipeline.MOMENT_COLUMNS.values(),
     ]
     assert out["frame_counter"].to_list() == list(range(n))
     assert out["pixels"].to_list() == frames["pixels"].to_list()
@@ -441,3 +442,28 @@ def test_mpi_vis_shows_levels_restored_minus_median() -> None:
     np.testing.assert_allclose(
         strip.pixel_values, values - np.nanmedian(values, axis=0), equal_nan=True
     )
+
+
+def test_signal_moment_is_the_centroid_above_the_baseline() -> None:
+    values = np.full((3, 5), cleaning.PEDESTAL)
+    values[0, 1] += 100
+    values[0, 3] += 300
+    values[1] -= 50  # Below the baseline only: no signal.
+    values[2, :] = np.nan
+    moment = step_9_pipeline.signal_moment(values, 10, cleaning.PEDESTAL)
+    np.testing.assert_allclose(moment, [12.5, np.nan, np.nan])
+
+
+def test_moments_find_the_bump() -> None:
+    lit = _night_frames(_LIT_AT, 1500, signal=500)
+    frames = step_9_pipeline.add_cleaned_pixels(
+        pl.concat([*_dark_recordings(), lit])
+    ).filter(pl.col("collection_started_at") == lit["collection_started_at"][0])
+    moments = frames[
+        step_9_pipeline.MOMENT_COLUMNS[step_9_pipeline.NIGHT_REFERENCE_COLUMN]
+    ]
+    assert moments.is_not_null().all()
+    # Pixels 30-34 of the strip, which starts at 48.
+    np.testing.assert_allclose(moments.to_numpy(), 48 + 32, atol=0.05)
+    empty = step_9_pipeline.add_cleaned_pixels(lit.clear())
+    assert set(step_9_pipeline.MOMENT_COLUMNS.values()) <= set(empty.columns)
