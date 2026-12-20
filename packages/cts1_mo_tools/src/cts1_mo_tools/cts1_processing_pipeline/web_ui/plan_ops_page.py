@@ -784,9 +784,13 @@ def _build_planner(  # noqa: C901, PLR0915
         copy_with_header.set_enabled(view.value not in {_ALL, _LATER})
         png.set_enabled(view.value not in {_ALL, _LATER})
         copy_png.set_enabled(view.value not in {_ALL, _LATER})
-        sort_rows.set_enabled(
-            view_lock is None and shown != sorted(shown, key=plan_ops.sort_key)
-        )
+        sort_due = view_lock is None and shown != sorted(shown, key=plan_ops.sort_key)
+        sort_rows.set_enabled(sort_due)
+        # Filled orange while due, so it's noticed; flat like the rest otherwise.
+        if sort_due:
+            sort_rows.props("unelevated color=orange-8", remove="flat")
+        else:
+            sort_rows.props("flat color=primary", remove="unelevated")
         undo.set_enabled(store.can_undo(user))
         pass_window.set_content(_pass_info_html(view.value, passes.get(view.value)))
         agenda_counts.set_content(_pass_stats_html(shown, _selected_aos()))
