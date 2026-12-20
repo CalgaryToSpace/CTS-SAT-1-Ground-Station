@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
+import numpy as np
 import orjson
 import polars as pl
 from nicegui import app, run, ui
@@ -636,6 +637,91 @@ def _adcs_chart_option(adcs: pl.DataFrame, extent: float) -> dict[str, Any]:
     }
 
 
+_MOMENT_CHART_HEIGHT = 120  # px
+# Moment points by signal strength, weakest first: faint grey, so a frame
+# with no signal (whose moment is just mid-strip) fades out, to bright red.
+# The strength at which points reach the strongest colour, as a percentile of
+# the collection's: low, as most frames hold no signal, so the few that do
+# stand out rather than only the very strongest of them.
+_MOMENT_STRONG_PERCENTILE = 90.0
+_MOMENT_COLORS = ("#d1d5db", "#f8c932", "#f98e09", "#b91c1c")
+
+
+def _moment_chart_option(
+    strip: mpi_strip.MpiStrip,
+    frames: list[dict[str, Any]],
+    mode: mpi_strip.IntensityMode,
+    extent: float,
+) -> dict[str, Any]:
+    """Each of `frames`' signal moment (step 9's, for `mode`) as a scatter
+    whose x axis runs 0..`extent` strip columns and y axis over the strip's
+    pixels, top to bottom as the strip has them, so it lines up with it --
+    each point coloured by its frame's signal strength, from the 1st to the
+    `_MOMENT_STRONG_PERCENTILE`th percentile of them.
+    """
+    moment = mpi_strip.MOMENT_MODE_COLUMNS[mode]
+    strength = mpi_strip.STRENGTH_MODE_COLUMNS[mode]
+    points = [
+        [
+            i + 0.5,
+            frames[c.frame_index][moment],
+            c.frame_counter,
+            round(frames[c.frame_index][strength]),
+        ]
+        for i, c in enumerate(strip.columns)
+        if c.frame_index is not None and frames[c.frame_index][moment] is not None
+    ]
+    strengths = [p[3] for p in points]
+    low, high = (
+        np.percentile(strengths, (1.0, _MOMENT_STRONG_PERCENTILE))
+        if points
+        else (0.0, 1.0)
+    )
+    no_axis = {"show": False}
+    return {
+        "animation": False,
+        "grid": {"left": 0, "right": 0, "top": 4, "bottom": 4},
+        "xAxis": {
+            "type": "value",
+            "min": 0,
+            "max": extent,
+            "axisLine": no_axis,
+            "axisTick": no_axis,
+            "axisLabel": no_axis,
+            "splitLine": no_axis,
+        },
+        "yAxis": {
+            "type": "value",
+            "inverse": True,
+            "min": strip.first_pixel_index,
+            "max": strip.first_pixel_index + strip.pixel_count - 1,
+            "axisLabel": {"inside": True, "fontSize": 10},
+            "splitLine": {"lineStyle": {"opacity": 0.3}},
+        },
+        "series": [
+            {
+                "type": "scatter",
+                "symbolSize": 3,
+                "data": points,
+            }
+        ],
+        "visualMap": {
+            "show": False,
+            "dimension": 3,
+            "min": float(low),
+            "max": float(max(high, low + 1)),
+            "inRange": {"color": list(_MOMENT_COLORS)},
+        },
+        "tooltip": {
+            "trigger": "item",
+            ":formatter": (
+                "p => 'Frame ' + p.value[2] + ': pixel ' + p.value[1].toFixed(2)"
+                " + '<br>Signal ' + p.value[3].toLocaleString() + ' DN'"
+            ),
+        },
+    }
+
+
 def _adcs_labels(adcs: pl.DataFrame) -> None:
     """The ADCS panels' titles and series colours, beside them."""
     with (
@@ -727,12 +813,19 @@ def _strip_body(  # noqa: PLR0913
     adcs: pl.DataFrame,
     on_download: Callable[[], Awaitable[None]],
 ) -> ui.element:
-    """Build the strip, its legends and readout, and the ADCS chart under
-    it, at `zoom` screen pixels per
+    """Build the strip, its legends and readout, and under it the signal
+    moment chart (for a mode with one) and the ADCS chart, at `zoom` screen pixels per
     column -- the image stretched to that, pixelated -- or fit to the
     width (None); returns the strip's horizontally-scrolling container.
     """
     fit = zoom is None
+    # The cleaned signal's moment per frame, for a mode step 9 gives one for
+    # (once it's run with them).
+    has_moments = (
+        mode in mpi_strip.STRENGTH_MODE_COLUMNS
+        and bool(frames)
+        and mpi_strip.STRENGTH_MODE_COLUMNS[mode] in frames[0]
+    )
     with ui.row().classes("w-full items-center gap-6"):
         suffix = " vs median" if mode == _LEVELS_RESTORED_MINUS_MEDIAN else ""
         _legend(
@@ -758,6 +851,26 @@ def _strip_body(  # noqa: PLR0913
         ):
             _labels_column(strip)
             ui.element("div").style("height: 1.25rem")  # Beside the time axis.
+            if has_moments:
+                with (
+                    ui.column()
+                    .classes("gap-0")
+                    .style(f"height: {_MOMENT_CHART_HEIGHT}px")
+                ):
+                    ui.label("Signal moment (pixel)").classes("text-xs font-bold")
+                    ui.label("Proxy for ion arrival angle").classes(
+                        "text-xs text-grey"
+                    ).tooltip(
+                        "The detector pixel the frame's signal centres on: "
+                        "where along the strip ions land, which follows the "
+                        "angle they arrive at."
+                    )
+                    ui.label("Coloured by signal strength:").classes("text-xs")
+                    _legend(
+                        f"linear-gradient(to right, {', '.join(_MOMENT_COLORS)})",
+                        "weak",
+                        "strong",
+                    )
             if not adcs.is_empty():
                 _adcs_labels(adcs)
         with (
@@ -769,11 +882,15 @@ def _strip_body(  # noqa: PLR0913
         ):
             canvas = _strip_canvas(strip, filename, zoom)
             _time_axis(strip, frames, zoom)
+            # In strip columns, as shown: a shrunk (fit-width) strip's
+            # last image pixel may average past the last column.
+            extent = strip.width * strip.bin_columns / strip.zoom
+            width = "100%" if fit else f"{len(strip.columns) * zoom}px"
+            if has_moments:
+                ui.echart(_moment_chart_option(strip, frames, mode, extent)).style(
+                    f"width: {width}; height: {_MOMENT_CHART_HEIGHT}px"
+                )
             if not adcs.is_empty():
-                # In strip columns, as shown: a shrunk (fit-width) strip's
-                # last image pixel may average past the last column.
-                extent = strip.width * strip.bin_columns / strip.zoom
-                width = "100%" if fit else f"{len(strip.columns) * zoom}px"
                 ui.echart(_adcs_chart_option(adcs, extent)).style(
                     f"width: {width}; height: {_ADCS_CHART_HEIGHT}px"
                 )

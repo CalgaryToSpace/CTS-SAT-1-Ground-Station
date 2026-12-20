@@ -294,7 +294,14 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "pixels_clean_fixed_calibration is the same cleaning against a "
             "stored copy of that background, so needs no other recording. "
             "pixels_raw_levels_restored is raw counts with only the instrument's "
-            "re-zeroing every 256 frames taken out, no background subtracted."
+            "re-zeroing every 256 frames taken out, no background subtracted. "
+            "moment_levels_restored_minus_median, moment_night_reference and "
+            "moment_fixed_calibration are each frame's signal moment (the pixel "
+            "index its cleaned values above their baseline centre on) for "
+            "pixels_raw_levels_restored less each pixel's recording median, "
+            "pixels_clean_night_reference and pixels_clean_fixed_calibration; "
+            "signal_strength_* the same three's total DN above that baseline "
+            "(0 with none, so no moment) -- filter weak frames' moments on it."
         ),
         filename=step_9_pipeline.OUTPUT_FILENAME,
         time_column="collected_at",
