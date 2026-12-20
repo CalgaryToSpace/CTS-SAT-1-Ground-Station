@@ -31,6 +31,12 @@ as none) -- null for a frame with no values or no signal above it:
   pedestal, 2000 DN).
 * `moment_fixed_calibration`: of `pixels_clean_fixed_calibration` (likewise).
 
+With each, its signal strength (`signal_strength_levels_restored_minus_median`,
+`signal_strength_night_reference`, `signal_strength_fixed_calibration`): the
+total, DN, above the baseline the moment is weighted by -- 0 for a frame with
+none, so whose moment is null; null for a frame with no values. A weak
+frame's moment is mostly noise, centring on mid-strip: filter on this.
+
 Each pixel column is null for a frame that has no value at that step. A frame's cleaned
 values depend on its neighbours (back to its range's background estimate, up
 to 256 frames before it, and the sweeps either side), so they can change as
@@ -53,11 +59,13 @@ __all__ = [
     "NIGHT_REFERENCE_COLUMN",
     "OUTPUT_FILENAME",
     "SORT_COLUMNS",
+    "STRENGTH_COLUMNS",
     "add_cleaned_pixels",
     "pixel_matrix",
     "reference_frames",
     "run",
     "signal_moment",
+    "signal_strength",
 ]
 
 import warnings
@@ -103,6 +111,12 @@ MOMENT_COLUMNS = {
     LEVELS_RESTORED_COLUMN: "moment_levels_restored_minus_median",
     NIGHT_REFERENCE_COLUMN: "moment_night_reference",
     FIXED_CALIBRATION_COLUMN: "moment_fixed_calibration",
+}
+# Their signal strength columns, likewise.
+STRENGTH_COLUMNS = {
+    LEVELS_RESTORED_COLUMN: "signal_strength_levels_restored_minus_median",
+    NIGHT_REFERENCE_COLUMN: "signal_strength_night_reference",
+    FIXED_CALIBRATION_COLUMN: "signal_strength_fixed_calibration",
 }
 _MOMENT_DECIMALS = 2
 # Cleaned values are written to this many decimal places (raw ones are whole
@@ -177,6 +191,15 @@ def _to_json(
     return out
 
 
+def signal_strength(
+    values: npt.NDArray[np.float64], baseline: float
+) -> npt.NDArray[np.float64]:
+    """Each row of `values`' total above `baseline` (below it counted as
+    nothing, as for `signal_moment`) -- 0 for a row with none.
+    """
+    return np.clip(np.nan_to_num(values - baseline), 0, None).sum(axis=1)
+
+
 def signal_moment(
     values: npt.NDArray[np.float64], first_pixel: int, baseline: float
 ) -> npt.NDArray[np.float64]:
@@ -185,7 +208,7 @@ def signal_moment(
     centre on, below it counted as nothing -- NaN for a row with none above.
     """
     signal = np.clip(np.nan_to_num(values - baseline), 0, None)
-    total = signal.sum(axis=1)
+    total = signal_strength(values, baseline)
     index = first_pixel + np.arange(values.shape[1], dtype=np.float64)
     with np.errstate(invalid="ignore", divide="ignore"):
         return np.where(total > 0, signal @ index / total, np.nan)
@@ -270,7 +293,7 @@ def add_cleaned_pixels(frames: pl.DataFrame) -> pl.DataFrame:
     """`frames` (`mpi_frames.parquet`'s rows) sorted by recording then frame
     counter, with `CLEANED_PIXEL_COLUMNS`, `NIGHT_REFERENCE_COLUMN` and
     `FIXED_CALIBRATION_COLUMN`, `LEVELS_RESTORED_COLUMN` and
-    `MOMENT_COLUMNS` added --
+    `MOMENT_COLUMNS` and `STRENGTH_COLUMNS` added --
     see the module docstring.
     """
     frames = frames.sort(*SORT_COLUMNS)
@@ -285,7 +308,10 @@ def add_cleaned_pixels(frames: pl.DataFrame) -> pl.DataFrame:
                     LEVELS_RESTORED_COLUMN,
                 )
             ),
-            *(pl.lit(None, dtype=pl.Float64).alias(c) for c in MOMENT_COLUMNS.values()),
+            *(
+                pl.lit(None, dtype=pl.Float64).alias(c)
+                for c in (*MOMENT_COLUMNS.values(), *STRENGTH_COLUMNS.values())
+            ),
         )
     first_pixel, pixels = pixel_matrix(frames)
     recording = (
@@ -308,16 +334,14 @@ def add_cleaned_pixels(frames: pl.DataFrame) -> pl.DataFrame:
     by_restoring_levels = levels_restored.restore_levels(
         pixels, counter, target_voltage, recording
     )
-    moments = {
-        LEVELS_RESTORED_COLUMN: signal_moment(
-            _minus_recording_median(by_restoring_levels, recording), first_pixel, 0.0
+    # Each moment's values and baseline, by its pixel column.
+    signals = {
+        LEVELS_RESTORED_COLUMN: (
+            _minus_recording_median(by_restoring_levels, recording),
+            0.0,
         ),
-        NIGHT_REFERENCE_COLUMN: signal_moment(
-            by_night_reference, first_pixel, cleaning.PEDESTAL
-        ),
-        FIXED_CALIBRATION_COLUMN: signal_moment(
-            by_fixed_calibration, first_pixel, cleaning.PEDESTAL
-        ),
+        NIGHT_REFERENCE_COLUMN: (by_night_reference, cleaning.PEDESTAL),
+        FIXED_CALIBRATION_COLUMN: (by_fixed_calibration, cleaning.PEDESTAL),
     }
     return frames.with_columns(
         *(
@@ -342,9 +366,23 @@ def add_cleaned_pixels(frames: pl.DataFrame) -> pl.DataFrame:
         ),
         *(
             pl.Series(
-                MOMENT_COLUMNS[column], np.round(values, _MOMENT_DECIMALS)
+                MOMENT_COLUMNS[column],
+                np.round(
+                    signal_moment(values, first_pixel, baseline), _MOMENT_DECIMALS
+                ),
             ).fill_nan(None)
-            for column, values in moments.items()
+            for column, (values, baseline) in signals.items()
+        ),
+        *(
+            pl.Series(
+                STRENGTH_COLUMNS[column],
+                np.where(
+                    np.isnan(values).all(axis=1),
+                    np.nan,
+                    np.round(signal_strength(values, baseline), _DECIMALS),
+                ),
+            ).fill_nan(None)
+            for column, (values, baseline) in signals.items()
         ),
     )
 

@@ -159,6 +159,7 @@ def test_run_writes_frames_with_each_steps_pixels(tmp_path: Path) -> None:
         step_9_pipeline.FIXED_CALIBRATION_COLUMN,
         step_9_pipeline.LEVELS_RESTORED_COLUMN,
         *step_9_pipeline.MOMENT_COLUMNS.values(),
+        *step_9_pipeline.STRENGTH_COLUMNS.values(),
     ]
     assert out["frame_counter"].to_list() == list(range(n))
     assert out["pixels"].to_list() == frames["pixels"].to_list()
@@ -465,5 +466,22 @@ def test_moments_find_the_bump() -> None:
     assert moments.is_not_null().all()
     # Pixels 30-34 of the strip, which starts at 48.
     np.testing.assert_allclose(moments.to_numpy(), 48 + 32, atol=0.05)
+    # The bump's 5 pixels of 500 DN (noise-free, so nothing else above).
+    strengths = frames[
+        step_9_pipeline.STRENGTH_COLUMNS[step_9_pipeline.NIGHT_REFERENCE_COLUMN]
+    ]
+    np.testing.assert_allclose(strengths.to_numpy(), 5 * 500, atol=10)
     empty = step_9_pipeline.add_cleaned_pixels(lit.clear())
-    assert set(step_9_pipeline.MOMENT_COLUMNS.values()) <= set(empty.columns)
+    assert {
+        *step_9_pipeline.MOMENT_COLUMNS.values(),
+        *step_9_pipeline.STRENGTH_COLUMNS.values(),
+    } <= set(empty.columns)
+
+
+def test_no_values_has_no_strength() -> None:
+    frames = step_9_pipeline.add_cleaned_pixels(_frames_df(3 * _KEY_EVERY, 300))
+    strength = frames[
+        step_9_pipeline.STRENGTH_COLUMNS[step_9_pipeline.NIGHT_REFERENCE_COLUMN]
+    ]
+    # No night reference here (no dark recordings): no values, so null.
+    assert strength.is_null().all()

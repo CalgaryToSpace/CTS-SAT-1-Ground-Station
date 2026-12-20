@@ -16,6 +16,7 @@ __all__ = [
     "CLEANED_MODE_COLUMNS",
     "INTENSITY_GRADIENT_CSS",
     "MOMENT_MODE_COLUMNS",
+    "STRENGTH_MODE_COLUMNS",
     "TILE_WIDTH",
     "VALUE_GRADIENT_CSS",
     "Band",
@@ -105,6 +106,18 @@ MOMENT_MODE_COLUMNS: dict[IntensityMode, str] = {
         step_9_pipeline.NIGHT_REFERENCE_COLUMN
     ],
     "clean_fixed_calibration": step_9_pipeline.MOMENT_COLUMNS[
+        step_9_pipeline.FIXED_CALIBRATION_COLUMN
+    ],
+}
+# And the column of its moment's signal strength.
+STRENGTH_MODE_COLUMNS: dict[IntensityMode, str] = {
+    "levels_restored_minus_median": step_9_pipeline.STRENGTH_COLUMNS[
+        step_9_pipeline.LEVELS_RESTORED_COLUMN
+    ],
+    "clean_night_reference": step_9_pipeline.STRENGTH_COLUMNS[
+        step_9_pipeline.NIGHT_REFERENCE_COLUMN
+    ],
+    "clean_fixed_calibration": step_9_pipeline.STRENGTH_COLUMNS[
         step_9_pipeline.FIXED_CALIBRATION_COLUMN
     ],
 }

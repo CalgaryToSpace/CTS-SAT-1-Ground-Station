@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
+import numpy as np
 import orjson
 import polars as pl
 from nicegui import app, run, ui
@@ -637,20 +638,38 @@ def _adcs_chart_option(adcs: pl.DataFrame, extent: float) -> dict[str, Any]:
 
 
 _MOMENT_CHART_HEIGHT = 120  # px
+# Moment points by signal strength, weakest first: faint grey, so a frame
+# with no signal (whose moment is just mid-strip) fades out, to bright red.
+_MOMENT_COLORS = ("#d1d5db", "#f8c932", "#f98e09", "#b91c1c")
 
 
 def _moment_chart_option(
-    strip: mpi_strip.MpiStrip, moments: list[float | None], extent: float
+    strip: mpi_strip.MpiStrip,
+    frames: list[dict[str, Any]],
+    mode: mpi_strip.IntensityMode,
+    extent: float,
 ) -> dict[str, Any]:
-    """Each frame's signal moment (`moments`, by frame index) as a scatter
+    """Each of `frames`' signal moment (step 9's, for `mode`) as a scatter
     whose x axis runs 0..`extent` strip columns and y axis over the strip's
-    pixels, top to bottom as the strip has them, so it lines up with it.
+    pixels, top to bottom as the strip has them, so it lines up with it --
+    each point coloured by its frame's signal strength, from the 1st to the
+    99.5th percentile of them.
     """
+    moment = mpi_strip.MOMENT_MODE_COLUMNS[mode]
+    strength = mpi_strip.STRENGTH_MODE_COLUMNS[mode]
     points = [
-        [i + 0.5, moments[c.frame_index], c.frame_counter]
+        [
+            i + 0.5,
+            frames[c.frame_index][moment],
+            c.frame_counter,
+            round(frames[c.frame_index][strength]),
+        ]
         for i, c in enumerate(strip.columns)
-        if c.frame_index is not None and moments[c.frame_index] is not None
+        if c.frame_index is not None and frames[c.frame_index][moment] is not None
     ]
+    low, high = (
+        np.percentile([p[3] for p in points], (1.0, 99.5)) if points else (0.0, 1.0)
+    )
     no_axis = {"show": False}
     return {
         "animation": False,
@@ -676,15 +695,21 @@ def _moment_chart_option(
             {
                 "type": "scatter",
                 "symbolSize": 3,
-                "color": _ADCS_COLORS[2],
-                "large": True,
                 "data": points,
             }
         ],
+        "visualMap": {
+            "show": False,
+            "dimension": 3,
+            "min": float(low),
+            "max": float(max(high, low + 1)),
+            "inRange": {"color": list(_MOMENT_COLORS)},
+        },
         "tooltip": {
             "trigger": "item",
             ":formatter": (
                 "p => 'Frame ' + p.value[2] + ': pixel ' + p.value[1].toFixed(2)"
+                " + '<br>Signal ' + p.value[3].toLocaleString() + ' DN'"
             ),
         },
     }
@@ -787,12 +812,12 @@ def _strip_body(  # noqa: PLR0913
     width (None); returns the strip's horizontally-scrolling container.
     """
     fit = zoom is None
-    # The cleaned signal's moment per frame, for a mode step 9 gives one for.
-    moment_column = mpi_strip.MOMENT_MODE_COLUMNS.get(mode)
-    moments = (
-        [f.get(moment_column) for f in frames]
-        if moment_column is not None and frames and moment_column in frames[0]
-        else None
+    # The cleaned signal's moment per frame, for a mode step 9 gives one for
+    # (once it's run with them).
+    has_moments = (
+        mode in mpi_strip.STRENGTH_MODE_COLUMNS
+        and bool(frames)
+        and mpi_strip.STRENGTH_MODE_COLUMNS[mode] in frames[0]
     )
     with ui.row().classes("w-full items-center gap-6"):
         suffix = " vs median" if mode == _LEVELS_RESTORED_MINUS_MEDIAN else ""
@@ -819,10 +844,19 @@ def _strip_body(  # noqa: PLR0913
         ):
             _labels_column(strip)
             ui.element("div").style("height: 1.25rem")  # Beside the time axis.
-            if moments is not None:
-                ui.label("Signal moment (pixel)").classes("text-xs font-bold").style(
-                    f"height: {_MOMENT_CHART_HEIGHT}px"
-                )
+            if has_moments:
+                with (
+                    ui.column()
+                    .classes("gap-0")
+                    .style(f"height: {_MOMENT_CHART_HEIGHT}px")
+                ):
+                    ui.label("Signal moment (pixel)").classes("text-xs font-bold")
+                    ui.label("Coloured by signal strength:").classes("text-xs")
+                    _legend(
+                        f"linear-gradient(to right, {', '.join(_MOMENT_COLORS)})",
+                        "weak",
+                        "strong",
+                    )
             if not adcs.is_empty():
                 _adcs_labels(adcs)
         with (
@@ -838,8 +872,8 @@ def _strip_body(  # noqa: PLR0913
             # last image pixel may average past the last column.
             extent = strip.width * strip.bin_columns / strip.zoom
             width = "100%" if fit else f"{len(strip.columns) * zoom}px"
-            if moments is not None:
-                ui.echart(_moment_chart_option(strip, moments, extent)).style(
+            if has_moments:
+                ui.echart(_moment_chart_option(strip, frames, mode, extent)).style(
                     f"width: {width}; height: {_MOMENT_CHART_HEIGHT}px"
                 )
             if not adcs.is_empty():

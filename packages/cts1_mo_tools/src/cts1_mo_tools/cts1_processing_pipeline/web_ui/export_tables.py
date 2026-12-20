@@ -299,7 +299,9 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "moment_fixed_calibration are each frame's signal moment (the pixel "
             "index its cleaned values above their baseline centre on) for "
             "pixels_raw_levels_restored less each pixel's recording median, "
-            "pixels_clean_night_reference and pixels_clean_fixed_calibration."
+            "pixels_clean_night_reference and pixels_clean_fixed_calibration; "
+            "signal_strength_* the same three's total DN above that baseline "
+            "(0 with none, so no moment) -- filter weak frames' moments on it."
         ),
         filename=step_9_pipeline.OUTPUT_FILENAME,
         time_column="collected_at",
