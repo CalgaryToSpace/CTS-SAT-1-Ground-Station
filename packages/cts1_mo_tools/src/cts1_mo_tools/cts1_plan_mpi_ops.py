@@ -49,8 +49,19 @@ propagation steps, and linearly interpolated in between."""
 TLE_MAX_AGE_DAYS = 7.0
 """Warn when any part of the window is further than this from the TLE epoch."""
 
-CAMERA_CAPTURE_PREFIX = "CTS1+exec_blob_from_fs(blobs/camera_capture_v2.blob,0,"
-"""Start of the camera capture telecommand; the blob's args are `<filename>;<mode>`."""
+
+def camera_capture_prefix(blob: str) -> str:
+    """Start of the camera capture blob `blob`'s telecommand (e.g.
+    "camera_capture_v3"); its args are `<filename>;<mode>`."""
+    return f"CTS1+exec_blob_from_fs(blobs/{blob}.blob,0,"
+
+
+CAMERA_CAPTURE_PREFIX = camera_capture_prefix("camera_capture_v2")
+"""Start of the camera capture telecommand this tool plans."""
+CAMERA_CAPTURE_PREFIXES = tuple(
+    camera_capture_prefix(b) for b in ("camera_capture_v2", "camera_capture_v3")
+)
+"""Every camera capture blob's, to recognize a capture by."""
 
 FS_MKDIR_LEAD = timedelta(seconds=10)
 """How long before the first planned command to create the output directories."""
@@ -490,7 +501,7 @@ def filename_arg(command: str) -> str | None:
     """The file a file-creating telecommand (MPI recording, camera capture)
     writes, or None for any other telecommand.
     """
-    for prefix in ("CTS1+mpi_enable_active_mode(", CAMERA_CAPTURE_PREFIX):
+    for prefix in ("CTS1+mpi_enable_active_mode(", *CAMERA_CAPTURE_PREFIXES):
         if command.startswith(prefix):
             return command.removeprefix(prefix).rstrip(")").split(",")[0].split(";")[0]
     return None

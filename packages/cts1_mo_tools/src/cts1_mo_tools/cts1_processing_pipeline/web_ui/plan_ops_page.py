@@ -1383,6 +1383,19 @@ def _time_range(start_text: str, end_text: str) -> tuple[datetime, datetime]:
     return start, end
 
 
+def _capture_blob_select() -> ui.select:
+    """Which camera capture blob photos use: the newest, unless picked."""
+    return ui.select(
+        plan_ops.CAMERA_CAPTURE_BLOBS,
+        value=next(iter(plan_ops.CAMERA_CAPTURE_BLOBS)),
+        label="Capture blob",
+    ).tooltip(
+        "v3 leaves the camera on while more captures are pending (and sets it up "
+        "itself if it's off), so a pass needs one camera_setup. v2 turns it off "
+        "after each capture."
+    )
+
+
 _PHOTO_FOLDERS: Final = {
     "month": "camera/yyyy-mm/",
     "day": "camera/yyyy-mm-dd/",
@@ -1457,7 +1470,7 @@ _BRIGHTNESS_CELL_SLOT: Final = r"""
       'edit', {n: props.row.n, field: 'brightness', v: v})" />
 </q-td>
 """
-"""camera_capture_v2's mode per place; auto's (by the Sun's elevation there)
+"""camera_capture's mode per place; auto's (by the Sun's elevation there)
 shown once counted."""
 
 
@@ -2053,9 +2066,10 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         ui.number("Setup to capture (s)", value=10, min=0, precision=0)
                         .classes("flex-1")
                         .tooltip(
-                            "camera_setup this long before each capture. Photo "
-                            "every must be at least this + 20 s (the next target "
-                            "15 s after a capture, then 5 s)."
+                            "camera_setup this long before each capture (v3: a "
+                            "pass's first). Photo every must be at least 20 s (the "
+                            "next target 15 s after a capture, then 5 s); with v2, "
+                            "this + 20 s."
                         )
                     )
                     night_sun = ui.number(
@@ -2067,6 +2081,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         "camera/yyyy-mm-dd/ gets an fs_make_directory 5 s before "
                         "each of its first 3 photos"
                     )
+                    photo_blob = _capture_blob_select()
             with ui.tab_panel(place_photo_tab):
                 ui.label(
                     "A tracked photo of each place, in order: on the first pass "
@@ -2108,7 +2123,10 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     place_setup_lead = (
                         ui.number("Setup to capture (s)", value=10, min=0, precision=0)
                         .classes("flex-1")
-                        .tooltip("camera_setup this long before each capture.")
+                        .tooltip(
+                            "camera_setup this long before each capture (v3: "
+                            "before each place's; it's a pass of its own)."
+                        )
                     )
                 with ui.row().classes("w-full gap-4 no-wrap items-center"):
                     place_folder = ui.select(
@@ -2117,6 +2135,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         "camera/yyyy-mm-dd/ gets an fs_make_directory 5 s before "
                         "each of its first 3 photos"
                     )
+                    place_blob = _capture_blob_select()
                 places_error = ui.label().classes(
                     "text-sm text-negative whitespace-pre-line"
                 )
@@ -2319,6 +2338,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     night_sun_elevation_deg=float(night_sun.value or 0),
                     setup_lead_sec=float(photo_setup_lead.value or 0),
                     daily_folders=photo_folder.value == "day",
+                    capture_blob=photo_blob.value,
                 )
             else:
                 if places_error.text:  # Not just the good lines.
@@ -2337,6 +2357,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     mode_lead_sec=float(place_mode_lead.value or 0),
                     setup_lead_sec=float(place_setup_lead.value or 0),
                     daily_folders=place_folder.value == "day",
+                    capture_blob=place_blob.value,
                     problems=problems,
                     details=details,
                 )
@@ -2345,7 +2366,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 captures = iter(
                     r
                     for r in rows or []
-                    if r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX)
+                    if r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIXES)
                 )
                 changed = False
                 for problem, d, p in zip(
@@ -2405,7 +2426,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             if _on(windows_tab):
                 return ""  # Its rows have no telecommand yet.
             pics = sum(
-                r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX) for r in rows
+                r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIXES)
+                for r in rows
             )
             if _on(region_photo_tab):
                 return f"🪄 Aurora/STEVE: {plural(pics, 'photo')}"
@@ -2428,7 +2450,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 text = f"Populate will add {plural(len(rows), 'row')}"
                 if _on(region_photo_tab) or _on(place_photo_tab):
                     pics = sum(
-                        r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX)
+                        r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIXES)
                         for r in rows
                     )
                     text += f", taking {plural(pics, 'photo')}"
@@ -2556,9 +2578,11 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             photo_setup_lead,
             night_sun,
             photo_folder,
+            photo_blob,
             place_mode_lead,
             place_setup_lead,
             place_folder,
+            place_blob,
             list_page,
         ):
             element.on_value_change(_count)

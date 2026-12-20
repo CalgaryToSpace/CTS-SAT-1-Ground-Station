@@ -1220,7 +1220,7 @@ def file_made_times(commands: Iterable[dict[str, Any]]) -> dict[str, datetime]:
             continue
         done = (
             t + timedelta(seconds=CAMERA_CAPTURE_SEC)
-            if cmd.startswith(mpi_ops.CAMERA_CAPTURE_PREFIX)
+            if cmd.startswith(mpi_ops.CAMERA_CAPTURE_PREFIXES)
             else next((s for s in stops if s >= t), t)
         )
         made[path] = max(done, made.get(path, done))  # Remade: the last one.
@@ -1741,6 +1741,15 @@ class _Capture:
     """What it's of, for the notes."""
 
 
+CAMERA_CAPTURE_BLOBS: Final = {
+    "camera_capture_v3": "v3: camera_setup once per pass",
+    "camera_capture_v2": "v2: camera_setup before each capture",
+}
+"""The camera capture blobs photos can be planned with, newest first. v3 leaves
+the camera on while more captures are pending, so only a pass's first needs a
+camera_setup; v2 turns it off after each."""
+
+
 @dataclass(frozen=True, slots=True)
 class _Timing:
     setup_lead_sec: float = 10
@@ -1758,11 +1767,18 @@ def _tracking_pass_rows(
     sunlit_after: Callable[[datetime], datetime],
     timing: _Timing,
     filename_format: str = CAMERA_FILENAME_FORMAT,
+    capture_blob: str = "camera_capture_v3",
 ) -> list[dict[str, Any]]:
     """One pass of tracked photos: the first target, tracking mode, then a
-    setup and capture each (each next target just after the capture before),
-    and sun tracking again once `sunlit_after` the last capture's setup lead."""
+    setup and capture each (each next target just after the capture before;
+    with `capture_blob` v3, a setup before the first capture only), and sun
+    tracking again once `sunlit_after` the last capture's setup lead."""
     s = timedelta(seconds=1)
+    if capture_blob not in CAMERA_CAPTURE_BLOBS:
+        msg = f"Unknown camera capture blob {capture_blob!r}."
+        raise ValueError(msg)
+    prefix = mpi_ops.camera_capture_prefix(capture_blob)
+    setup_each = capture_blob == "camera_capture_v2"
     rows: list[tuple[datetime, str, str]] = []
     for i, c in enumerate(captures):
         if i == 0:
@@ -1780,17 +1796,18 @@ def _tracking_pass_rows(
                 )
             )
         location = c.at.strftime(filename_format)
-        rows.append(
-            (
-                c.at - timing.setup_lead_sec * s,
-                CAMERA_SETUP_COMMAND,
-                f"Set up camera for {location}",
+        if i == 0 or setup_each:
+            rows.append(
+                (
+                    c.at - timing.setup_lead_sec * s,
+                    CAMERA_SETUP_COMMAND,
+                    f"Set up camera for {location}",
+                )
             )
-        )
         rows.append(
             (
                 c.at,
-                f"{mpi_ops.CAMERA_CAPTURE_PREFIX}{location};{c.camera_mode})",
+                f"{prefix}{location};{c.camera_mode})",
                 f"Photo of {c.about}",
             )
         )
@@ -1815,10 +1832,10 @@ def _add_make_directory_rows(
     made: Counter[str] = Counter()
     added: list[dict[str, Any]] = []
     for r in rows:
-        if not r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIX):
+        if not r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIXES):
             continue
-        location = r["telecommand"].removeprefix(mpi_ops.CAMERA_CAPTURE_PREFIX)
-        folder = location.split(";", 1)[0].rsplit("/", 1)[0]
+        location = mpi_ops.filename_arg(r["telecommand"]) or ""
+        folder = location.rsplit("/", 1)[0]
         made[folder] += 1
         if made[folder] <= MAKE_DIRECTORY_REPEATS:
             at = parse_stored_time(r["tsexec_start"]) - timedelta(seconds=lead_sec)
@@ -1925,15 +1942,17 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
     merge_gap_sec: float = 60,
     setup_lead_sec: float = 10,
     daily_folders: bool = False,
+    capture_blob: str = "camera_capture_v3",
 ) -> list[dict[str, Any]]:
     """Tracked photos of the aurora/STEVE right under the satellite: on each
     nighttime crossing of `regions` (as `cts1_plan_mpi_ops` defines them; night
     = ground Sun below `night_sun_elevation_deg` throughout), a capture every
     `every_sec` while inside, each aimed at the sub-satellite point at its
     region's emission height (`pointing.EMISSION_HEIGHT_KM`), its camera setup
-    `setup_lead_sec` before it. Crossings under `merge_gap_sec` apart, or in
-    the same eclipse, are one pass. With `daily_folders`, photos go in a new
-    folder per UTC day (`_add_make_directory_rows` makes it).
+    `setup_lead_sec` before it (with `capture_blob` v3, before a pass's first
+    only). Crossings under `merge_gap_sec` apart, or in the same eclipse, are
+    one pass. With `daily_folders`, photos go in a new folder per UTC day
+    (`_add_make_directory_rows` makes it).
 
     Raises:
         ValueError: If `every_sec` is too short for the setup lead, or commands
@@ -1943,20 +1962,25 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
     filename_format = (
         CAMERA_DAILY_FILENAME_FORMAT if daily_folders else CAMERA_FILENAME_FORMAT
     )
-    shortest = setup_lead_sec + timing.retarget_after_sec + timing.min_gap_sec
+    if capture_blob == "camera_capture_v2":
+        shortest = setup_lead_sec + timing.retarget_after_sec + timing.min_gap_sec
+        why = f"with a {setup_lead_sec:g} s setup"
+        then = "to its setup"
+    else:  # No setup between captures.
+        shortest = timing.retarget_after_sec + timing.min_gap_sec
+        why, then = f"with {capture_blob}", "to the capture"
     if every_sec < shortest:
         msg = (
-            f"Photo every must be at least {shortest:g} s with a "
-            f"{setup_lead_sec:g} s setup (the next target goes "
-            f"{timing.retarget_after_sec:g} s after a capture, then "
-            f"{timing.min_gap_sec:g} s to its setup)."
+            f"Photo every must be at least {shortest:g} s {why} (the next target "
+            f"goes {timing.retarget_after_sec:g} s after a capture, then "
+            f"{timing.min_gap_sec:g} s {then})."
         )
         raise ValueError(msg)
     times, eph = _ephemeris(tle, start, end, magnetic=True)
-    night = (
-        orbit.ground_sun_elevation_deg(times, eph.latitude_deg, eph.longitude_deg)
-        < night_sun_elevation_deg
+    ground_sun = orbit.ground_sun_elevation_deg(
+        times, eph.latitude_deg, eph.longitude_deg
     )
+    night = ground_sun < night_sun_elevation_deg
     defaults = mpi_ops.Args()
     crossings: list[tuple[datetime, datetime, str]] = []
     for region in mpi_ops._build_regions(mpi_ops.Args(regions=regions)):  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportArgumentType]
@@ -2010,9 +2034,9 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
                         target=pointing.tracking_reference_command(
                             lat, lon, height_km * 1000
                         ),
-                        camera_mode=mpi_ops.CAMERA_AUTO_MODE[
-                            mpi_ops.classify_lighting(eph.sun_fraction[i : i + 1])[0]
-                        ],
+                        # By the scene's lighting, not the satellite's: it can
+                        # leave eclipse over still-dark ground.
+                        camera_mode=_camera_mode(float(ground_sun[i])),
                         about=(
                             f"{REGION_LABELS[inside]} at {height_km:g} km below "
                             f"({lat:.2f}, {lon:.2f})"
@@ -2022,7 +2046,9 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
             t += timedelta(seconds=every_sec)
         if captures:
             rows.extend(
-                _tracking_pass_rows(captures, sunlit_after, timing, filename_format)
+                _tracking_pass_rows(
+                    captures, sunlit_after, timing, filename_format, capture_blob
+                )
             )
     rows.sort(key=lambda r: r["tsexec_start"])
     if daily_folders:
@@ -2074,6 +2100,7 @@ def place_photo_rows(  # noqa: C901, PLR0913
     mode_lead_sec: float = 300,
     setup_lead_sec: float = 10,
     daily_folders: bool = False,
+    capture_blob: str = "camera_capture_v3",
     problems: list[str] | None = None,
     details: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
@@ -2082,7 +2109,8 @@ def place_photo_rows(  # noqa: C901, PLR0913
     back after passing), in the order
     given: each planned (as `_place_photo_rows`) from after the one before's
     last command. With
-    `daily_folders`, as `region_photo_rows`. With `problems`, it gets one
+    `daily_folders` and `capture_blob`, as `region_photo_rows`. With
+    `problems`, it gets one
     entry per place: why it can't be planned ("" if it was), and those are
     skipped instead of raising. With `details`, it gets one dict per place:
     "closest", its closest approach (time, degrees off nadir) on its chosen
@@ -2126,6 +2154,7 @@ def place_photo_rows(  # noqa: C901, PLR0913
                 tolerance_deg=tolerance_deg,
                 timing=timing,
                 filename_format=filename_format,
+                capture_blob=capture_blob,
             )
         except ValueError as exc:
             msg = f"({lat:g}, {lon:g}): {exc}"
@@ -2194,6 +2223,7 @@ def _place_photo_rows(  # noqa: PLR0913
     tolerance_deg: float,
     timing: _Timing,
     filename_format: str,
+    capture_blob: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """A tracked photo of a place (geodetic, `height_m` above the ellipsoid)
     seen `look_angle_deg` off nadir -- larger shows more of Earth's curve, up
@@ -2253,7 +2283,7 @@ def _place_photo_rows(  # noqa: PLR0913
         ),
     )
     return _tracking_pass_rows(
-        [capture], _sunlit_after(tle, times, eph), timing, filename_format
+        [capture], _sunlit_after(tle, times, eph), timing, filename_format, capture_blob
     ), {
         # The whole pass: not cut short by `start` or the lead.
         "closest": _closest_approach(
