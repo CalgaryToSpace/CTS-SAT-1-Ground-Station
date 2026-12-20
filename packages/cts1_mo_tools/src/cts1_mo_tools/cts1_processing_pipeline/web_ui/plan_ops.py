@@ -1976,10 +1976,10 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
         )
         raise ValueError(msg)
     times, eph = _ephemeris(tle, start, end, magnetic=True)
-    night = (
-        orbit.ground_sun_elevation_deg(times, eph.latitude_deg, eph.longitude_deg)
-        < night_sun_elevation_deg
+    ground_sun = orbit.ground_sun_elevation_deg(
+        times, eph.latitude_deg, eph.longitude_deg
     )
+    night = ground_sun < night_sun_elevation_deg
     defaults = mpi_ops.Args()
     crossings: list[tuple[datetime, datetime, str]] = []
     for region in mpi_ops._build_regions(mpi_ops.Args(regions=regions)):  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportArgumentType]
@@ -2033,9 +2033,9 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
                         target=pointing.tracking_reference_command(
                             lat, lon, height_km * 1000
                         ),
-                        camera_mode=mpi_ops.CAMERA_AUTO_MODE[
-                            mpi_ops.classify_lighting(eph.sun_fraction[i : i + 1])[0]
-                        ],
+                        # By the scene's lighting, not the satellite's: it can
+                        # leave eclipse over still-dark ground.
+                        camera_mode=_camera_mode(float(ground_sun[i])),
                         about=(
                             f"{REGION_LABELS[inside]} at {height_km:g} km below "
                             f"({lat:.2f}, {lon:.2f})"

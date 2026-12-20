@@ -645,6 +645,8 @@ def test_region_photo_rows() -> None:
     )
     assert all("camera_capture_v3.blob" in c["telecommand"] for c in captures(rows))
     assert len(captures(rows)) > passes(rows)  # Some passes take several.
+    # Night ground (Sun below -12 deg): night mode, even once the satellite's sunlit.
+    assert all(c["telecommand"].endswith(";n)") for c in captures(rows))
     with pytest.raises(ValueError, match="at least 20 s with camera_capture_v3"):
         region_photo_rows(TLE.to_satkit(), start, start, every_sec=19)
     with pytest.raises(ValueError, match="at least 65 s with a 45 s setup"):
