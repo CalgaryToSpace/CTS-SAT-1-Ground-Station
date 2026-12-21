@@ -680,6 +680,24 @@ def passes(rows: list[dict[str, str]]) -> int:
     return sum("control_mode" in r["telecommand"] for r in rows) // 2
 
 
+def test_photo_rows_without_camera_setup() -> None:
+    """v3 can go without camera_setup (it sets the camera up itself); v2 can't."""
+    start, end = TLE_EPOCH, TLE_EPOCH + timedelta(hours=12)
+    tle = TLE.to_satkit()
+    rows = region_photo_rows(tle, start, end, camera_setup=False)
+    assert captures(rows)
+    assert not any(r["telecommand"] == "CTS1+camera_setup()" for r in rows)
+    v2 = region_photo_rows(
+        tle, start, end, capture_blob="camera_capture_v2", camera_setup=False
+    )
+    _checked_tracking_rows(v2, setup_each=True)
+    rows = place_photo_rows(
+        tle, start, end, places=[(53.5, -113.5, 0, 0)], camera_setup=False
+    )
+    assert len(captures(rows)) == 1
+    assert not any(r["telecommand"] == "CTS1+camera_setup()" for r in rows)
+
+
 def test_region_photo_rows_v2() -> None:
     start = TLE_EPOCH
     rows = region_photo_rows(

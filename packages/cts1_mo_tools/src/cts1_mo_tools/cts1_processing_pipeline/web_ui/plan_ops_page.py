@@ -1396,6 +1396,16 @@ def _capture_blob_select() -> ui.select:
     )
 
 
+def _camera_setup_checkbox(blob: ui.select) -> ui.checkbox:
+    """Whether v3 photo passes get a camera_setup (v2 always does): off by
+    default, as v3 sets the camera up itself."""
+    return (
+        ui.checkbox("Include camera_setup() commands")
+        .bind_visibility_from(blob, "value", lambda v: v != "camera_capture_v2")
+        .tooltip("Before each pass's first capture, at Setup to capture.")
+    )
+
+
 _PHOTO_FOLDERS: Final = {
     "month": "camera/yyyy-mm/",
     "day": "camera/yyyy-mm-dd/",
@@ -2084,6 +2094,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         "each of its first 3 photos"
                     )
                     photo_blob = _capture_blob_select()
+                    photo_setup = _camera_setup_checkbox(photo_blob)
             with ui.tab_panel(place_photo_tab):
                 ui.label(
                     "A tracked photo of each place, in order: on the first pass "
@@ -2141,6 +2152,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         "each of its first 3 photos"
                     )
                     place_blob = _capture_blob_select()
+                    place_setup = _camera_setup_checkbox(place_blob)
                 places_error = ui.label().classes(
                     "text-sm text-negative whitespace-pre-line"
                 )
@@ -2346,6 +2358,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     setup_lead_sec=float(photo_setup_lead.value or 0),
                     daily_folders=photo_folder.value == "day",
                     capture_blob=photo_blob.value,
+                    camera_setup=bool(photo_setup.value),
                 )
             else:
                 if places_error.text:  # Not just the good lines.
@@ -2365,6 +2378,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     setup_lead_sec=float(place_setup_lead.value or 0),
                     daily_folders=place_folder.value == "day",
                     capture_blob=place_blob.value,
+                    camera_setup=bool(place_setup.value),
                     problems=problems,
                     details=details,
                 )
@@ -2603,10 +2617,12 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             night_sun,
             photo_folder,
             photo_blob,
+            photo_setup,
             place_mode_lead,
             place_setup_lead,
             place_folder,
             place_blob,
+            place_setup,
             list_page,
         ):
             element.on_value_change(_count)

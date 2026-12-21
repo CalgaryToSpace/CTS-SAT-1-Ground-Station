@@ -1783,16 +1783,19 @@ def _starts_new_pass(
     return at - timing.mode_lead_sec * s >= sun_at + timing.min_sun_tracking_sec * s
 
 
-def _tracking_pass_rows(
+def _tracking_pass_rows(  # noqa: PLR0913
     captures: list[_Capture],
     sunlit_after: Callable[[datetime], datetime],
     timing: _Timing,
     filename_format: str = CAMERA_FILENAME_FORMAT,
     capture_blob: str = "camera_capture_v3",
+    *,
+    camera_setup: bool = True,
 ) -> list[dict[str, Any]]:
     """One pass of tracked photos: the first target, tracking mode, then a
     setup and capture each (each next target just after the capture before;
-    with `capture_blob` v3, a setup before the first capture only), and sun
+    with `capture_blob` v3, a setup before the first capture only, or none
+    without `camera_setup`: v3 sets the camera up itself), and sun
     tracking again once `sunlit_after` the last capture's setup lead."""
     s = timedelta(seconds=1)
     if capture_blob not in CAMERA_CAPTURE_BLOBS:
@@ -1817,7 +1820,7 @@ def _tracking_pass_rows(
                 )
             )
         location = c.at.strftime(filename_format)
-        if i == 0 or setup_each:
+        if setup_each or (i == 0 and camera_setup):
             rows.append(
                 (
                     c.at - timing.setup_lead_sec * s,
@@ -1964,6 +1967,7 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
     setup_lead_sec: float = 10,
     daily_folders: bool = False,
     capture_blob: str = "camera_capture_v3",
+    camera_setup: bool = True,
 ) -> list[dict[str, Any]]:
     """Tracked photos of the aurora/STEVE right under the satellite: on each
     nighttime crossing of `regions` (as `cts1_plan_mpi_ops` defines them; night
@@ -1971,8 +1975,9 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
     `every_sec` while inside, each aimed at the sub-satellite point at its
     region's emission height (`pointing.EMISSION_HEIGHT_KM`), its camera setup
     `setup_lead_sec` before it (with `capture_blob` v3, before a pass's first
-    only). Crossings under `merge_gap_sec` apart, or in the same eclipse, are
-    one pass. With `daily_folders`, photos go in a new folder per UTC day
+    only, and only with `camera_setup`). Crossings under `merge_gap_sec` apart,
+    or too soon for sun tracking between (`_starts_new_pass`), are one pass.
+    With `daily_folders`, photos go in a new folder per UTC day
     (`_add_make_directory_rows` makes it).
 
     Raises:
@@ -2064,7 +2069,12 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
         if captures:
             rows.extend(
                 _tracking_pass_rows(
-                    captures, sunlit_after, timing, filename_format, capture_blob
+                    captures,
+                    sunlit_after,
+                    timing,
+                    filename_format,
+                    capture_blob,
+                    camera_setup=camera_setup,
                 )
             )
     rows.sort(key=lambda r: r["tsexec_start"])
@@ -2118,6 +2128,7 @@ def place_photo_rows(  # noqa: C901, PLR0913
     setup_lead_sec: float = 10,
     daily_folders: bool = False,
     capture_blob: str = "camera_capture_v3",
+    camera_setup: bool = True,
     problems: list[str] | None = None,
     details: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
@@ -2126,7 +2137,7 @@ def place_photo_rows(  # noqa: C901, PLR0913
     back after passing), in the order
     given: each planned (as `_place_photo_rows`) from after the one before's
     last command. With
-    `daily_folders` and `capture_blob`, as `region_photo_rows`. With
+    `daily_folders`, `capture_blob` and `camera_setup`, as `region_photo_rows`. With
     `problems`, it gets one
     entry per place: why it can't be planned ("" if it was), and those are
     skipped instead of raising. With `details`, it gets one dict per place:
@@ -2198,7 +2209,12 @@ def place_photo_rows(  # noqa: C901, PLR0913
         r
         for captures in passes
         for r in _tracking_pass_rows(
-            captures, sunlit_after, timing, filename_format, capture_blob
+            captures,
+            sunlit_after,
+            timing,
+            filename_format,
+            capture_blob,
+            camera_setup=camera_setup,
         )
     ]
     if daily_folders:
