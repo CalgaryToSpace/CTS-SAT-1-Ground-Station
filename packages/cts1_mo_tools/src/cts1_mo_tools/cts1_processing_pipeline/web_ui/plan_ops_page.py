@@ -2039,7 +2039,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     "the satellite and takes a photo every so often: target, point "
                     "tracking, then a camera setup before each capture, the next "
                     "target 15 s after it, and sun tracking again once out of "
-                    "eclipse. Aims at "
+                    "eclipse (or staying in point tracking, if sun tracking "
+                    f"would last under {plan_ops.MIN_SUN_TRACKING_SEC / 60:g} "
+                    "min). Aims at "
                     + ", ".join(
                         f"{plan_ops.REGION_LABELS[name]} {km:g} km up"
                         for name, km in pointing.EMISSION_HEIGHT_KM.items()
@@ -2087,7 +2089,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     "A tracked photo of each place, in order: on the first pass "
                     "(after the last place's) that sees it at about its forward "
                     "off-nadir angle on approach, or after passing if negative "
-                    "(else the closest)."
+                    "(else the closest). Places sun tracking would last under "
+                    f"{plan_ops.MIN_SUN_TRACKING_SEC / 60:g} min between share "
+                    "a point-tracking pass."
                 ).classes("text-sm")
                 with ui.row().classes("w-full gap-4 no-wrap"):
                     places = (

@@ -1750,6 +1750,11 @@ the camera on while more captures are pending, so only a pass's first needs a
 camera_setup; v2 turns it off after each."""
 
 
+MIN_SUN_TRACKING_SEC: Final = 20 * 60
+"""Sun tracking (mode 6) at least this long before point tracking (mode 7)
+again (ADCS mode 6-7 hysteresis): photo passes closer stay one, tracking."""
+
+
 @dataclass(frozen=True, slots=True)
 class _Timing:
     setup_lead_sec: float = 10
@@ -1760,6 +1765,22 @@ class _Timing:
     """Tracking mode -> first capture (its target 5 s before that)."""
     min_gap_sec: float = 5
     """Between any two commands."""
+    min_sun_tracking_sec: float = MIN_SUN_TRACKING_SEC
+
+
+def _starts_new_pass(
+    prev: datetime,
+    at: datetime,
+    sunlit_after: Callable[[datetime], datetime],
+    timing: _Timing,
+) -> bool:
+    """Whether a capture `at` gets its own tracking pass after one at `prev`
+    (else it joins that pass): only if sun tracking, from out of eclipse
+    after `prev`, would last `timing.min_sun_tracking_sec` before its
+    tracking mode, as `_tracking_pass_rows` times them."""
+    s = timedelta(seconds=1)
+    sun_at = sunlit_after(prev + timing.setup_lead_sec * s)
+    return at - timing.mode_lead_sec * s >= sun_at + timing.min_sun_tracking_sec * s
 
 
 def _tracking_pass_rows(
@@ -1995,19 +2016,15 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
                     ia : ib + 1
                 ].all():
                     crossings.append((a, b, region.name))
-    # One pass per stay in eclipse: a crossing under `merge_gap_sec` after
-    # another, or before sun tracking would resume after it, joins its pass
-    # (else its tracking mode would come before the last pass's sun tracking).
+    # A crossing under `merge_gap_sec` after another, or too soon for sun
+    # tracking in between (`_starts_new_pass`), joins its pass.
     sunlit_after = _sunlit_after(tle, times, eph)
     lead = timedelta(seconds=timing.mode_lead_sec + timing.min_gap_sec)
     passes: list[list[tuple[datetime, datetime, str]]] = []
     for c in sorted(crossings):
         if passes and (
             (c[0] - passes[-1][-1][1]).total_seconds() <= merge_gap_sec
-            or c[0] - lead
-            <= sunlit_after(
-                passes[-1][-1][1] + timedelta(seconds=timing.setup_lead_sec)
-            )
+            or not _starts_new_pass(passes[-1][-1][1], c[0], sunlit_after, timing)
         ):
             passes[-1].append(c)
         else:
@@ -2134,16 +2151,12 @@ def place_photo_rows(  # noqa: C901, PLR0913
     filename_format = (
         CAMERA_DAILY_FILENAME_FORMAT if daily_folders else CAMERA_FILENAME_FORMAT
     )
-    rows: list[dict[str, Any]] = []
+    sunlit_after = _sunlit_after(tle, *_ephemeris(tle, start, end, magnetic=False))
+    passes: list[list[_Capture]] = []
+    after = start
     for lat, lon, height, look_angle_deg in places:
-        after = (
-            parse_stored_time(rows[-1]["tsexec_start"])
-            + timedelta(seconds=timing.min_gap_sec)
-            if rows
-            else start
-        )
         try:
-            place_rows, info = _place_photo_rows(
+            capture, info = _place_photo_rows(
                 tle,
                 after,
                 end,
@@ -2153,8 +2166,6 @@ def place_photo_rows(  # noqa: C901, PLR0913
                 look_angle_deg=look_angle_deg,
                 tolerance_deg=tolerance_deg,
                 timing=timing,
-                filename_format=filename_format,
-                capture_blob=capture_blob,
             )
         except ValueError as exc:
             msg = f"({lat:g}, {lon:g}): {exc}"
@@ -2170,11 +2181,26 @@ def place_photo_rows(  # noqa: C901, PLR0913
                 raise ValueError(msg) from exc
             problems.append(msg)
         else:
-            rows += place_rows
+            # Several in one pass when sun tracking between would be too short.
+            if passes and not _starts_new_pass(
+                passes[-1][-1].at, capture.at, sunlit_after, timing
+            ):
+                passes[-1].append(capture)
+            else:
+                passes.append([capture])
+            # The next's target, then its tracking lead (`_place_photo_rows`).
+            after = capture.at + timedelta(seconds=timing.retarget_after_sec)
             if problems is not None:
                 problems.append("")
         if details is not None:
             details.append(info)
+    rows = [
+        r
+        for captures in passes
+        for r in _tracking_pass_rows(
+            captures, sunlit_after, timing, filename_format, capture_blob
+        )
+    ]
     if daily_folders:
         rows = _add_make_directory_rows(rows, timing.min_gap_sec)
     _check_tracking_rows(rows, timing.min_gap_sec)
@@ -2222,17 +2248,15 @@ def _place_photo_rows(  # noqa: PLR0913
     look_angle_deg: float,
     tolerance_deg: float,
     timing: _Timing,
-    filename_format: str,
-    capture_blob: str,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+) -> tuple[_Capture, dict[str, Any]]:
     """A tracked photo of a place (geodetic, `height_m` above the ellipsoid)
     seen `look_angle_deg` off nadir -- larger shows more of Earth's curve, up
     to the horizon (~68 deg), past which there's space. On the first pass
     between `start` and `end` that gets within `tolerance_deg` of it (as the
     satellite approaches; if negative, as it recedes, looking back), else the
-    pass that gets closest. Point tracking
-    starts `timing.mode_lead_sec` before the capture. With its
-    `place_photo_rows` details.
+    pass that gets closest, at least `timing.mode_lead_sec` (point tracking or
+    settling on a new target) and `min_gap_sec` (its target first) after
+    `start`. With its `place_photo_rows` details.
 
     Raises:
         ValueError: If the satellite never sees the place in that time.
@@ -2282,9 +2306,7 @@ def _place_photo_rows(  # noqa: PLR0913
             f"{_LIGHTING_NAMES[_camera_mode(sun_el)]} (Sun {sun_el:.0f}°)"
         ),
     )
-    return _tracking_pass_rows(
-        [capture], _sunlit_after(tle, times, eph), timing, filename_format, capture_blob
-    ), {
+    return capture, {
         # The whole pass: not cut short by `start` or the lead.
         "closest": _closest_approach(
             tle,

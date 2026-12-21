@@ -610,7 +610,8 @@ def _checked_tracking_rows(
     rows: list[dict[str, str]], *, setup_each: bool = False
 ) -> None:
     """A pass's first capture (`setup_each`: every capture) has its setup 10 s
-    before, and no other setups; mode 7 and 6 alternate."""
+    before, and no other setups; mode 7 and 6 alternate, with 20+ min of
+    sun tracking between (the ADCS mode 6-7 hysteresis)."""
     by_time = {r["tsexec_start"]: r["telecommand"] for r in rows}
     captures = [r for r in rows if "camera_capture" in r["telecommand"]]
     assert captures
@@ -628,6 +629,13 @@ def _checked_tracking_rows(
     assert n_setups == (len(captures) if setup_each else passes)
     modes = [r["telecommand"][-4] for r in rows if "control_mode" in r["telecommand"]]
     assert modes == ["7", "6"] * (len(modes) // 2)
+    mode_times = [
+        parse_stored_time(r["tsexec_start"])
+        for r in rows
+        if "control_mode" in r["telecommand"]
+    ]
+    for sun, tracking in zip(mode_times[1::2], mode_times[2::2], strict=False):
+        assert tracking - sun >= timedelta(minutes=20), (sun, tracking)
 
 
 def test_region_photo_rows() -> None:
@@ -808,6 +816,20 @@ def test_place_photo_rows() -> None:
             start + timedelta(minutes=5),
             places=[(-53.5, 66.5, 0, 0)],
         )
+
+
+def test_starts_new_pass() -> None:
+    """A capture whose tracking mode would come under 20 min after sun
+    tracking resumes joins the pass before (ADCS mode 6-7 hysteresis)."""
+    prev = TLE_EPOCH
+    sun = prev + timedelta(minutes=10)  # Out of eclipse.
+    timing = plan_ops._Timing(mode_lead_sec=60)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+
+    def new(at: datetime) -> bool:
+        return plan_ops._starts_new_pass(prev, at, lambda _: sun, timing)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+
+    assert not new(sun + timedelta(minutes=20, seconds=59))
+    assert new(sun + timedelta(minutes=21))
 
 
 def test_place_photo_rows_several() -> None:
