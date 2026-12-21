@@ -2457,6 +2457,23 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         for r in rows
                     )
                     text += f", taking {plural(pics, 'photo')}"
+                if (_on(downlink_tab) or _on(all_tab)) and rows:
+                    # Interval rows with absolute times: any AOS not after them
+                    # gives the same count.
+                    try:
+                        n = (
+                            plan_ops.agenda_tcmd_counts(
+                                [plan_ops.FIELD_DEFAULTS | r for r in rows],
+                                min(
+                                    plan_ops.parse_stored_time(r["tsexec_start"])
+                                    for r in rows
+                                ),
+                            ).exec
+                            - 1
+                        )  # Not the agenda's own first command.
+                        text += f", {plural(n, 'telecommand')} to execute"
+                    except ValueError:
+                        text += " (the agenda has an error)"
                 text += "."
             except Exception as exc:  # noqa: BLE001 -- show any failure to the operator
                 text = f"Can't populate: {exc}"
