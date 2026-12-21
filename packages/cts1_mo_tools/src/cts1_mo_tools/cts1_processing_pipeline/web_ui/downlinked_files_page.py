@@ -215,7 +215,7 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
     enhance: bool,
     captured: dict[str, datetime | None],
     limit: int,
-    on_load_more: Callable[[], Any],
+    on_load_more: Callable[[int], Any],
 ) -> None:
     with ui.card().classes("w-full"):
         if images is None:
@@ -244,12 +244,20 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
                 f"Showing {min(limit, len(shown)):,} of {len(shown):,} matching "
                 f"({plural(len(images), 'image')} in all)."
             ).classes("text-caption text-grey")
-            if limit < len(shown):
-                ui.button(
-                    f"Load {min(GALLERY_PAGE_SIZE, len(shown) - limit)} more",
-                    icon="expand_more",
-                    on_click=on_load_more,
-                ).props("flat")
+            if (remaining := len(shown) - limit) > 0:
+                with ui.row().classes("gap-2"):
+                    ui.button(
+                        f"Load {min(GALLERY_PAGE_SIZE, remaining)} more",
+                        icon="expand_more",
+                        on_click=lambda: on_load_more(GALLERY_PAGE_SIZE),
+                    ).props("flat")
+                    if remaining > GALLERY_PAGE_SIZE:
+                        # Images still load lazily, as they're scrolled to.
+                        ui.button(
+                            f"Load all {remaining} more",
+                            icon="unfold_more",
+                            on_click=lambda: on_load_more(remaining),
+                        ).props("flat")
 
 
 def _gallery_tile(row: dict[str, Any], *, enhance: bool) -> None:
@@ -912,8 +920,8 @@ def build_image_gallery_page(data_dir: Path) -> None:
 
     limit = {"n": GALLERY_PAGE_SIZE}
 
-    def _load_more() -> None:
-        limit["n"] += GALLERY_PAGE_SIZE
+    def _load_more(count: int) -> None:
+        limit["n"] += count
         content.refresh()
 
     def _refilter() -> None:
