@@ -2095,8 +2095,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                             "Places: latitude, longitude[, height m] per line",
                             value="53.5, -113.5, 0",
                         )
-                        .classes("flex-1")
-                        .props("autogrow")
+                        # Collapses to one line until focused, like the pass notes.
+                        .classes("flex-1 pass-note")
+                        .props("dense autogrow rows=1")
                         .tooltip(
                             "Paste columns from a spreadsheet, or type; tabs, "
                             "commas or spaces between. Geodetic (WGS84, as on maps "
@@ -2143,6 +2144,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     ui.table(columns=_PLACES_COLUMNS, rows=[], row_key="n")
                     .classes("w-full")
                     .props("dense flat bordered hide-bottom")
+                    # Max, so the header and below stay in view with many places.
+                    .style("max-height: 20rem")
                 )
                 place_table.add_slot("body-cell-brightness", _BRIGHTNESS_CELL_SLOT)
                 place_table.add_slot("body-cell-look", _LOOK_CELL_SLOT)
@@ -2594,6 +2597,10 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             problems: list[str] = []  # Bad lines: the rest still fill the table.
             parsed = plan_ops.parse_places(places.value or "", problems)
             places_error.text = "\n".join(problems)
+            if hidden := (places.value or "").strip().count("\n"):
+                places.props(f'suffix="+{hidden} more"')
+            else:
+                places.props(remove="suffix")
             place_table.rows = [
                 {
                     "n": n,
