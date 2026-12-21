@@ -69,6 +69,9 @@ DEFAULT_JOIN_BELOW_KIB = 16
 
 TABLE_ROWS_PER_PAGE = 50
 GALLERY_THUMBNAIL_HEIGHT_PX = 160
+# Tiles shown at first and added per "Load more", so a page load stays well
+# under the previews' rate limit.
+GALLERY_PAGE_SIZE = 50
 
 _STATUS_COLORS = {
     "Verified": "positive",
@@ -211,6 +214,8 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
     complete_only: bool,
     enhance: bool,
     captured: dict[str, datetime | None],
+    limit: int,
+    on_load_more: Callable[[], Any],
 ) -> None:
     with ui.card().classes("w-full"):
         if images is None:
@@ -226,13 +231,25 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
         with ui.element("div").classes(
             "w-full grid gap-3 grid-cols-[repeat(auto-fill,minmax(180px,1fr))]"
         ):
-            for row in downlinked_files.sort_gallery_images(
-                shown, order, descending=descending
-            ).to_dicts():
+            for row in (
+                downlinked_files.sort_gallery_images(
+                    shown, order, descending=descending
+                )
+                .head(limit)
+                .to_dicts()
+            ):
                 _gallery_tile(row, enhance=enhance)
-        ui.label(f"{len(shown):,} of {plural(len(images), 'image')}.").classes(
-            "text-caption text-grey"
-        )
+        with ui.row().classes("w-full items-center justify-between"):
+            ui.label(
+                f"Showing {min(limit, len(shown)):,} of {len(shown):,} matching "
+                f"({plural(len(images), 'image')} in all)."
+            ).classes("text-caption text-grey")
+            if limit < len(shown):
+                ui.button(
+                    f"Load {min(GALLERY_PAGE_SIZE, len(shown) - limit)} more",
+                    icon="expand_more",
+                    on_click=on_load_more,
+                ).props("flat")
 
 
 def _gallery_tile(row: dict[str, Any], *, enhance: bool) -> None:
@@ -889,7 +906,19 @@ def build_image_gallery_page(data_dir: Path) -> None:
             complete_only=bool(complete_switch.value),
             enhance=bool(enhance_switch.value),
             captured=time_range(start_input, end_input),
+            limit=limit["n"],
+            on_load_more=_load_more,
         )
+
+    limit = {"n": GALLERY_PAGE_SIZE}
+
+    def _load_more() -> None:
+        limit["n"] += GALLERY_PAGE_SIZE
+        content.refresh()
+
+    def _refilter() -> None:
+        limit["n"] = GALLERY_PAGE_SIZE
+        content.refresh()
 
     async def _reload() -> None:
         images = await run.io_bound(downlinked_files.load_gallery_images, data_dir)
@@ -904,21 +933,21 @@ def build_image_gallery_page(data_dir: Path) -> None:
                     list(downlinked_files.GALLERY_SORTS),
                     value=next(iter(downlinked_files.GALLERY_SORTS)),
                     label="Sort by",
-                    on_change=lambda _: content.refresh(),
+                    on_change=lambda _: _refilter(),
                 ).classes("w-48")
                 direction_select = ui.select(
                     {True: "Descending", False: "Ascending"},
                     value=True,
                     label="Direction",
-                    on_change=lambda _: content.refresh(),
+                    on_change=lambda _: _refilter(),
                 ).classes("w-36")
-                start_input, end_input = time_range_inputs(content.refresh)
+                start_input, end_input = time_range_inputs(_refilter)
                 lighting_select = (
                     ui.select(
                         list(downlinked_files.GALLERY_LIGHTING),
                         value="All",
                         label="Day/night",
-                        on_change=lambda _: content.refresh(),
+                        on_change=lambda _: _refilter(),
                     )
                     .classes("w-32")
                     .tooltip(
@@ -927,12 +956,12 @@ def build_image_gallery_page(data_dir: Path) -> None:
                     )
                 )
                 complete_switch = ui.switch(
-                    "Complete only", on_change=lambda _: content.refresh()
+                    "Complete only", on_change=lambda _: _refilter()
                 ).tooltip(
                     "Hide images not fully downlinked, or cut short by the camera."
                 )
                 enhance_switch = ui.switch(
-                    "Enhance contrast", on_change=lambda _: content.refresh()
+                    "Enhance contrast", on_change=lambda _: _refilter()
                 ).tooltip(_ENHANCE_TOOLTIP)
                 ui.button("View on Globe", icon="open_in_new").props(
                     f'type=a href="{GLOBE_VIEWER_URL}" target=_blank flat'
