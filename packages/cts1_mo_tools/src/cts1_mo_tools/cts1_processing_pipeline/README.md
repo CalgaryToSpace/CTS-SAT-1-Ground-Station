@@ -113,7 +113,7 @@ The numbered steps form a chain, each reading what the steps before it wrote; ea
 
 ## Source steps
 
-Each fetches outside data some numbered step or the web UI reads, and doesn't depend on any other step. The daemon runs them alongside the numbered steps; each one's CLI subcommand is `source_step_<n>`.
+Each fetches outside data some numbered step or the web UI reads, and doesn't depend on any other step. The daemon runs them at the start of each run, before the numbered steps; each one's CLI subcommand is `source_step_<n>`.
 
 ### Source step 1: Fetch TLE history
 
@@ -149,9 +149,9 @@ Each fetches outside data some numbered step or the web UI reads, and doesn't de
 
 ### Daemon
 
-* Runs every step continuously instead of one-off: an initial backfill of `--start` (default: 24h), then a rerun of every step every `--interval` minutes (default: 15).
+* Runs every step continuously instead of one-off: an initial backfill of `--start` (default: 24h), then a rerun of every step every `--interval` minutes (default: 15). Each run is the source steps, then steps 0-11 in order.
 * `--start` is resolved to an absolute time once, at startup, and every run covers the same span: step 0 only re-lists the tail of the listing windows that haven't settled yet (about the last hour of observations), and step 1 only decodes observations not already recorded in `decoder_runs`. So a SatNOGS observation that was still uploading during one run is picked up by the next.
-* With `--idle-backfill` (or `CTS1_IDLE_BACKFILL=1`), the time between runs is spent backfilling steps 0 and 1 for the history before `--start`, back to the satellite's first observations: one 12h listing window at a time, newest first, picking only windows step 0 hasn't listed or with observations step 1 hasn't decoded. A trigger request or the next scheduled run is honoured between windows. Steps 2-6 pick up the backfilled packets on the next run.
+* With `--idle-backfill` (or `CTS1_IDLE_BACKFILL=1`), the time between runs is spent backfilling steps 0 and 1 for the history before `--start`, back to the satellite's first observations: one 12h listing window at a time, newest first, picking only windows step 0 hasn't listed or with observations step 1 hasn't decoded. A trigger request or the next scheduled run is honoured between windows. Steps 2 onwards pick up the backfilled packets on the next run.
 * Runs until interrupted (Ctrl+C).
 
 ### Web UI

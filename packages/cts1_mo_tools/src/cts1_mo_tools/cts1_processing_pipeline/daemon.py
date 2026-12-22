@@ -87,11 +87,14 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 # What each step is announced as, by its ID (see `daemon_signals.step_label`),
-# both in the log ("Starting Step 2 (3/15): deduplicate packets.") and in the
+# both in the log ("Starting Step 2 (6/15): deduplicate packets.") and in the
 # web UI's status indicator. One table so the two can't drift apart, and so
 # the step count in those messages stays right as steps are added. In the
 # order the daemon runs them.
 STEP_NAMES = {
+    "source_step_1": "fetch TLE history",
+    "source_step_2": "fetch SatNOGS schedule",
+    "source_step_3": "archive geomagnetic forecasts",
     "step_0": "list observations",
     "step_1": "download and demodulate",
     "step_2": "deduplicate packets",
@@ -101,12 +104,9 @@ STEP_NAMES = {
     "step_6": "list satellite files",
     "step_7": "reassemble downlinked files",
     "step_8": "extract MPI frames",
-    "source_step_1": "fetch TLE history",
     "step_9": "clean MPI frames",
     "step_10": "summarize MPI collections",
     "step_11": "detect TX outages",
-    "source_step_2": "fetch SatNOGS schedule",
-    "source_step_3": "archive geomagnetic forecasts",
 }
 
 # How often the sleep between requeries wakes up to check for a trigger
@@ -198,6 +198,18 @@ def run_all_steps(  # noqa: PLR0913
             DaemonState.PROCESSING, detail=f"{run_label}: {label.lower()} ({name})"
         )
 
+    # The source steps first: they fetch outside data (each only as often as
+    # it changes) that steps and the web UI read, and depend on nothing --
+    # source step 1's TLE history is what step 10 places collections by.
+    announce("source_step_1")
+    source_step_1_pipeline.run(norad_id=norad_id, data_dir=data_dir)
+    # Source step 2 (the SatNOGS schedule, for planning downlinks and for
+    # `next_pass_wake`).
+    announce("source_step_2")
+    source_step_2_pipeline.run(norad_id=norad_id, data_dir=data_dir)
+    # Source step 3 (GFZ's Kp/Hpo forecasts, for the Space Weather page).
+    announce("source_step_3")
+    source_step_3_pipeline.run(data_dir=data_dir)
     announce("step_0")
     step_0_pipeline.run(norad_id=norad_id, data_dir=data_dir, start=start)
     announce("step_1")
@@ -224,7 +236,7 @@ def run_all_steps(  # noqa: PLR0913
     # steps 3 and 6's, step 8 steps 3 and 7's, step 9 step 8's, step 10
     # steps 3, 5 and 8's and source step 1's, and step 11 steps 1 and 3's:
     # each runs after what it reads, one at a time to keep the daemon
-    # single-threaded. Source step 1 (the TLE history) reads nothing.
+    # single-threaded.
     announce("step_5")
     step_5_pipeline.run(data_dir=data_dir)
     announce("step_6")
@@ -233,21 +245,12 @@ def run_all_steps(  # noqa: PLR0913
     step_7_pipeline.run(data_dir=data_dir)
     announce("step_8")
     step_8_pipeline.run(data_dir=data_dir)
-    announce("source_step_1")
-    source_step_1_pipeline.run(norad_id=norad_id, data_dir=data_dir)
     announce("step_9")
     step_9_pipeline.run(data_dir=data_dir)
     announce("step_10")
     step_10_pipeline.run(data_dir=data_dir)
     announce("step_11")
     step_11_pipeline.run(data_dir=data_dir)
-    # Source step 2 (the SatNOGS schedule, for planning downlinks)
-    # doesn't depend on any other step either.
-    announce("source_step_2")
-    source_step_2_pipeline.run(norad_id=norad_id, data_dir=data_dir)
-    # Source step 3 (GFZ's Kp/Hpo forecasts, for the Space Weather page) neither.
-    announce("source_step_3")
-    source_step_3_pipeline.run(data_dir=data_dir)
     finish_current_step()
 
     logger.info(f"Finished all {len(STEP_NAMES)} steps -- {run_label}.")
