@@ -52,40 +52,40 @@ flowchart TD
     step4 --> satellite_events[("satellite_events_from_beacons")]
     everything_decoded --> step5["Step 5\\nReassemble TCMD Responses"]
     step5 --> reassembled_tcmd_responses[("reassembled_tcmd_responses")]
-    everything_decoded --> step6["Step 6\\nExtract MPI Frames"]
-    bulk_chunk_attributions --> step6
-    step6 --> mpi_frames[("mpi_frames")]
+    reassembled_tcmd_responses --> step6["Step 6\\nList Satellite Files"]
+    step6 --> satellite_files[("satellite_files")]
+    step6 --> satellite_file_mentions[("satellite_file_mentions")]
+    everything_decoded --> step7["Step 7\\nReassemble Downlinked Files"]
+    satellite_files --> step7
+    satellite_file_mentions --> step7
+    step7 --> bulk_chunk_attributions[("bulk_chunk_attributions")]
+    step7 --> file_downlink_time_periods[("file_downlink_time_periods")]
+    step7 --> downlinked_files[("downlinked_files")]
+    everything_decoded --> step8["Step 8\\nExtract MPI Frames"]
+    bulk_chunk_attributions --> step8
+    step8 --> mpi_frames[("mpi_frames")]
+    mpi_frames --> step9["Step 9\\nClean MPI Frames"]
+    step9 --> mpi_frames_cleaned[("mpi_frames_cleaned")]
     huggingface[("Hugging Face\\nSpace-Track TLEs")]
     huggingface --> source1["Source step 1\\nFetch TLEs"]
     source1 --> tle_history[("tle_history")]
-    mpi_frames --> step8["Step 8\\nSummarize MPI Collections"]
-    tle_history --> step8
-    reassembled_tcmd_responses --> step8
-    step8 --> mpi_collections[("mpi_collections")]
-    step8 --> mpi_analyses[("mpi_analyses")]
-    mpi_frames --> step9["Step 9\\nClean MPI Frames"]
-    step9 --> mpi_frames_cleaned[("mpi_frames_cleaned")]
-    reassembled_tcmd_responses --> step10["Step 10\\nList Satellite Files"]
-    step10 --> satellite_files[("satellite_files")]
-    step10 --> satellite_file_mentions[("satellite_file_mentions")]
-    everything_decoded --> step11["Step 11\\nReassemble Downlinked Files"]
-    satellite_files --> step11
-    satellite_file_mentions --> step11
-    step11 --> bulk_chunk_attributions[("bulk_chunk_attributions")]
-    step11 --> file_downlink_time_periods[("file_downlink_time_periods")]
-    step11 --> downlinked_files[("downlinked_files")]
-    raw_observations --> step12["Step 12\\nDetect TX Outages"]
-    raw_packets --> step12
-    decoder_runs --> step12
-    everything_decoded --> step12
-    step12 --> tx_outages[("tx_outages")]
+    mpi_frames --> step10["Step 10\\nSummarize MPI Collections"]
+    tle_history --> step10
+    reassembled_tcmd_responses --> step10
+    step10 --> mpi_collections[("mpi_collections")]
+    step10 --> mpi_analyses[("mpi_analyses")]
+    raw_observations --> step11["Step 11\\nDetect TX Outages"]
+    raw_packets --> step11
+    decoder_runs --> step11
+    everything_decoded --> step11
+    step11 --> tx_outages[("tx_outages")]
     satnogs --> source2["Source step 2\\nFetch SatNOGS Schedule"]
     source2 --> satnogs_schedule[("satnogs_schedule")]
     gfz[("GFZ Potsdam\\nKp/Hpo Forecasts")]
     gfz --> source3["Source step 3\\nArchive Geomagnetic Forecasts"]
     source3 --> geomag_forecasts[("geomag_forecasts")]
-    %% Invisible links holding source step 1 (which only step 8 reads) up top
-    %% with step 0 -- the layout otherwise pulls it down, right next to step 8.
+    %% Invisible links holding source step 1 (which only step 10 reads) up top
+    %% with step 0 -- the layout otherwise pulls it down, right next to step 10.
     huggingface ~~~ step0
     source1 ~~~ raw_observations
     %% Colours: external sources grey, steps blue, output tables green.
@@ -93,8 +93,8 @@ flowchart TD
     classDef step fill:#bbdefb,stroke:#1565c0,color:#0d47a1,font-weight:bold
     classDef output fill:#c8e6c9,stroke:#2e7d32,color:#1b5e20
     class satnogs,huggingface,gfz source
-    class step0,step1,step2,step3,step4,step5,step6,step8 step
-    class step9,step10,step11,step12,source1,source2,source3 step
+    class step0,step1,step2,step3,step4,step5,step6,step7 step
+    class step8,step9,step10,step11,source1,source2,source3 step
     class raw_observations,observation_listing_windows output
     class observation_listing_history,raw_packets,decoder_runs output
     class distinct_packets,everything_decoded output

@@ -7,8 +7,8 @@ file's content (`bulk_data_hex`) -- see
 "file id" in the packet itself, so nothing in this module decides *which*
 file a chunk belongs to -- that's the caller's job: the web UI's File
 Reassembler lets the user pick one or more `received_at` time ranges that
-isolate a single download, and step 11
-(`step_11_reassemble_downlinked_files`) attributes chunks to files from the
+isolate a single download, and step 7
+(`step_7_reassemble_downlinked_files`) attributes chunks to files from the
 download headers and beacons around them. What this module does is:
 
   - `reassemble_bulk_chunks()`: given whatever chunks the caller selected,

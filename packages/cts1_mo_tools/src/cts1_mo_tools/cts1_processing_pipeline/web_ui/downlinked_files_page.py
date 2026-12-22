@@ -1,5 +1,5 @@
 """The "Satellite Files" page: one table of every file known to be on the
-satellite or reassembled from bulk downlinks (step 11's `downlinked_files`),
+satellite or reassembled from bulk downlinks (step 7's `downlinked_files`),
 and -- with `?file=<file key>` -- one reassembled file's viewer: its
 image/text/hex preview, byte coverage map, and every downlink of it. Plus
 the "Image Gallery" page, of the images among them. See `downlinked_files`
@@ -90,7 +90,7 @@ _LISTING_STATUS_TEXT = {
     "never_listed": "Never listed",
 }
 
-# How each chunk was tied to its file -- see `step_11_reassemble_downlinked_files`.
+# How each chunk was tied to its file -- see `step_7_reassemble_downlinked_files`.
 _ATTRIBUTION_TEXT = {
     "header": "header",
     "beacon": "beacon",
@@ -222,7 +222,7 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
             _loading()
             return
         if images.is_empty():
-            _not_run_yet("step_11")
+            _not_run_yet("step_7")
             return
 
         shown = downlinked_files.filter_gallery_images(
@@ -344,7 +344,7 @@ def _files_card(data_dir: Path, files: pl.DataFrame | None) -> None:
             _loading()
             return
         if files.is_empty():
-            _not_run_yet("step_11")
+            _not_run_yet("step_7")
             return
 
         rows = [

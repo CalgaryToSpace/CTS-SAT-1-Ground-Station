@@ -1,4 +1,4 @@
-"""Step 12: estimate when the satellite stopped transmitting (TX outages).
+"""Step 11: estimate when the satellite stopped transmitting (TX outages).
 
 The satellite has a glitched mode where it stops transmitting for hours.
 From the ground, that looks like a long gap in packets -- but so does

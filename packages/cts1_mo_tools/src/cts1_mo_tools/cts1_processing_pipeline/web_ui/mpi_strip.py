@@ -42,14 +42,14 @@ import numpy as np
 import polars as pl
 from PIL import Image
 
-from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
-    pipeline as step_6_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections import (
+from cts1_mo_tools.cts1_processing_pipeline.step_8_extract_mpi_frames import (
     pipeline as step_8_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
     pipeline as step_9_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections import (
+    pipeline as step_10_pipeline,
 )
 
 if TYPE_CHECKING:
@@ -229,17 +229,17 @@ def load_collection_frames(
     """Every frame in `collection` -- one row of `mpi_collections.parquet`,
     `collections` being all of them -- oldest frame collection first, then by
     frame counter. From step 9's `mpi_frames_cleaned.parquet`, with the
-    cleaned pixels; or, until step 9 has run, step 6's `mpi_frames.parquet`,
+    cleaned pixels; or, until step 9 has run, step 8's `mpi_frames.parquet`,
     without them. Empty if neither has.
     """
     path = data_dir / step_9_pipeline.OUTPUT_FILENAME
     if not path.exists():
-        path = data_dir / step_6_pipeline.OUTPUT_FILENAME
+        path = data_dir / step_8_pipeline.OUTPUT_FILENAME
     if not path.exists():
         return pl.DataFrame()
     lf = pl.scan_parquet(path)
-    frame_collections = step_8_pipeline.frame_collection_extents(lf)
-    starts = step_8_pipeline.frame_collections_in(
+    frame_collections = step_10_pipeline.frame_collection_extents(lf)
+    starts = step_10_pipeline.frame_collections_in(
         collection, collections, frame_collections
     )
     return (
@@ -533,7 +533,7 @@ def thumbnails(
     """
     path = data_dir / step_9_pipeline.OUTPUT_FILENAME
     if not path.exists():
-        path = data_dir / step_6_pipeline.OUTPUT_FILENAME
+        path = data_dir / step_8_pipeline.OUTPUT_FILENAME
     if not path.exists() or collections.is_empty():
         return [(None,) * len(modes)] * collections.height
     # Just the cleaned columns `modes` show: decoding each one's JSON for
@@ -548,10 +548,10 @@ def thumbnails(
         .drop(set(CLEANED_MODE_COLUMNS.values()) - shown, strict=False)
         .collect()
     )
-    frame_collections = step_8_pipeline.frame_collection_extents(frames.lazy())
+    frame_collections = step_10_pipeline.frame_collection_extents(frames.lazy())
     out: list[tuple[bytes | None, ...]] = []
     for row in collections.iter_rows(named=True):
-        starts = step_8_pipeline.frame_collections_in(
+        starts = step_10_pipeline.frame_collections_in(
             row, collections, frame_collections
         )
         prepared = prepare_frames(

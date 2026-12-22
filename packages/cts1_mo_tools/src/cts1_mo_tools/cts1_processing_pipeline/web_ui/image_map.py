@@ -77,8 +77,8 @@ from cts1_mo_tools.cts1_processing_pipeline import orbit
 from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
     pipeline as source_step_1_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_11_reassemble_downlinked_files import (
-    pipeline as step_11_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_7_reassemble_downlinked_files import (
+    pipeline as step_7_pipeline,
 )
 
 from . import downlinked_files
@@ -637,9 +637,9 @@ def register_image_map_routes(app: FastAPI, data_dir: Path) -> None:
             raise HTTPException(
                 status_code=422, detail=f"No projection {projection!r}."
             )
-        path = data_dir / step_11_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
+        path = data_dir / step_7_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
         if not path.exists():
-            raise HTTPException(status_code=404, detail="Run step_11 first.")
+            raise HTTPException(status_code=404, detail="Run step_7 first.")
         rows = (
             pl.scan_parquet(path)
             .filter(

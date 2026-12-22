@@ -41,23 +41,23 @@ from cts1_mo_tools.cts1_processing_pipeline.step_4_detect_satellite_events impor
 from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses import (
     pipeline as step_5_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
+from cts1_mo_tools.cts1_processing_pipeline.step_6_list_satellite_files import (
     pipeline as step_6_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections import (
+from cts1_mo_tools.cts1_processing_pipeline.step_7_reassemble_downlinked_files import (
+    pipeline as step_7_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.step_8_extract_mpi_frames import (
     pipeline as step_8_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
     pipeline as step_9_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files import (
+from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections import (
     pipeline as step_10_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_11_reassemble_downlinked_files import (
+from cts1_mo_tools.cts1_processing_pipeline.step_11_detect_tx_outages import (
     pipeline as step_11_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_12_detect_tx_outages import (
-    pipeline as step_12_pipeline,
 )
 from loguru import logger
 
@@ -401,13 +401,13 @@ def test_every_step_announces_itself(
         step_3_pipeline,
         step_4_pipeline,
         step_5_pipeline,
-        step_6_pipeline,
-        source_step_1_pipeline,
         step_8_pipeline,
-        step_9_pipeline,
+        source_step_1_pipeline,
         step_10_pipeline,
+        step_9_pipeline,
+        step_6_pipeline,
+        step_7_pipeline,
         step_11_pipeline,
-        step_12_pipeline,
         source_step_2_pipeline,
         source_step_3_pipeline,
     ):
@@ -470,7 +470,7 @@ def test_step_runtimes_round_trip_and_keep_other_steps(tmp_path: Path) -> None:
 
 
 def test_step_labels_and_ids_round_trip() -> None:
-    for step in ("step_6", "source_step_1"):
+    for step in ("step_8", "source_step_1"):
         label = daemon_signals.step_label(step)
         assert daemon_signals.step_id(f"{label} -- Some Name") == step
     assert daemon_signals.step_label("source_step_1") == "Source step 1"

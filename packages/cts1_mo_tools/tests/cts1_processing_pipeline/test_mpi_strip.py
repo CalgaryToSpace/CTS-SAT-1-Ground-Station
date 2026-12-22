@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pytest
-from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections.pipeline import (  # noqa: E501
+from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections.pipeline import (  # noqa: E501
     frame_collections_in,
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import mpi_data_page, mpi_strip

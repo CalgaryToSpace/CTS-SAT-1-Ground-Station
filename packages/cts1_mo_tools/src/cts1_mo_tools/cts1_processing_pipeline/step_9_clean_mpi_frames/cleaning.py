@@ -26,7 +26,7 @@ The result reads on the scale the frames arrived on (`raw - background +
 to 255 frames stale.
 
 One difference from the C viewer: it only uses frames whose CRC checks out,
-are complete and have no JSON marker spliced in as background samples. Step 6
+are complete and have no JSON marker spliced in as background samples. Step 8
 only keeps such frames, so every frame here qualifies.
 
 Pure numpy: see `pipeline.py` for reading and writing the frames.

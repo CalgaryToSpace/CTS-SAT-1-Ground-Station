@@ -3,14 +3,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import polars as pl
-from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames.pipeline import (
+from cts1_mo_tools.cts1_processing_pipeline.step_8_extract_mpi_frames.pipeline import (
     assign_mpi_collections,
     compute_mpi_frames,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections.beacons import (  # noqa: E501
+from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections.beacons import (  # noqa: E501
     BEACON_SUMMARY_SCHEMA,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections.pipeline import (  # noqa: E501
+from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections.pipeline import (  # noqa: E501
     count_downlinked_strong_signal_frames,
     extract_all_mpi_analyses,
     extract_mpi_analyses,

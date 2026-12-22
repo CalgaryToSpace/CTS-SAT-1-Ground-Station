@@ -215,15 +215,15 @@ def clear_trigger_request(data_dir: Path) -> None:
 
 
 def step_label(step: str) -> str:
-    """How step `step` (its ID, e.g. "step_6", as its CLI subcommand is
-    named) is shown: e.g. "Step 6".
+    """How step `step` (its ID, e.g. "step_8", as its CLI subcommand is
+    named) is shown: e.g. "Step 8".
     """
     return step.replace("_", " ").capitalize()
 
 
 def step_id(label: str) -> str:
     """The ID of the step `step_label` shows as `label` (or as a table's step
-    is labelled: e.g. "Step 6 -- Extract MPI Frames")."""
+    is labelled: e.g. "Step 8 -- Extract MPI Frames")."""
     return label.split(" -- ", maxsplit=1)[0].lower().replace(" ", "_")
 
 

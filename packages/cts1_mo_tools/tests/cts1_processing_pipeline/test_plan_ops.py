@@ -1027,7 +1027,7 @@ def test_load_planned_files(tmp_path: Path) -> None:
             ("2026-10-26 00:00:00", "CTS1+mpi_enable_active_mode(/m/a.mpi)"),
             ("2026-10-26 00:00:00", f"{cmd}c/new.jpg;d)"),
             ("2026-10-26 00:00:01", f"{cmd}c/night.jpg;n)"),
-            ("2026-10-26 00:00:00", f"{cmd}c/known.jpg;1)"),  # Step 11 has it.
+            ("2026-10-26 00:00:00", f"{cmd}c/known.jpg;1)"),  # Step 7 has it.
             ("2026-10-26 00:00:00", "CTS1+mpi_disable_active_mode()"),
             ("2026-10-20 00:00:00", f"{cmd}c/old.jpg;1)"),  # Expired.
             ("2026-11-30 00:00:00", f"{cmd}c/future.jpg;1)"),  # Not run yet.

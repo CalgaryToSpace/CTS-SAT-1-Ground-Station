@@ -13,7 +13,7 @@ output exactly. The same limits apply: pixels 48-112, integration periods
 an extrapolation.
 
 To refit it (e.g. once more dark recordings are downlinked, or if
-`night_reference.DARK_WINDOWS` changes), with step 6's output in the data
+`night_reference.DARK_WINDOWS` changes), with step 8's output in the data
 directory, run this module (the command's in the pipeline README):
 
     uv run python -m <this module's dotted path> [DATA_DIR]
@@ -43,8 +43,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
-    pipeline as step_6_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_8_extract_mpi_frames import (
+    pipeline as step_8_pipeline,
 )
 
 from .night_reference import (
@@ -133,7 +133,7 @@ def _refit(data_dir: Path | None) -> None:
     from . import pipeline  # noqa: PLC0415 -- it imports this module.
 
     data_dir = pipeline.DEFAULT_DATA_DIR if data_dir is None else data_dir
-    path = data_dir / step_6_pipeline.OUTPUT_FILENAME
+    path = data_dir / step_8_pipeline.OUTPUT_FILENAME
     frames = pl.read_parquet(path).sort(*pipeline.SORT_COLUMNS)
     first_pixel, pixels = pipeline.pixel_matrix(frames)
     recording = (

@@ -1,6 +1,6 @@
 """Daemon: run every pipeline step continuously.
 
-Runs steps 0 through 6 once as a backfill of `start` (a duration like "24
+Runs every step once as a backfill of `start` (a duration like "24
 hours" or an ISO 8601 date/datetime -- same syntax as step 0/1's own
 `--start`), then again every `interval` minutes.
 
@@ -75,12 +75,12 @@ from .step_2_deduplicate_packets import pipeline as step_2_pipeline
 from .step_3_decode_packets import pipeline as step_3_pipeline
 from .step_4_detect_satellite_events import pipeline as step_4_pipeline
 from .step_5_reassemble_tcmd_responses import pipeline as step_5_pipeline
-from .step_6_extract_mpi_frames import pipeline as step_6_pipeline
-from .step_8_summarize_mpi_collections import pipeline as step_8_pipeline
+from .step_6_list_satellite_files import pipeline as step_6_pipeline
+from .step_7_reassemble_downlinked_files import pipeline as step_7_pipeline
+from .step_8_extract_mpi_frames import pipeline as step_8_pipeline
 from .step_9_clean_mpi_frames import pipeline as step_9_pipeline
-from .step_10_list_satellite_files import pipeline as step_10_pipeline
-from .step_11_reassemble_downlinked_files import pipeline as step_11_pipeline
-from .step_12_detect_tx_outages import pipeline as step_12_pipeline
+from .step_10_summarize_mpi_collections import pipeline as step_10_pipeline
+from .step_11_detect_tx_outages import pipeline as step_11_pipeline
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -98,13 +98,13 @@ STEP_NAMES = {
     "step_3": "decode packets",
     "step_4": "detect satellite events",
     "step_5": "reassemble telecommand responses",
-    "step_10": "list satellite files",
-    "step_11": "reassemble downlinked files",
-    "step_6": "extract MPI frames",
+    "step_6": "list satellite files",
+    "step_7": "reassemble downlinked files",
+    "step_8": "extract MPI frames",
     "source_step_1": "fetch TLE history",
-    "step_8": "summarize MPI collections",
     "step_9": "clean MPI frames",
-    "step_12": "detect TX outages",
+    "step_10": "summarize MPI collections",
+    "step_11": "detect TX outages",
     "source_step_2": "fetch SatNOGS schedule",
     "source_step_3": "archive geomagnetic forecasts",
 }
@@ -220,28 +220,27 @@ def run_all_steps(  # noqa: PLR0913
     step_3_pipeline.run(data_dir=data_dir, incremental=incremental)
     announce("step_4")
     step_4_pipeline.run(data_dir=data_dir)
-    # Steps 4 and 5 are independent (both only read step 3's output); they
-    # just run one after the other here to keep the daemon single-threaded.
-    # Step 10 reads step 5's output, step 11 steps 3 and 10's, step 6 steps
-    # 3 and 11's (so runs after them), source step 1 (fetching the TLE history)
-    # none, step 8 steps 3 and 5-7's, step 9 step 6's, and step 12 steps 1
-    # and 3's.
+    # Steps 4 and 5 both only read step 3's output, step 6 step 5's, step 7
+    # steps 3 and 6's, step 8 steps 3 and 7's, step 9 step 8's, step 10
+    # steps 3, 5 and 8's and source step 1's, and step 11 steps 1 and 3's:
+    # each runs after what it reads, one at a time to keep the daemon
+    # single-threaded. Source step 1 (the TLE history) reads nothing.
     announce("step_5")
     step_5_pipeline.run(data_dir=data_dir)
+    announce("step_6")
+    step_6_pipeline.run(data_dir=data_dir)
+    announce("step_7")
+    step_7_pipeline.run(data_dir=data_dir)
+    announce("step_8")
+    step_8_pipeline.run(data_dir=data_dir)
+    announce("source_step_1")
+    source_step_1_pipeline.run(norad_id=norad_id, data_dir=data_dir)
+    announce("step_9")
+    step_9_pipeline.run(data_dir=data_dir)
     announce("step_10")
     step_10_pipeline.run(data_dir=data_dir)
     announce("step_11")
     step_11_pipeline.run(data_dir=data_dir)
-    announce("step_6")
-    step_6_pipeline.run(data_dir=data_dir)
-    announce("source_step_1")
-    source_step_1_pipeline.run(norad_id=norad_id, data_dir=data_dir)
-    announce("step_8")
-    step_8_pipeline.run(data_dir=data_dir)
-    announce("step_9")
-    step_9_pipeline.run(data_dir=data_dir)
-    announce("step_12")
-    step_12_pipeline.run(data_dir=data_dir)
     # Source step 2 (the SatNOGS schedule, for planning downlinks)
     # doesn't depend on any other step either.
     announce("source_step_2")

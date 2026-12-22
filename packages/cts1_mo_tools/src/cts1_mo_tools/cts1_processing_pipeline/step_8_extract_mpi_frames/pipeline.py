@@ -1,4 +1,4 @@
-"""Step 6: extract MPI telemetry frames from bulk file downlinks.
+"""Step 8: extract MPI telemetry frames from bulk file downlinks.
 
 How the firmware writes an MPI science data file (see the OBC firmware's
 `rtos_mpi_tasks.c`/`mpi_command_handling.c`):
@@ -30,12 +30,12 @@ which chunks belong together:
      chunk (e.g. one file region downlinked over several passes). Only
      chunks that look like MPI data (a sync word or one of the JSON
      markers) are considered.
-  2. Files: step 11 works out which file each packet is of, from the
+  2. Files: step 7 works out which file each packet is of, from the
      downlink headers and the beacons naming the file being downlinked
-     (`bulk_chunk_attributions.parquet`). A chunk whose packets step 11 put
+     (`bulk_chunk_attributions.parquet`). A chunk whose packets step 7 put
      into exactly one file (`in_file`) is that file's, and each file's
      chunks are one component -- laid out by their offsets, so its gaps
-     need no bridging. A chunk step 11 put into two different files is
+     need no bridging. A chunk step 7 put into two different files is
      treated as of no file.
   3. Content linking, for the chunks of no file: they're linked into
      groups (union-find), where every link is evidence the two chunks are
@@ -129,12 +129,12 @@ distinct CRC-valid frame received but not kept is tallied by why (see
 
 Frames are then grouped into MPI collections (`assign_mpi_collections`):
 runs of frames from one recording, at most `MPI_COLLECTION_MAX_DURATION`
-long, each identified by its first frame (time and counter). Step 8
+long, each identified by its first frame (time and counter). Step 10
 summarizes each collection, alongside the satellite's own analyses of its
 MPI data files.
 
-Like steps 2-5, this step is parquet-in-parquet-out and reprocesses from
-scratch on every run. It reads steps 3 and 11's outputs.
+Like steps 2-7, this step is parquet-in-parquet-out and reprocesses from
+scratch on every run. It reads steps 3 and 7's outputs.
 """
 
 from __future__ import annotations
@@ -184,8 +184,8 @@ from cts1_mo_tools.cts1_processing_pipeline.step_2_deduplicate_packets.pipeline 
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_11_reassemble_downlinked_files import (
-    pipeline as step_11_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_7_reassemble_downlinked_files import (
+    pipeline as step_7_pipeline,
 )
 from cts1_mo_tools.plural import plural
 
@@ -312,7 +312,7 @@ _OUTPUT_SCHEMA = {
     "last_pixel_index": pl.Int64,
     "integration_period": pl.Int64,
     "pixels": pl.String,  # JSON array, e.g. "[2003,2002,...]"
-    # The file on the satellite it was downlinked as part of, by step 11's
+    # The file on the satellite it was downlinked as part of, by step 7's
     # attribution; null where only the content linked its chunks.
     "file_path": pl.String,
     "file_offset": pl.Int64,
@@ -397,7 +397,7 @@ class _Sighting:
     # Whether `received_at` is this packet's own time, rather than e.g. its
     # observation's end time -- see `_load_chunks`.
     has_own_time: bool
-    # The file step 11 put this packet's bytes into, if any.
+    # The file step 7 put this packet's bytes into, if any.
     file_path: str | None = None
 
 
@@ -415,7 +415,7 @@ class _Chunk:
 
     @property
     def file_paths(self) -> set[str]:
-        """Every file step 11 put one of this chunk's packets into."""
+        """Every file step 7 put one of this chunk's packets into."""
         return {s.file_path for s in self.sightings if s.file_path is not None}
 
 
@@ -659,7 +659,7 @@ def _content_links(
 
 
 def _attributed_file(chunk: _Chunk, tally: Counter[str]) -> str | None:
-    """The one file step 11 put `chunk`'s packets into, if just one."""
+    """The one file step 7 put `chunk`'s packets into, if just one."""
     paths = chunk.file_paths
     if len(paths) > 1:
         tally["chunks_in_two_files"] += 1
@@ -720,7 +720,7 @@ def _components(chunks: list[_Chunk], tally: Counter[str]) -> list[_Component]:
     """`chunks` laid out into components, each (as far as can be told) of
     one file -- see the module docstring. Tallies how in `tally`.
 
-    One component per file step 11 attributed chunks to, extended by every
+    One component per file step 7 attributed chunks to, extended by every
     group of unattributed chunks linked (by content, then by frame counter)
     to it and no other file; the rest by content and frame counter alone.
     """
@@ -749,7 +749,7 @@ class _Component:
     chunks: list[_Chunk]  # Sorted by offset.
     chunk_offsets: list[int]
     conflicting_bytes: int
-    # The file it is, when its chunks are by step 11's attribution.
+    # The file it is, when its chunks are by step 7's attribution.
     file_path: str | None = None
 
     def has_all(self, start: int, end: int) -> bool:
@@ -1343,7 +1343,7 @@ def compute_mpi_frames(
 
     Args:
         decoded_packets: `everything_decoded.parquet`, as written by step 3.
-        chunk_attributions: step 11's `bulk_chunk_attributions.parquet`
+        chunk_attributions: step 7's `bulk_chunk_attributions.parquet`
             (`packet_id`, `file_path` and `in_file` are used). None (or
             empty) to link every chunk by its content alone.
 
@@ -1371,7 +1371,7 @@ def compute_mpi_frames_with_outcomes(
 
 
 def _file_of(chunk_attributions: pl.DataFrame | None) -> dict[str, str]:
-    """Packet ID -> the file step 11 put its bytes into."""
+    """Packet ID -> the file step 7 put its bytes into."""
     if chunk_attributions is None or chunk_attributions.is_empty():
         return {}
     in_file = chunk_attributions.filter(pl.col("in_file"))
@@ -1783,16 +1783,16 @@ def _write_parquet_atomic(df: pl.DataFrame, path: Path) -> None:
 
 
 def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
-    """Recompute `mpi_frames.parquet` from steps 3 and 11's outputs.
+    """Recompute `mpi_frames.parquet` from steps 3 and 7's outputs.
 
     Reads `everything_decoded.parquet` and `bulk_chunk_attributions.parquet`
-    from `data_dir` (where steps 3 and 11 write them) and writes the result
+    from `data_dir` (where steps 3 and 7 write them) and writes the result
     back into the same directory -- parquet-in-parquet-out, no database
     involved.
     """
     decoded_path = data_dir / step_3_pipeline.OUTPUT_FILENAME
-    attributions_path = data_dir / step_11_pipeline.CHUNK_ATTRIBUTIONS_OUTPUT_FILENAME
-    for path, step in ((decoded_path, "step_3"), (attributions_path, "step_11")):
+    attributions_path = data_dir / step_7_pipeline.CHUNK_ATTRIBUTIONS_OUTPUT_FILENAME
+    for path, step in ((decoded_path, "step_3"), (attributions_path, "step_7")):
         if not path.exists():
             msg = f"{path} not found -- run {step} first."
             raise FileNotFoundError(msg)
@@ -1845,5 +1845,5 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
         f"{result_df.height:,} / {received:,} = {utilized} of the distinct "
         f"CRC-valid MPI frames received were timed and kept, "
         f"{result_df['file_path'].is_not_null().sum():,} of them from files "
-        f"step 11 attributed their chunks to."
+        f"step 7 attributed their chunks to."
     )

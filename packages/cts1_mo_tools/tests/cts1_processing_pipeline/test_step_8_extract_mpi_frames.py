@@ -5,7 +5,7 @@ from typing import Any
 
 import polars as pl
 import pytest
-from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames.pipeline import (
+from cts1_mo_tools.cts1_processing_pipeline.step_8_extract_mpi_frames.pipeline import (
     MPI_BUFFER_LEN,
     MPI_COLLECTION_MAX_DURATION,
     MPI_SYNC,
@@ -187,7 +187,7 @@ def _downlink(
 
 
 def _in_file(rows: list[dict[str, Any]], file_path: str) -> pl.DataFrame:
-    """Step 11's attribution of every packet in `rows` to `file_path`."""
+    """Step 7's attribution of every packet in `rows` to `file_path`."""
     return pl.DataFrame(
         {
             "packet_id": [row["packet_id"] for row in rows],
@@ -383,7 +383,7 @@ def test_frames_beyond_a_downlink_gap_are_extrapolated() -> None:
 
 
 def test_attributed_file_is_joined_across_a_gap_and_passes() -> None:
-    # As above, but step 11 knows both passes downlinked the same file: so
+    # As above, but step 7 knows both passes downlinked the same file: so
     # the third block is interpolated between its own two timestamps.
     recording = _Recording()
     gap_start, gap_end = _gap_offsets(recording)
@@ -413,7 +413,7 @@ def test_attributed_file_is_joined_across_a_gap_and_passes() -> None:
 
 
 def test_unattributed_stretch_in_a_files_gap_is_joined_by_frame_counter() -> None:
-    # A stretch of the third block step 11 couldn't place, with gaps too
+    # A stretch of the third block step 7 couldn't place, with gaps too
     # long to bridge either side of it: only its frame counters tie it to
     # the file around it.
     recording = _Recording()
@@ -468,7 +468,7 @@ def test_attributed_files_at_the_same_offsets_stay_apart() -> None:
 def test_content_links_extend_the_one_file_they_reach() -> None:
     recording = _Recording()
     rows = _downlink(recording)
-    # Step 11 only placed the first half of the file; and a chunk it put
+    # Step 7 only placed the first half of the file; and a chunk it put
     # into two files is no file's.
     half = len(rows) // 2
     doubled = {**rows[half], "packet_id": "doubled"}

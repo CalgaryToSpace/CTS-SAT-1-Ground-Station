@@ -19,7 +19,7 @@ and both take it away. This method replaces `cleaning`'s steps 2 and 3:
 The backgrounds are fitted on every run, from whichever frames of
 `DARK_WINDOWS` are in the input: with none, nothing is cleaned.
 
-Differences from the C viewer: a recording here is one of step 6's frame
+Differences from the C viewer: a recording here is one of step 8's frame
 collections, in counter order, so a counter never goes backwards within one;
 and a frame the instrument kept is found the new way here only -- `cleaning`
 still passes over one whose column can't be told, as it always has.
