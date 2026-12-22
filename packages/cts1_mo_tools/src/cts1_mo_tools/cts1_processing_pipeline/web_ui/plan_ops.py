@@ -1136,6 +1136,11 @@ def load_incomplete_files(data_dir: Path) -> pl.DataFrame:
 
 PLANNED: Final = "planned"
 """`listing_status` of a file an agenda made, that no response has mentioned."""
+PLANNED_JPG_BYTES: Final = {"n": 15_000}
+"""A planned camera .jpg's size guess, by its capture mode: night shots are
+mostly dark, so compress small."""
+PLANNED_JPG_DEFAULT_BYTES: Final = 50_000
+"""Other modes' (day, twilight)."""
 PLANNED_FILE_MAX_AGE: Final = timedelta(days=7)
 """Older planned files are left to listings to find."""
 
@@ -1146,8 +1151,9 @@ def load_planned_files(
     """Files the plan's MPI recordings and camera captures (`commands`, as
     `PlanOpsStore.list_commands` gives them) make -- only those made in the
     `PLANNED_FILE_MAX_AGE` before `now`, if given -- that step 11 doesn't know
-    of yet; as `load_incomplete_files` gives files, sized like the median known
-    file of the same extension.
+    of yet; as `load_incomplete_files` gives files. A capture's .jpg is sized
+    by its mode (`PLANNED_JPG_BYTES`), any other like the median known file of
+    the same extension.
     """
     path = data_dir / step_11_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
     known = (
@@ -1169,7 +1175,7 @@ def load_planned_files(
         .iter_rows()
     )
     seen = set(known["file_path"])
-    paths: dict[str, None] = {}  # Ordered, deduplicated.
+    paths: dict[str, int | None] = {}  # Ordered, deduplicated: its size guess.
     for c in commands:
         name = mpi_ops.filename_arg(c["telecommand"])
         at = c["tsexec_start"] or c["uplink_aos"]  # "" = as soon as uplinked.
@@ -1179,13 +1185,22 @@ def load_planned_files(
             now is None
             or (at and now - PLANNED_FILE_MAX_AGE <= parse_stored_time(at) <= now)
         ):
-            paths[path_] = None
+            cmd = c["telecommand"]
+            paths[path_] = (
+                PLANNED_JPG_BYTES.get(cmd.rstrip(")")[-1], PLANNED_JPG_DEFAULT_BYTES)
+                if path_.endswith(".jpg")
+                and cmd.startswith(mpi_ops.CAMERA_CAPTURE_PREFIXES)
+                else None
+            )
     return pl.DataFrame(
-        {"file_path": list(paths)}, schema={"file_path": pl.String}
+        {"file_path": list(paths), "guess": list(paths.values())},
+        schema={"file_path": pl.String, "guess": pl.Int64},
     ).select(
         "file_path",
         *(
-            pl.coalesce(ext.replace_strict(sizes, default=None), DEFAULT_CHUNK_BYTES)
+            pl.coalesce(
+                "guess", ext.replace_strict(sizes, default=None), DEFAULT_CHUNK_BYTES
+            )
             .cast(pl.Int64)
             .alias(c)
             for c in ("file_size", "byte_length", "missing_bytes")

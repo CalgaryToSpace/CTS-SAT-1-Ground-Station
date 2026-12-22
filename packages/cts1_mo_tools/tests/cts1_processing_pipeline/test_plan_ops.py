@@ -973,7 +973,8 @@ def test_load_planned_files(tmp_path: Path) -> None:
         {"uplink_aos": None, "tsexec_start": t, "telecommand": c}
         for t, c in [
             ("2026-10-26 00:00:00", "CTS1+mpi_enable_active_mode(/m/a.mpi)"),
-            ("2026-10-26 00:00:00", f"{cmd}c/new.jpg;1)"),
+            ("2026-10-26 00:00:00", f"{cmd}c/new.jpg;d)"),
+            ("2026-10-26 00:00:01", f"{cmd}c/night.jpg;n)"),
             ("2026-10-26 00:00:00", f"{cmd}c/known.jpg;1)"),  # Step 11 has it.
             ("2026-10-26 00:00:00", "CTS1+mpi_disable_active_mode()"),
             ("2026-10-20 00:00:00", f"{cmd}c/old.jpg;1)"),  # Expired.
@@ -991,18 +992,21 @@ def test_load_planned_files(tmp_path: Path) -> None:
     files = plan_ops.load_planned_files(tmp_path, commands, now)
     assert files.select("file_path", "file_size", "listing_status").rows() == [
         ("m/a.mpi", 2000, plan_ops.PLANNED),  # Median of its extension's.
-        ("c/new.jpg", 200, plan_ops.PLANNED),
+        ("c/new.jpg", 50_000, plan_ops.PLANNED),  # By its capture mode.
+        ("c/night.jpg", 15_000, plan_ops.PLANNED),
     ]
     # Asked for whole, however big the guess.
     assert downlink_targets(files, 100) == [
         ("m/a.mpi;0;0", 2000),
-        ("c/new.jpg;0;0", 200),
+        ("c/new.jpg;0;0", 50_000),
+        ("c/night.jpg;0;0", 15_000),
     ]
     # No `now`: all of them, run yet or not.
     assert plan_ops.load_planned_files(tmp_path, commands)["file_path"].to_list() == [
-        *("m/a.mpi", "c/new.jpg", "c/old.jpg", "c/future.jpg", "c/later.jpg")
+        *("m/a.mpi", "c/new.jpg", "c/night.jpg", "c/old.jpg", "c/future.jpg"),
+        "c/later.jpg",
     ]
-    assert plan_ops.load_planned_files(tmp_path / "none", commands[1:2], now)[
+    assert plan_ops.load_planned_files(tmp_path / "none", commands[:1], now)[
         "file_size"
     ].to_list() == [plan_ops.DEFAULT_CHUNK_BYTES]
 
