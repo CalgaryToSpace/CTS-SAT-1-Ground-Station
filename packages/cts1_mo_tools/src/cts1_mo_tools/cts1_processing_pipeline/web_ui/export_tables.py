@@ -46,6 +46,15 @@ from cts1_mo_tools.cts1_processing_pipeline.common import (
     connect_duckdb,
     drop_timezones_for_excel,
 )
+from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
+    pipeline as source_step_1_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.source_step_2_fetch_satnogs_schedule import (  # noqa: E501
+    pipeline as source_step_2_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.source_step_3_archive_geomag_forecasts import (  # noqa: E501
+    pipeline as source_step_3_pipeline,
+)
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
@@ -57,9 +66,6 @@ from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses imp
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
     pipeline as step_6_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
-    pipeline as step_7_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections import (
     pipeline as step_8_pipeline,
@@ -75,12 +81,6 @@ from cts1_mo_tools.cts1_processing_pipeline.step_11_reassemble_downlinked_files 
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_12_detect_tx_outages import (
     pipeline as step_12_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_13_fetch_satnogs_schedule import (
-    pipeline as step_13_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_14_archive_geomag_forecasts import (
-    pipeline as step_14_pipeline,
 )
 
 from . import pipeline_status
@@ -243,13 +243,13 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
     ),
     TableSpec(
         key="tle_history",
-        step="Step 7 -- Fetch TLE History",
+        step="Source step 1 -- Fetch TLE History",
         description=(
             "Every TLE Space-Track has published for the satellite (from the "
             "juliensimon/space-track-tle-history Hugging Face dataset), one "
             "row per TLE: its epoch and orbital elements."
         ),
-        filename=step_7_pipeline.OUTPUT_FILENAME,
+        filename=source_step_1_pipeline.OUTPUT_FILENAME,
         time_column="epoch",
         has_packet_type=False,
     ),
@@ -395,25 +395,25 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
     ),
     TableSpec(
         key="satnogs_schedule",
-        step="Step 13 -- Fetch SatNOGS Schedule",
+        step="Source step 2 -- Fetch SatNOGS Schedule",
         description=(
             "Every SatNOGS observation of the satellite scheduled over the "
             "next 3 days, one row per observation: its ground station and "
             "start/end."
         ),
-        filename=step_13_pipeline.OUTPUT_FILENAME,
+        filename=source_step_2_pipeline.OUTPUT_FILENAME,
         time_column="start",
         has_packet_type=False,
     ),
     TableSpec(
         key="geomag_forecasts",
-        step="Step 14 -- Archive Geomagnetic Forecasts",
+        step="Source step 3 -- Archive Geomagnetic Forecasts",
         description=(
             "Every GFZ Kp, Hp30 and Hp60 forecast run archived, one row per "
             "forecast interval per run: when the run was fetched, and the "
             "ensemble's min/median/max."
         ),
-        filename=step_14_pipeline.OUTPUT_FILENAME,
+        filename=source_step_3_pipeline.OUTPUT_FILENAME,
         time_column="time",
         has_packet_type=False,
     ),

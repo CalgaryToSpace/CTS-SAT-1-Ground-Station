@@ -65,8 +65,8 @@ from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import (
     ByteStatus,
     ReassemblyResult,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
-    pipeline as step_7_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
+    pipeline as source_step_1_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files import (
     pipeline as step_10_pipeline,
@@ -141,7 +141,7 @@ def _is_fully_captured(media_type: str, image: bytes | None) -> bool:
 def sun_elevations_deg(data_dir: Path, times: list[datetime | None]) -> pl.Series:
     """The Sun's elevation at the sub-satellite point at each of `times`;
     null where there's no time, or no TLE from before it."""
-    path = data_dir / step_7_pipeline.OUTPUT_FILENAME
+    path = data_dir / source_step_1_pipeline.OUTPUT_FILENAME
     dated = [t for t in times if t is not None]
     if not dated or not path.exists():
         return pl.Series([None] * len(times), dtype=pl.Float64)

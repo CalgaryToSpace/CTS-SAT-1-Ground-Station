@@ -93,6 +93,9 @@ from cts1_mo_tools import cts1_plan_mpi_ops as mpi_ops
 from cts1_mo_tools import magcoords as mc
 from cts1_mo_tools.cts1_processing_pipeline import orbit
 from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import ByteStatus
+from cts1_mo_tools.cts1_processing_pipeline.source_step_2_fetch_satnogs_schedule import (  # noqa: E501
+    pipeline as source_step_2_pipeline,
+)
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
@@ -101,9 +104,6 @@ from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files import 
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_11_reassemble_downlinked_files import (
     pipeline as step_11_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_13_fetch_satnogs_schedule import (
-    pipeline as step_13_pipeline,
 )
 from cts1_mo_tools.cts1_satnogs_interval import (
     CoverageWindow,
@@ -1455,14 +1455,14 @@ def list_directory_rows(
 
 
 def _read_satnogs_schedule(data_dir: Path) -> pl.DataFrame:
-    """Step 13's schedule.
+    """Source step 2's schedule.
 
     Raises:
-        LookupError: If step 13 hasn't fetched it yet.
+        LookupError: If source step 2 hasn't fetched it yet.
     """
-    path = data_dir / step_13_pipeline.OUTPUT_FILENAME
+    path = data_dir / source_step_2_pipeline.OUTPUT_FILENAME
     if not path.exists():
-        msg = f"No SatNOGS schedule yet -- run step 13 (it writes {path.name})."
+        msg = f"No SatNOGS schedule yet -- run source step 2 (it writes {path.name})."
         raise LookupError(msg)
     return pl.read_parquet(path)
 
@@ -1471,7 +1471,7 @@ def load_satnogs_schedule(data_dir: Path) -> list[tuple[int, datetime, datetime]
     """`(station_id, start, end)` of each scheduled SatNOGS observation.
 
     Raises:
-        LookupError: If step 13 hasn't fetched the schedule yet.
+        LookupError: If source step 2 hasn't fetched the schedule yet.
     """
     return list(
         _read_satnogs_schedule(data_dir)
@@ -1484,11 +1484,11 @@ def load_satnogs_windows(
     data_dir: Path, start: datetime, end: datetime
 ) -> list[tuple[datetime, datetime, str]]:
     """`(start, end, note)` of each time SatNOGS stations are scheduled to
-    listen between `start` and `end`, clipped to them, from step 13's
+    listen between `start` and `end`, clipped to them, from source step 2's
     schedule.
 
     Raises:
-        LookupError: If step 13 hasn't fetched the schedule yet.
+        LookupError: If source step 2 hasn't fetched the schedule yet.
     """
     return [
         (
@@ -1503,14 +1503,14 @@ def load_satnogs_windows(
 def _satnogs_coverage(
     data_dir: Path, start: datetime, end: datetime
 ) -> list[CoverageWindow]:
-    """Step 13's schedule's coverage windows overlapping `start`-`end`."""
+    """Source step 2's schedule's coverage windows overlapping `start`-`end`."""
     observations = [
         {
             "start": r["start"].isoformat(),
             "end": r["end"].isoformat(),
             "ground_station": r["ground_station_id"],
             "id": r["observation_id"],
-            # Not in a schedule fetched before step 13 kept them.
+            # Not in a schedule fetched before source step 2 kept them.
             "station_lat": r.get("station_lat"),
             "station_lng": r.get("station_lng"),
         }
@@ -1530,7 +1530,7 @@ def satnogs_window_table(
     them: stations, start, end, duration and the stations' countries.
 
     Raises:
-        LookupError: If step 13 hasn't fetched the schedule yet.
+        LookupError: If source step 2 hasn't fetched the schedule yet.
     """
     windows = _satnogs_coverage(data_dir, start, end)
     rows: list[dict[str, Any]] = []

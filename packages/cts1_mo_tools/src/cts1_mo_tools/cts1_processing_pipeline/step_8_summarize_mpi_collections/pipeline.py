@@ -28,13 +28,13 @@ analysis with no frames downlinked yet is still a collection. Each
 collection also gets the integration period(s), file(s) and board
 temperature range its frames reported, and where the
 satellite was at its start/end and whether it was sunlit, propagated from
-step 7's TLE history (see `orbit.py`), and what the beacons around it said
--- ADCS modes, attitude range, any slew, clock and time sync -- from step
-3's decoded packets (see `beacons.py`). The result is
+source step 1's TLE history (see `orbit.py`), and what the beacons around
+it said -- ADCS modes, attitude range, any slew, clock and time sync --
+from step 3's decoded packets (see `beacons.py`). The result is
 `mpi_collections.parquet` (`summarize_mpi_collections`).
 
-This step reads the output of steps 3, 5, 6 and 7 (all but 6's are
-optional: without them, the collections just aren't summarized from
+This step reads the output of steps 3, 5 and 6 and source step 1 (all but
+step 6's are optional: without them, the collections just aren't summarized from
 beacons, merged with any analyses, or placed in orbit). Like steps 2-6,
 it's parquet-in-parquet-out and reprocesses from scratch on every run.
 """
@@ -69,6 +69,9 @@ from loguru import logger
 
 from cts1_mo_tools.cts1_decode_satnogs_packets import MAX_VALID_EPOCH_MS
 from cts1_mo_tools.cts1_processing_pipeline import orbit
+from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
+    pipeline as source_step_1_pipeline,
+)
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
@@ -77,9 +80,6 @@ from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses imp
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
     pipeline as step_6_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
-    pipeline as step_7_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files.pipeline import (  # noqa: E501
     normalize_path,
@@ -861,7 +861,7 @@ def summarize_mpi_collections(
     file metadata comes along. Every analysis is a collection, even with no
     frames downlinked yet; every other frame collection stays as it was.
 
-    Each collection is then placed in orbit from `tle_history` (step 7's
+    Each collection is then placed in orbit from `tle_history` (source step 1's
     `tle_history.parquet`) -- see `_with_orbit`. Without it, the orbit
     columns are null.
     """
@@ -912,11 +912,12 @@ def _write_parquet_atomic(df: pl.DataFrame, path: Path) -> None:
 
 def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
     """Recompute `mpi_analyses.parquet` and `mpi_collections.parquet` from
-    step 6's (and, if they're there, steps 3, 5 and 7's) output.
+    step 6's (and, if they're there, steps 3 and 5's and source step 1's)
+    output.
 
     Reads `mpi_frames.parquet`, `reassembled_tcmd_responses.parquet` and
-    `tle_history.parquet` from `data_dir` (where steps 6, 5 and 7 write
-    them) and writes the result back into the same directory --
+    `tle_history.parquet` from `data_dir` (where steps 6 and 5 and source
+    step 1 write them) and writes the result back into the same directory --
     parquet-in-parquet-out, no database involved.
     """
     frames_path = data_dir / step_6_pipeline.OUTPUT_FILENAME
@@ -937,12 +938,14 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
     analyses_path = data_dir / ANALYSES_OUTPUT_FILENAME
     _write_parquet_atomic(all_analyses, analyses_path)
 
-    tle_path = data_dir / step_7_pipeline.OUTPUT_FILENAME
+    tle_path = data_dir / source_step_1_pipeline.OUTPUT_FILENAME
     if tle_path.exists():
         logger.info(f"Reading {tle_path}")
         tle_history = pl.read_parquet(tle_path)
     else:
-        logger.warning(f"{tle_path} not found -- no orbit positions (run step_7).")
+        logger.warning(
+            f"{tle_path} not found -- no orbit positions (run source_step_1)."
+        )
         tle_history = None
     collections = summarize_mpi_collections(
         frames, primary_mpi_analyses(all_analyses), tle_history

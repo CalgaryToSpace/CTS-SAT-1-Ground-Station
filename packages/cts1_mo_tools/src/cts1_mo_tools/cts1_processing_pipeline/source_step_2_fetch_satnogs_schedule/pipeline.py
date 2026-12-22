@@ -1,12 +1,12 @@
-"""Step 13: fetch the SatNOGS schedule.
+"""Source step 2: fetch the SatNOGS schedule.
 
 Every SatNOGS observation of the satellite scheduled over the next
 `HORIZON` (status "future"), so downlinks can be
 planned for when stations are listening without calling the SatNOGS API.
 
 Refetched at most every `REFRESH_INTERVAL`. A failed fetch keeps the last
-good file and only logs a warning. Like steps 0 and 7, a sourcing step: it
-doesn't depend on any other step.
+good file and only logs a warning. Like the other source steps, it doesn't
+depend on any other step.
 """
 
 from __future__ import annotations
@@ -27,8 +27,8 @@ from typing import TYPE_CHECKING
 import polars as pl
 from loguru import logger
 
-from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
-    pipeline as step_7_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
+    pipeline as source_step_1_pipeline,
 )
 from cts1_mo_tools.cts1_satnogs_interval import fetch_all_observations
 from cts1_mo_tools.plural import plural
@@ -36,7 +36,7 @@ from cts1_mo_tools.plural import plural
 if TYPE_CHECKING:
     from pathlib import Path
 
-DEFAULT_DATA_DIR = step_7_pipeline.DEFAULT_DATA_DIR
+DEFAULT_DATA_DIR = source_step_1_pipeline.DEFAULT_DATA_DIR
 OUTPUT_FILENAME = "satnogs_schedule.parquet"
 REFRESH_INTERVAL = timedelta(minutes=30)
 HORIZON = timedelta(days=3)

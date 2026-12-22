@@ -14,6 +14,15 @@ from cts1_mo_tools.cts1_processing_pipeline.daemon_signals import (
     DaemonState,
     StatusReporter,
 )
+from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
+    pipeline as source_step_1_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.source_step_2_fetch_satnogs_schedule import (  # noqa: E501
+    pipeline as source_step_2_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.source_step_3_archive_geomag_forecasts import (  # noqa: E501
+    pipeline as source_step_3_pipeline,
+)
 from cts1_mo_tools.cts1_processing_pipeline.step_0_list_observations import (
     pipeline as step_0_pipeline,
 )
@@ -35,9 +44,6 @@ from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses imp
 from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
     pipeline as step_6_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
-    pipeline as step_7_pipeline,
-)
 from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections import (
     pipeline as step_8_pipeline,
 )
@@ -52,12 +58,6 @@ from cts1_mo_tools.cts1_processing_pipeline.step_11_reassemble_downlinked_files 
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_12_detect_tx_outages import (
     pipeline as step_12_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_13_fetch_satnogs_schedule import (
-    pipeline as step_13_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_14_archive_geomag_forecasts import (
-    pipeline as step_14_pipeline,
 )
 from loguru import logger
 
@@ -402,14 +402,14 @@ def test_every_step_announces_itself(
         step_4_pipeline,
         step_5_pipeline,
         step_6_pipeline,
-        step_7_pipeline,
+        source_step_1_pipeline,
         step_8_pipeline,
         step_9_pipeline,
         step_10_pipeline,
         step_11_pipeline,
         step_12_pipeline,
-        step_13_pipeline,
-        step_14_pipeline,
+        source_step_2_pipeline,
+        source_step_3_pipeline,
     ):
         monkeypatch.setattr(module, "run", do_nothing)
 

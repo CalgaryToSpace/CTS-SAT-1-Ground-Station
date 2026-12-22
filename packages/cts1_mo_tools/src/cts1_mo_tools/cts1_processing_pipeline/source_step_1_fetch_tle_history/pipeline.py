@@ -1,4 +1,4 @@
-"""Step 7: fetch the satellite's TLE history.
+"""Source step 1: fetch the satellite's TLE history.
 
 Every TLE Space-Track has published for the satellite, from the
 `juliensimon/space-track-tle-history` Hugging Face dataset (read straight

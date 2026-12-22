@@ -1,4 +1,4 @@
-"""Tests for step 14 (archiving GFZ's geomagnetic forecasts, offline) and the
+"""Tests for source step 3 (archiving GFZ's geomagnetic forecasts, offline) and the
 Space Weather page's charts of them."""
 
 from datetime import UTC, datetime, timedelta
@@ -6,10 +6,10 @@ from pathlib import Path
 
 import polars as pl
 import pytest
-from cts1_mo_tools.cts1_processing_pipeline.step_14_archive_geomag_forecasts import (
-    pipeline as step_14_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.source_step_3_archive_geomag_forecasts import (  # noqa: E501
+    pipeline as source_step_3_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_14_archive_geomag_forecasts.pipeline import (  # noqa: E501
+from cts1_mo_tools.cts1_processing_pipeline.source_step_3_archive_geomag_forecasts.pipeline import (  # noqa: E501
     parse_forecast,
     parse_history,
     score_forecasts,
@@ -66,16 +66,16 @@ def test_run_appends_only_changed_runs(
     def fetch(index: str) -> pl.DataFrame:
         return _forecast(medians[index])
 
-    monkeypatch.setattr(step_14_pipeline, "fetch_forecast", fetch)
-    step_14_pipeline.run(data_dir=tmp_path)
-    step_14_pipeline.run(data_dir=tmp_path)
-    path = tmp_path / step_14_pipeline.OUTPUT_FILENAME
+    monkeypatch.setattr(source_step_3_pipeline, "fetch_forecast", fetch)
+    source_step_3_pipeline.run(data_dir=tmp_path)
+    source_step_3_pipeline.run(data_dir=tmp_path)
+    path = tmp_path / source_step_3_pipeline.OUTPUT_FILENAME
     assert pl.read_parquet(path).height == 3  # unchanged: not archived again
 
     medians["Kp"] = 4.0
-    step_14_pipeline.run(data_dir=tmp_path)
+    source_step_3_pipeline.run(data_dir=tmp_path)
     archive = pl.read_parquet(path)
-    assert archive.schema == pl.Schema(step_14_pipeline.ARCHIVE_SCHEMA)
+    assert archive.schema == pl.Schema(source_step_3_pipeline.ARCHIVE_SCHEMA)
     kp = archive.filter(pl.col("index") == "Kp").sort("fetched_at")
     assert kp["median"].to_list() == [3.0, 4.0]
 
@@ -88,9 +88,9 @@ def test_run_skips_a_failed_fetch(
             raise ConnectionError
         return _forecast(1.0)
 
-    monkeypatch.setattr(step_14_pipeline, "fetch_forecast", fetch)
-    step_14_pipeline.run(data_dir=tmp_path)
-    archive = pl.read_parquet(tmp_path / step_14_pipeline.OUTPUT_FILENAME)
+    monkeypatch.setattr(source_step_3_pipeline, "fetch_forecast", fetch)
+    source_step_3_pipeline.run(data_dir=tmp_path)
+    archive = pl.read_parquet(tmp_path / source_step_3_pipeline.OUTPUT_FILENAME)
     assert sorted(archive["index"].unique()) == ["Hp60", "Kp"]
 
 
@@ -111,7 +111,7 @@ def test_score_forecasts() -> None:
             "median": [9.0, 2.0, 3.0, 2.0],
             "maximum": [9.0, 3.0, 4.0, 2.5],
         },
-        schema=step_14_pipeline.ARCHIVE_SCHEMA,
+        schema=source_step_3_pipeline.ARCHIVE_SCHEMA,
     )
     observed = pl.DataFrame(
         {

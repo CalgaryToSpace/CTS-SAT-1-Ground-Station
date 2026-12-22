@@ -7,6 +7,8 @@ web UI as two containers sharing that directory.
 
 ## Steps
 
+The numbered steps form a chain, each reading what the steps before it wrote; each one's CLI subcommand is `step_<n>`.
+
 ### Step 0: List observations.
 
 * List every SatNOGS observation for the satellite (all statuses) into DuckDB, without downloading anything.
@@ -62,15 +64,9 @@ web UI as two containers sharing that directory.
 * MPI collections: frames (in `collected_at` order) are grouped into collections, each identified by its first frame (time and counter). A new one starts 20 minutes after the current one's first frame, or when the frame counter drops (a new recording, or the counter wrapping around) -- unless it's by at most 64 frames between frames within 2s of each other, which is just two frames' times landing out of order.
 * Logs a table of what became of every distinct CRC-valid frame received: how many were kept (interpolated/extrapolated), and how many were lost, for each reason.
 
-### Step 7: Fetch TLE history
-
-* Download every TLE Space-Track has published for the satellite from the [`juliensimon/space-track-tle-history`](https://huggingface.co/datasets/juliensimon/space-track-tle-history) Hugging Face dataset (DuckDB reading its parquet files over `hf://`). Doesn't depend on any other step.
-* Refetched at most every 6 hours (the dataset updates about daily, and the query takes tens of seconds). A failed fetch keeps the previous file and only logs a warning.
-* Output: `tle_history.parquet` -- one row per TLE: `norad_id`, `epoch` (UTC), and the orbital elements (`inclination`, `raan`, `eccentricity`, `arg_perigee`, `mean_anomaly`, `mean_motion`, `mean_motion_dot`, `bstar`), plus `intl_designator` and `altitude_km`.
-
 ### Step 8: Summarize MPI collections
 
-* Read `mpi_frames.parquet` from step 6, and (if present) `everything_decoded.parquet` from step 3, `reassembled_tcmd_responses.parquet` from step 5 and `tle_history.parquet` from step 7. Depends on all four, so it runs last.
+* Read `mpi_frames.parquet` from step 6, and (if present) `everything_decoded.parquet` from step 3, `reassembled_tcmd_responses.parquet` from step 5 and `tle_history.parquet` from source step 1. Depends on all four, so it runs last.
 * Collection summary: each collection's start/end, frames present vs expected from the counters, largest gap, integration period(s), time sync source(s) and age, the file(s) on the satellite its frames were downlinked from (`file_paths`, by step 6's `file_path`), and MPI board temperature range, from its frames (in `mpi_frames.parquet`).
 * Orbit: each collection's start and end are SGP4-propagated (satkit) from the TLE published right before each time (a backward `join_asof` on the TLE epochs -- see `orbit.py`) for the sub-satellite latitude/longitude, and its lighting is sampled every second in between: sunlit `yes` (full sunlight throughout), `no` (Earth's umbra throughout), or `partly`.
 * MPI analyses: the satellite's own summary of an MPI data file, from a complete, successful `analyze_mpi_data_*` telecommand response (step 5's output, parsed as JSON) -- each file's primary analysis is the latest version (the `v<N>` in its `action`), then the largest, then the earliest received. A frame collection overlapping an analysis's `earliest`..`latest` (give or take 60s) is merged into it -- unless the frames' `file_path`s and the analysis's `file` are both known and differ (two recordings a minute apart overlap each other's analysis), and the merged collection's start/end become the analysis's `earliest`/`latest`. An analysis with no frames downlinked is still a collection.
@@ -115,22 +111,34 @@ web UI as two containers sharing that directory.
 * Logic: a station is "reliable" if at least 60% of its 50+ decoded observations got a good packet (`rs_correctable` and `csp_crc_valid`; Laplace-smoothed). An observation only counts as decoded if an audio decoder ran on it without an error -- not `satnogs_client_live_data` alone, which succeeds even when the audio couldn't be downloaded. A gap of 3h+ between consecutive good packets (from any station), or since the latest one (up to the end of the latest decoded observation), is a TX outage if reliable stations' observations wholly inside it all missed, from at least 2 different stations. Hit rates are then re-estimated without the outages' observations, and the outages found again. `probability_by_chance` is the product of the missed observations' station miss rates (assumes independent misses, so it's a rough guide). See `step_12_detect_tx_outages/pipeline.py`.
 * Output: `tx_outages.parquet` -- one row per outage, newest first: `last_good_packet_at`, `last_uncorrectable_packet_at` (latest packet failing Reed-Solomon after the last good one and before the first missed pass; null if none), `first_good_packet_after_at` (null while `is_ongoing`), `gap_duration_ms`, `missed_observation_count`/`missed_station_count`/`missed_stations` (`name (#station id)`)/`missed_observation_ids`, `probability_by_chance`, and the first beacon within 1h of recovery (`recovery_beacon_at`, `recovery_obc_uptime_sec`, `recovery_eps_uptime_sec`, `recovery_obc_reboot_reason`, `recovery_eps_reboot_reason`; null while ongoing). The web UI's Satellite Events page shows it.
 
-### Step 13: Fetch SatNOGS schedule
+## Source steps
+
+Each fetches outside data some numbered step or the web UI reads, and doesn't depend on any other step. The daemon runs them alongside the numbered steps; each one's CLI subcommand is `source_step_<n>`.
+
+### Source step 1: Fetch TLE history
+
+* Download every TLE Space-Track has published for the satellite from the [`juliensimon/space-track-tle-history`](https://huggingface.co/datasets/juliensimon/space-track-tle-history) Hugging Face dataset (DuckDB reading its parquet files over `hf://`). Doesn't depend on any other step.
+* Refetched at most every 6 hours (the dataset updates about daily, and the query takes tens of seconds). A failed fetch keeps the previous file and only logs a warning.
+* Output: `tle_history.parquet` -- one row per TLE: `norad_id`, `epoch` (UTC), and the orbital elements (`inclination`, `raan`, `eccentricity`, `arg_perigee`, `mean_anomaly`, `mean_motion`, `mean_motion_dot`, `bstar`), plus `intl_designator` and `altitude_km`.
+
+### Source step 2: Fetch SatNOGS schedule
 
 * Fetch every SatNOGS observation of the satellite scheduled over the next 3 days (status `future`). Doesn't depend on any other step.
 * Refetched at most every 30 minutes. A failed fetch keeps the previous file and only logs a warning.
 * Output: `satnogs_schedule.parquet` -- one row per scheduled observation: `observation_id`, `ground_station_id`, `start`, `end` (UTC), and `fetched_at`. For planning downlinks for when stations are listening.
 
-### Step 14: Archive geomagnetic forecasts
+### Source step 3: Archive geomagnetic forecasts
 
 * Fetch GFZ Potsdam's latest ensemble forecasts of Kp, Hp30 and Hp60 (the next 3 days), and append each run that differs from the last one archived for its index. Doesn't depend on any other step. A failed fetch skips that index and only logs a warning.
 * GFZ's files carry no issue time, so `fetched_at` (first fetch of the run) stands in for it, late by up to one daemon interval.
 * Output: `geomag_forecasts.parquet` -- one row per forecast interval per run: `index`, `fetched_at`, `time` (interval start, UTC), and the ensemble's `minimum`, `median`, `maximum`. The web UI's Space Weather page scores it against the observed indices (`score_forecasts`: error of the median, bias, and how often the observed value fell within the min-max range, by lead time).
 
+## Running
+
 ### Parquet steps
 
 * `cts1_processing_pipeline parquet_steps` runs every parquet-in-parquet-out step (2-6 and 8-12) once, in order -- e.g. to regenerate their outputs after changing one of them.
-* Unlike the daemon, it doesn't list, download or fetch anything (steps 0, 1, 7, 13 and 14), and runs once rather than continuously. Step 8 uses whatever `tle_history.parquet` is already in `--data-dir`.
+* Unlike the daemon, it doesn't list, download or fetch anything (steps 0 and 1, and the source steps), and runs once rather than continuously. Step 8 uses whatever `tle_history.parquet` is already in `--data-dir`.
 
 ### Partitioned outputs and incremental runs
 
@@ -141,7 +149,7 @@ web UI as two containers sharing that directory.
 
 ### Daemon
 
-* Runs steps 0-14 continuously instead of one-off: an initial backfill of `--start` (default: 24h), then a rerun of steps 0 through 14 every `--interval` minutes (default: 15).
+* Runs every step continuously instead of one-off: an initial backfill of `--start` (default: 24h), then a rerun of every step every `--interval` minutes (default: 15).
 * `--start` is resolved to an absolute time once, at startup, and every run covers the same span: step 0 only re-lists the tail of the listing windows that haven't settled yet (about the last hour of observations), and step 1 only decodes observations not already recorded in `decoder_runs`. So a SatNOGS observation that was still uploading during one run is picked up by the next.
 * With `--idle-backfill` (or `CTS1_IDLE_BACKFILL=1`), the time between runs is spent backfilling steps 0 and 1 for the history before `--start`, back to the satellite's first observations: one 12h listing window at a time, newest first, picking only windows step 0 hasn't listed or with observations step 1 hasn't decoded. A trigger request or the next scheduled run is honoured between windows. Steps 2-6 pick up the backfilled packets on the next run.
 * Runs until interrupted (Ctrl+C).

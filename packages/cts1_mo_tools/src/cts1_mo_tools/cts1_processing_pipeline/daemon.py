@@ -66,6 +66,9 @@ from . import daemon_signals
 from .common import parse_start_filter
 from .daemon_signals import DaemonState, StatusReporter
 from .idle_backfill import LAUNCH_MARGIN, CatchUp, IdleBackfill
+from .source_step_1_fetch_tle_history import pipeline as source_step_1_pipeline
+from .source_step_2_fetch_satnogs_schedule import pipeline as source_step_2_pipeline
+from .source_step_3_archive_geomag_forecasts import pipeline as source_step_3_pipeline
 from .step_0_list_observations import pipeline as step_0_pipeline
 from .step_1_download_and_demodulate import pipeline as step_1_pipeline
 from .step_2_deduplicate_packets import pipeline as step_2_pipeline
@@ -73,14 +76,11 @@ from .step_3_decode_packets import pipeline as step_3_pipeline
 from .step_4_detect_satellite_events import pipeline as step_4_pipeline
 from .step_5_reassemble_tcmd_responses import pipeline as step_5_pipeline
 from .step_6_extract_mpi_frames import pipeline as step_6_pipeline
-from .step_7_fetch_tle_history import pipeline as step_7_pipeline
 from .step_8_summarize_mpi_collections import pipeline as step_8_pipeline
 from .step_9_clean_mpi_frames import pipeline as step_9_pipeline
 from .step_10_list_satellite_files import pipeline as step_10_pipeline
 from .step_11_reassemble_downlinked_files import pipeline as step_11_pipeline
 from .step_12_detect_tx_outages import pipeline as step_12_pipeline
-from .step_13_fetch_satnogs_schedule import pipeline as step_13_pipeline
-from .step_14_archive_geomag_forecasts import pipeline as step_14_pipeline
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -101,12 +101,12 @@ STEP_NAMES = {
     "step_10": "list satellite files",
     "step_11": "reassemble downlinked files",
     "step_6": "extract MPI frames",
-    "step_7": "fetch TLE history",
+    "source_step_1": "fetch TLE history",
     "step_8": "summarize MPI collections",
     "step_9": "clean MPI frames",
     "step_12": "detect TX outages",
-    "step_13": "fetch SatNOGS schedule",
-    "step_14": "archive geomagnetic forecasts",
+    "source_step_2": "fetch SatNOGS schedule",
+    "source_step_3": "archive geomagnetic forecasts",
 }
 
 # How often the sleep between requeries wakes up to check for a trigger
@@ -140,8 +140,8 @@ def next_pass_wake(ends: Sequence[datetime], after: datetime) -> datetime | None
 
 
 def _scheduled_observation_ends(data_dir: Path) -> list[datetime]:
-    """Sorted ends of the observations in step 13's schedule, if any."""
-    path = data_dir / step_13_pipeline.OUTPUT_FILENAME
+    """Sorted ends of the observations in source step 2's schedule, if any."""
+    path = data_dir / source_step_2_pipeline.OUTPUT_FILENAME
     try:
         return pl.read_parquet(path, columns=["end"])["end"].sort().to_list()
     except Exception:  # noqa: BLE001 -- no schedule (yet): no early wakes.
@@ -223,7 +223,7 @@ def run_all_steps(  # noqa: PLR0913
     # Steps 4 and 5 are independent (both only read step 3's output); they
     # just run one after the other here to keep the daemon single-threaded.
     # Step 10 reads step 5's output, step 11 steps 3 and 10's, step 6 steps
-    # 3 and 11's (so runs after them), step 7 (fetching the TLE history)
+    # 3 and 11's (so runs after them), source step 1 (fetching the TLE history)
     # none, step 8 steps 3 and 5-7's, step 9 step 6's, and step 12 steps 1
     # and 3's.
     announce("step_5")
@@ -234,21 +234,21 @@ def run_all_steps(  # noqa: PLR0913
     step_11_pipeline.run(data_dir=data_dir)
     announce("step_6")
     step_6_pipeline.run(data_dir=data_dir)
-    announce("step_7")
-    step_7_pipeline.run(norad_id=norad_id, data_dir=data_dir)
+    announce("source_step_1")
+    source_step_1_pipeline.run(norad_id=norad_id, data_dir=data_dir)
     announce("step_8")
     step_8_pipeline.run(data_dir=data_dir)
     announce("step_9")
     step_9_pipeline.run(data_dir=data_dir)
     announce("step_12")
     step_12_pipeline.run(data_dir=data_dir)
-    # Step 13 (the SatNOGS schedule, for planning downlinks)
+    # Source step 2 (the SatNOGS schedule, for planning downlinks)
     # doesn't depend on any other step either.
-    announce("step_13")
-    step_13_pipeline.run(norad_id=norad_id, data_dir=data_dir)
-    # Step 14 (GFZ's Kp/Hpo forecasts, for the Space Weather page) neither.
-    announce("step_14")
-    step_14_pipeline.run(data_dir=data_dir)
+    announce("source_step_2")
+    source_step_2_pipeline.run(norad_id=norad_id, data_dir=data_dir)
+    # Source step 3 (GFZ's Kp/Hpo forecasts, for the Space Weather page) neither.
+    announce("source_step_3")
+    source_step_3_pipeline.run(data_dir=data_dir)
     finish_current_step()
 
     logger.info(f"Finished all {len(STEP_NAMES)} steps -- {run_label}.")

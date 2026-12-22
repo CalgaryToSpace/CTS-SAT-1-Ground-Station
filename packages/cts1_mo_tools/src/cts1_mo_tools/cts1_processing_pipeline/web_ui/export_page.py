@@ -55,8 +55,9 @@ flowchart TD
     everything_decoded --> step6["Step 6\\nExtract MPI Frames"]
     bulk_chunk_attributions --> step6
     step6 --> mpi_frames[("mpi_frames")]
-    huggingface[("Hugging Face\\nSpace-Track TLEs")] --> step7["Step 7\\nFetch TLEs"]
-    step7 --> tle_history[("tle_history")]
+    huggingface[("Hugging Face\\nSpace-Track TLEs")]
+    huggingface --> source1["Source step 1\\nFetch TLEs"]
+    source1 --> tle_history[("tle_history")]
     mpi_frames --> step8["Step 8\\nSummarize MPI Collections"]
     tle_history --> step8
     reassembled_tcmd_responses --> step8
@@ -78,22 +79,22 @@ flowchart TD
     decoder_runs --> step12
     everything_decoded --> step12
     step12 --> tx_outages[("tx_outages")]
-    satnogs --> step13["Step 13\\nFetch SatNOGS Schedule"]
-    step13 --> satnogs_schedule[("satnogs_schedule")]
+    satnogs --> source2["Source step 2\\nFetch SatNOGS Schedule"]
+    source2 --> satnogs_schedule[("satnogs_schedule")]
     gfz[("GFZ Potsdam\\nKp/Hpo Forecasts")]
-    gfz --> step14["Step 14\\nArchive Geomagnetic Forecasts"]
-    step14 --> geomag_forecasts[("geomag_forecasts")]
-    %% Invisible links holding step 7 (which only step 8 reads) up top with
-    %% step 0 -- the layout otherwise pulls it down, right next to step 8.
+    gfz --> source3["Source step 3\\nArchive Geomagnetic Forecasts"]
+    source3 --> geomag_forecasts[("geomag_forecasts")]
+    %% Invisible links holding source step 1 (which only step 8 reads) up top
+    %% with step 0 -- the layout otherwise pulls it down, right next to step 8.
     huggingface ~~~ step0
-    step7 ~~~ raw_observations
+    source1 ~~~ raw_observations
     %% Colours: external sources grey, steps blue, output tables green.
     classDef source fill:#eceff1,stroke:#607d8b,color:#263238
     classDef step fill:#bbdefb,stroke:#1565c0,color:#0d47a1,font-weight:bold
     classDef output fill:#c8e6c9,stroke:#2e7d32,color:#1b5e20
     class satnogs,huggingface,gfz source
-    class step0,step1,step2,step3,step4,step5,step6,step7 step
-    class step8,step9,step10,step11,step12,step13,step14 step
+    class step0,step1,step2,step3,step4,step5,step6,step8 step
+    class step9,step10,step11,step12,source1,source2,source3 step
     class raw_observations,observation_listing_windows output
     class observation_listing_history,raw_packets,decoder_runs output
     class distinct_packets,everything_decoded output
