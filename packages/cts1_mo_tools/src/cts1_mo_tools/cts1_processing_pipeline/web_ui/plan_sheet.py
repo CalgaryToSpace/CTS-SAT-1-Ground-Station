@@ -29,7 +29,8 @@ _CSS = """
 .q-dialog.fullscreen { background-color: transparent; z-index: 6000; }
 .plan-sheet .jss_content { box-shadow: none !important; }
 .body--dark .plan-sheet .jss_worksheet td.readonly { color: #999; }
-.plan-sheet .jss_worksheet td.plan-check { color: #c62828; font-weight: 600; }
+.plan-sheet .jss_worksheet td.plan-check { color: #c62828; font-weight: 600;
+    white-space: pre-wrap; overflow-wrap: anywhere; }  /* Long warnings wrap. */
 .body--dark .plan-sheet .jss_worksheet td.plan-check { color: #ef9a9a; }
 /* A row with a Check warning, all along (but its selected cells). */
 .plan-sheet .jss_worksheet tr.plan-issue > td:not(.highlight) {
