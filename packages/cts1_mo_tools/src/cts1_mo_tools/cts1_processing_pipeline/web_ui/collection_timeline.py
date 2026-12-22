@@ -9,7 +9,7 @@ self-reported timestamps), never when the ground station received it:
     Ones stamped before launch are left out: early in the mission, before
     its clock was first set, the OBC stamped beacons with stale
     pre-launch times.
-  - MPI frames: step 6's `collected_at` (interpolated/extrapolated from the
+  - MPI frames: step 8's `collected_at` (interpolated/extrapolated from the
     MPI file's own timestamps).
   - GNSS samples: the receiver's own solution time,
     `gnss_solution_utc_time`.
@@ -51,8 +51,8 @@ from cts1_mo_tools.cts1_decode_satnogs_packets import (
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
-    pipeline as step_6_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_8_extract_mpi_frames import (
+    pipeline as step_8_pipeline,
 )
 
 from .overpasses import DEFAULT_NORAD_ID
@@ -170,7 +170,7 @@ def load_collection_timeline(data_dir: Path) -> pl.DataFrame:
     if decoded_path.exists():
         decoded = pl.scan_parquet(decoded_path)
         parts += [_beacons(decoded), _gnss_samples(decoded)]
-    mpi_path = data_dir / step_6_pipeline.OUTPUT_FILENAME
+    mpi_path = data_dir / step_8_pipeline.OUTPUT_FILENAME
     if mpi_path.exists():
         parts.append(_mpi_frames(pl.scan_parquet(mpi_path)))
     if not parts:

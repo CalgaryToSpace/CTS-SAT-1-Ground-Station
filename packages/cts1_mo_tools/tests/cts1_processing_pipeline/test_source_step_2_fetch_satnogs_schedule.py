@@ -3,8 +3,8 @@ from pathlib import Path
 
 import polars as pl
 import pytest
-from cts1_mo_tools.cts1_processing_pipeline.step_13_fetch_satnogs_schedule import (
-    pipeline as step_13_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.source_step_2_fetch_satnogs_schedule import (  # noqa: E501
+    pipeline as source_step_2_pipeline,
 )
 
 
@@ -21,16 +21,18 @@ def test_run_writes_schedule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     def fetch(*_a: object, **_k: object) -> list[dict[str, object]]:
         return observations
 
-    monkeypatch.setattr(step_13_pipeline, "fetch_all_observations", fetch)
-    step_13_pipeline.run(data_dir=tmp_path)
-    df = pl.read_parquet(tmp_path / step_13_pipeline.OUTPUT_FILENAME)
+    monkeypatch.setattr(source_step_2_pipeline, "fetch_all_observations", fetch)
+    source_step_2_pipeline.run(data_dir=tmp_path)
+    df = pl.read_parquet(tmp_path / source_step_2_pipeline.OUTPUT_FILENAME)
     assert df["start"].to_list() == [datetime(2026, 10, 25, 17, 10, tzinfo=UTC)]
 
     # A failed refetch keeps the old file.
     def fail(*_a: object, **_k: object) -> None:
         raise OSError
 
-    monkeypatch.setattr(step_13_pipeline, "fetch_all_observations", fail)
-    monkeypatch.setattr(step_13_pipeline, "REFRESH_INTERVAL", timedelta(0))
-    step_13_pipeline.run(data_dir=tmp_path)
-    assert pl.read_parquet(tmp_path / step_13_pipeline.OUTPUT_FILENAME).height == 1
+    monkeypatch.setattr(source_step_2_pipeline, "fetch_all_observations", fail)
+    monkeypatch.setattr(source_step_2_pipeline, "REFRESH_INTERVAL", timedelta(0))
+    source_step_2_pipeline.run(data_dir=tmp_path)
+    assert (
+        pl.read_parquet(tmp_path / source_step_2_pipeline.OUTPUT_FILENAME).height == 1
+    )

@@ -42,6 +42,8 @@ __all__ = [
     "read_trigger_request",
     "record_step_runtime",
     "request_pipeline_run",
+    "step_id",
+    "step_label",
     "write_status",
 ]
 
@@ -212,24 +214,39 @@ def clear_trigger_request(data_dir: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def record_step_runtime(data_dir: Path, step: int, runtime: timedelta) -> None:
+def step_label(step: str) -> str:
+    """How step `step` (its ID, e.g. "step_8", as its CLI subcommand is
+    named) is shown: e.g. "Step 8".
+    """
+    return step.replace("_", " ").capitalize()
+
+
+def step_id(label: str) -> str:
+    """The ID of the step `step_label` shows as `label` (or as a table's step
+    is labelled: e.g. "Step 8 -- Extract MPI Frames")."""
+    return label.split(" -- ", maxsplit=1)[0].lower().replace(" ", "_")
+
+
+def record_step_runtime(data_dir: Path, step: str, runtime: timedelta) -> None:
     """Record that `step` just finished after `runtime`, keeping every other
     step's last recorded runtime. Only the daemon's own thread calls this,
     so the read-modify-write doesn't race.
     """
     path = data_dir / STEP_RUNTIMES_FILENAME
     payload = _read_json(path) or {}
-    payload[str(step)] = runtime.total_seconds()
+    payload[step] = runtime.total_seconds()
     _write_json_atomic(path, payload)
 
 
-def read_step_runtimes(data_dir: Path) -> dict[int, timedelta]:
-    """Each step's last recorded runtime, by step number; empty if none yet."""
+def read_step_runtimes(data_dir: Path) -> dict[str, timedelta]:
+    """Each step's last recorded runtime, by step ID (see `step_label`);
+    empty if none yet.
+    """
     payload = _read_json(data_dir / STEP_RUNTIMES_FILENAME) or {}
     return {
-        int(step): timedelta(seconds=seconds)
+        step: timedelta(seconds=seconds)
         for step, seconds in payload.items()
-        if step.isdigit() and isinstance(seconds, int | float)
+        if isinstance(seconds, int | float)
     }
 
 

@@ -1,8 +1,8 @@
-"""Step 8: summarize MPI collections, alongside the satellite's own
+"""Step 10: summarize MPI collections, alongside the satellite's own
 analyses of its MPI data files.
 
-Step 6 recovers MPI frames from bulk file downlinks and labels each with
-its MPI collection (`step_6_pipeline.assign_mpi_collections`): runs of
+Step 8 recovers MPI frames from bulk file downlinks and labels each with
+its MPI collection (`step_8_pipeline.assign_mpi_collections`): runs of
 frames from one recording, each identified by its first frame. This step
 summarizes each collection from its frames: its start/end, frames present
 vs expected from the counters, and its largest gap.
@@ -21,18 +21,21 @@ threshold the file was analyzed with.
 Every frame collection overlapping an analysis's `earliest`..`latest` is
 merged into it, and the collection is then timed by the analysis -- the
 whole file on board, not just the frames that happened to be downlinked --
-with the file's metadata alongside. An analysis with no frames downlinked
-yet is still a collection. Each collection also gets the integration
-period(s) and board temperature range its frames reported, and where the
+with the file's metadata alongside. But not when both name their files
+(the frames' `file_path` from step 8, and the analysis's `file`) and they
+differ: two recordings a minute apart overlap each other's analysis. An
+analysis with no frames downlinked yet is still a collection. Each
+collection also gets the integration period(s), file(s) and board
+temperature range its frames reported, and where the
 satellite was at its start/end and whether it was sunlit, propagated from
-step 7's TLE history (see `orbit.py`), and what the beacons around it said
--- ADCS modes, attitude range, any slew, clock and time sync -- from step
-3's decoded packets (see `beacons.py`). The result is
+source step 1's TLE history (see `orbit.py`), and what the beacons around
+it said -- ADCS modes, attitude range, any slew, clock and time sync --
+from step 3's decoded packets (see `beacons.py`). The result is
 `mpi_collections.parquet` (`summarize_mpi_collections`).
 
-This step reads the output of steps 3, 5, 6 and 7 (all but 6's are
-optional: without them, the collections just aren't summarized from
-beacons, merged with any analyses, or placed in orbit). Like steps 2-6,
+This step reads the output of steps 3, 5 and 8 and source step 1 (all but
+step 8's are optional: without them, the collections just aren't summarized from
+beacons, merged with any analyses, or placed in orbit). Like steps 2-9,
 it's parquet-in-parquet-out and reprocesses from scratch on every run.
 """
 
@@ -47,6 +50,7 @@ __all__ = [
     "count_downlinked_strong_signal_frames",
     "extract_all_mpi_analyses",
     "extract_mpi_analyses",
+    "frame_collection_extents",
     "frame_collections_in",
     "primary_mpi_analyses",
     "run",
@@ -65,17 +69,20 @@ from loguru import logger
 
 from cts1_mo_tools.cts1_decode_satnogs_packets import MAX_VALID_EPOCH_MS
 from cts1_mo_tools.cts1_processing_pipeline import orbit
+from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
+    pipeline as source_step_1_pipeline,
+)
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses import (
     pipeline as step_5_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
-    pipeline as step_6_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_6_list_satellite_files.pipeline import (  # noqa: E501
+    normalize_path,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
-    pipeline as step_7_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_8_extract_mpi_frames import (
+    pipeline as step_8_pipeline,
 )
 from cts1_mo_tools.plural import plural
 
@@ -84,7 +91,7 @@ from . import beacons as beacon_summary
 if TYPE_CHECKING:
     from pathlib import Path
 
-DEFAULT_DATA_DIR = step_6_pipeline.DEFAULT_DATA_DIR
+DEFAULT_DATA_DIR = step_8_pipeline.DEFAULT_DATA_DIR
 COLLECTIONS_OUTPUT_FILENAME = "mpi_collections.parquet"
 ANALYSES_OUTPUT_FILENAME = "mpi_analyses.parquet"
 
@@ -115,12 +122,16 @@ _FRAME_COLLECTIONS_SCHEMA = {
     # array, e.g. "[260]".
     "integration_periods": pl.String,
     # Every distinct source of the time sync the frames' times were taken
-    # under (step 6's `time_sync_source`: the firmware's letter for it, e.g.
+    # under (step 8's `time_sync_source`: the firmware's letter for it, e.g.
     # "G" for GNSS over UART or "E" for the EPS's RTC), as a JSON array,
     # e.g. '["E","G"]'.
     "time_sync_sources": pl.String,
+    # Every file on the satellite the frames were downlinked from (step 8's
+    # `file_path`), as a JSON array, e.g. '["mpi/a.bin"]' -- empty when only
+    # their content tied the frames' chunks together.
+    "file_paths": pl.String,
     # When the satellite's clock was last set (synced), as of the first and
-    # the last frame received: each frame's `collected_at` minus step 6's
+    # the last frame received: each frame's `collected_at` minus step 8's
     # `ms_since_time_sync`.
     "time_synced_at": pl.Datetime("us", "UTC"),
     "last_time_synced_at": pl.Datetime("us", "UTC"),
@@ -205,7 +216,7 @@ _COLLECTIONS_SCHEMA = {
     # `collection_ended_at`.
     "collection_duration_ms": pl.Int64,
     # How many frame collections (see
-    # `step_6_pipeline.assign_mpi_collections`) were merged into this one --
+    # `step_8_pipeline.assign_mpi_collections`) were merged into this one --
     # 0 for an analysis with no frames downlinked yet, more than 1 when one
     # file holds several recordings.
     "frame_collection_count": pl.Int64,
@@ -247,7 +258,7 @@ _ANALYSIS_VERSION_RE = re.compile(r"_v(\d+)$")
 # How far outside an MPI analysis's `earliest`..`latest` a frame collection
 # can reach and still be that analysis's: frames are timed from the same
 # timestamps, but may be extrapolated up to a block past them.
-_ANALYSIS_MATCH_TOLERANCE = timedelta(seconds=60)  # Step 6's longest block.
+_ANALYSIS_MATCH_TOLERANCE = timedelta(seconds=60)  # Step 8's longest block.
 
 
 def _int_field(value: object) -> int | None:
@@ -499,7 +510,7 @@ def extract_mpi_analyses(tcmd_responses: pl.DataFrame) -> pl.DataFrame:
 
 def _summarize_frame_collections(frames: pl.DataFrame) -> pl.DataFrame:
     """One row per frame collection in `frames` (as labelled by
-    `step_6_pipeline.assign_mpi_collections`), oldest first -- see
+    `step_8_pipeline.assign_mpi_collections`), oldest first -- see
     `_FRAME_COLLECTIONS_SCHEMA`.
     """
     if frames.is_empty():
@@ -552,6 +563,7 @@ def _summarize_frame_collections(frames: pl.DataFrame) -> pl.DataFrame:
                     '"{}"', pl.col("time_sync_source").drop_nulls().unique().sort()
                 ).str.join(","),
             ),
+            file_paths=pl.col("file_path").drop_nulls().unique().sort(),
             time_synced_at=pl.col("synced_at").drop_nulls().first(),
             last_time_synced_at=pl.col("synced_at").drop_nulls().last(),
             time_resyncs_during=pl.col("is_resync").sum(),
@@ -559,6 +571,10 @@ def _summarize_frame_collections(frames: pl.DataFrame) -> pl.DataFrame:
             board_temperature_max_c=pl.col("board_temperature_c").max(),
         )
         .with_columns(
+            file_paths=pl.col("file_paths").map_elements(
+                lambda paths: orjson.dumps(paths.to_list()).decode(),
+                return_dtype=pl.String,
+            ),
             frames_expected=pl.col("last_frame_counter")
             - pl.col("first_frame_counter")
             + 1,
@@ -581,15 +597,26 @@ def _summarize_frame_collections(frames: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def _could_be_of(collection: dict[str, Any], analysis: dict[str, Any]) -> bool:
+    """Whether the frame collection's frames could be of the analysis's file:
+    always, unless both name their files.
+    """
+    paths = cast("list[str]", orjson.loads(collection.get("file_paths") or "[]"))
+    file = analysis.get("analysis_file")
+    return not paths or file is None or normalize_path(file) in paths
+
+
 def _matching_analysis(
     collection: dict[str, Any], analyses: list[dict[str, Any]]
 ) -> int | None:
     """The index of the analysis (in `analyses`) whose `earliest`..`latest`
-    the frame collection overlaps, if any -- the most-overlapped one, should
-    several.
+    the frame collection overlaps, if any, and whose file it could be of
+    (`_could_be_of`) -- the most-overlapped one, should several.
     """
     best: tuple[timedelta, int] | None = None
     for i, analysis in enumerate(analyses):
+        if not _could_be_of(collection, analysis):
+            continue
         overlap = min(
             collection["collection_ended_at"],
             analysis["analysis_ended_at"] + _ANALYSIS_MATCH_TOLERANCE,
@@ -611,17 +638,41 @@ def _analysis_key(row: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
+def frame_collection_extents(frames: pl.LazyFrame) -> pl.DataFrame:
+    """One row per frame collection in `frames` (step 8's or step 9's
+    frames): its `collection_started_at`, `collection_ended_at` (its last
+    frame's `collected_at`) and `file_paths` -- what `frame_collections_in`
+    needs to match it to an analysis as `summarize_mpi_collections` did.
+    """
+    has_file_path = "file_path" in frames.collect_schema()
+    collections = frames.group_by("collection_started_at").agg(
+        collection_ended_at=pl.col("collected_at").max(),
+        file_paths=(
+            pl.col("file_path").drop_nulls().unique().sort()
+            if has_file_path
+            else pl.lit([], pl.List(pl.String))
+        ),
+    )
+    return collections.collect().with_columns(
+        file_paths=pl.col("file_paths").map_elements(
+            lambda paths: orjson.dumps(paths.to_list()).decode(),
+            return_dtype=pl.String,
+        )
+    )
+
+
 def frame_collections_in(
     collection: dict[str, Any],
     collections: pl.DataFrame,
     frame_collections: pl.DataFrame,
 ) -> list[datetime]:
     """The `collection_started_at` of every frame collection (as labelled by
-    `step_6_pipeline.assign_mpi_collections`) that `summarize_mpi_collections`
+    `step_8_pipeline.assign_mpi_collections`) that `summarize_mpi_collections`
     merged into `collection` -- one row of its output, `collections` being
     all of them. `frame_collections` needs one row per frame collection,
-    with its `collection_started_at` and `collection_ended_at` (its last
-    frame's `collected_at`).
+    with its `collection_started_at`, `collection_ended_at` (its last
+    frame's `collected_at`) and, if known, `file_paths` -- see
+    `frame_collection_extents`.
     """
     if collection.get("collection_time_source") != "analysis":
         return [collection["collection_started_at"]]
@@ -708,6 +759,9 @@ def _merged_collection(
             sorted(
                 {s for c in collections for s in orjson.loads(c["time_sync_sources"])}
             )
+        ).decode(),
+        "file_paths": orjson.dumps(
+            sorted({p for c in collections for p in orjson.loads(c["file_paths"])})
         ).decode(),
         **_merged_time_syncs(analysis["analysis_started_at"], collections),
         "board_temperature_min_c": min(
@@ -800,14 +854,14 @@ def summarize_mpi_collections(
     """One row per MPI collection, oldest first -- see `_COLLECTIONS_SCHEMA`.
 
     Each frame collection in `frames` (as labelled by
-    `step_6_pipeline.assign_mpi_collections`) that overlaps an MPI analysis
+    `step_8_pipeline.assign_mpi_collections`) that overlaps an MPI analysis
     in `analyses` (from `extract_mpi_analyses`) is merged into it: its start/end become
     the analysis's `earliest`/`latest` -- the timestamps in the whole file
     on board, rather than just whichever frames were downlinked -- and its
     file metadata comes along. Every analysis is a collection, even with no
     frames downlinked yet; every other frame collection stays as it was.
 
-    Each collection is then placed in orbit from `tle_history` (step 7's
+    Each collection is then placed in orbit from `tle_history` (source step 1's
     `tle_history.parquet`) -- see `_with_orbit`. Without it, the orbit
     columns are null.
     """
@@ -858,16 +912,17 @@ def _write_parquet_atomic(df: pl.DataFrame, path: Path) -> None:
 
 def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
     """Recompute `mpi_analyses.parquet` and `mpi_collections.parquet` from
-    step 6's (and, if they're there, steps 3, 5 and 7's) output.
+    step 8's (and, if they're there, steps 3 and 5's and source step 1's)
+    output.
 
     Reads `mpi_frames.parquet`, `reassembled_tcmd_responses.parquet` and
-    `tle_history.parquet` from `data_dir` (where steps 6, 5 and 7 write
-    them) and writes the result back into the same directory --
+    `tle_history.parquet` from `data_dir` (where steps 8 and 5 and source
+    step 1 write them) and writes the result back into the same directory --
     parquet-in-parquet-out, no database involved.
     """
-    frames_path = data_dir / step_6_pipeline.OUTPUT_FILENAME
+    frames_path = data_dir / step_8_pipeline.OUTPUT_FILENAME
     if not frames_path.exists():
-        msg = f"{frames_path} not found -- run step_6 first."
+        msg = f"{frames_path} not found -- run step_8 first."
         raise FileNotFoundError(msg)
     logger.info(f"Reading {frames_path}")
     frames = pl.read_parquet(frames_path)
@@ -883,12 +938,14 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
     analyses_path = data_dir / ANALYSES_OUTPUT_FILENAME
     _write_parquet_atomic(all_analyses, analyses_path)
 
-    tle_path = data_dir / step_7_pipeline.OUTPUT_FILENAME
+    tle_path = data_dir / source_step_1_pipeline.OUTPUT_FILENAME
     if tle_path.exists():
         logger.info(f"Reading {tle_path}")
         tle_history = pl.read_parquet(tle_path)
     else:
-        logger.warning(f"{tle_path} not found -- no orbit positions (run step_7).")
+        logger.warning(
+            f"{tle_path} not found -- no orbit positions (run source_step_1)."
+        )
         tle_history = None
     collections = summarize_mpi_collections(
         frames, primary_mpi_analyses(all_analyses), tle_history

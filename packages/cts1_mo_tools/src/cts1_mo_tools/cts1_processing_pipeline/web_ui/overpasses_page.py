@@ -1,6 +1,6 @@
 """The "Overpasses" page: recent and upcoming passes of the satellite over
 the uplink ground station (RAO by default), predicted from the latest TLE in
-step 7's TLE history -- see `overpasses` for the data layer.
+source step 1's TLE history -- see `overpasses` for the data layer.
 
 Past passes also show how many telecommands were uplinked during them, from
 the beacons around each one -- see `uplinks.tcmds_uplinked_per_pass`.
@@ -662,7 +662,7 @@ def _tle_card(prediction: _Prediction) -> None:
         ui.label(
             f"{tle.name} -- epoch {tle.epoch:%Y-%m-%d %H:%M:%S} UTC "
             f"({duration_str(now - tle.epoch)} old), source: Space-Track.org "
-            "(via step 7's TLE history)."
+            "(via source step 1's TLE history)."
         ).classes("text-caption text-grey")
         ui.code("\n".join(tle.lines()), language="text").classes("w-full")
 

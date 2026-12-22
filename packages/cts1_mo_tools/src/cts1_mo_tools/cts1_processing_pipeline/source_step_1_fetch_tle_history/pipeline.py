@@ -1,10 +1,10 @@
-"""Step 7: fetch the satellite's TLE history.
+"""Source step 1: fetch the satellite's TLE history.
 
 Every TLE Space-Track has published for the satellite, from the
 `juliensimon/space-track-tle-history` Hugging Face dataset (read straight
 from its parquet files with DuckDB's `hf://` support), so that a time in
 the past can be propagated from the TLE published right before it rather
-than from today's -- see `orbit.py`, which step 8 uses to place each MPI
+than from today's -- see `orbit.py`, which step 10 uses to place each MPI
 collection.
 
 The dataset is only updated about once a day, and the query takes tens of

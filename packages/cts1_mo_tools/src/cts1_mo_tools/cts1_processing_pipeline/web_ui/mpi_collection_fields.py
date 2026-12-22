@@ -31,11 +31,11 @@ from typing import TYPE_CHECKING, Any
 import xlsxwriter  # pyright: ignore[reportMissingTypeStubs]
 
 from cts1_mo_tools.cts1_processing_pipeline.common import drop_timezones_for_excel
-from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections import (
+from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections import (
     beacons as beacon_summary,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections import (
-    pipeline as step_8_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections import (
+    pipeline as step_10_pipeline,
 )
 from cts1_mo_tools.time_str import duration_str
 
@@ -185,6 +185,7 @@ COLUMN_GROUPS: tuple[ColumnGroup, ...] = (
             Column("_downlinked_percent", "Downlinked", numeric=True),
             Column("integration_periods", "Integration Period(s)", numeric=True),
             Column("time_sync_sources", "Time Sync Source(s)", numeric=True),
+            Column("file_paths", "From File(s)"),
             Column("_time_sync_age", "Time Sync Age", numeric=True),
             Column(
                 "_temperature_range",
@@ -223,6 +224,7 @@ _CELL_FORMATTERS: dict[str, Callable[[Any], Any]] = {
     "integration_periods": mpi_collections.integration_periods_text,
     "time_sync_sources": mpi_collections.time_sync_sources_text,
     # Any JSON array, joined.
+    "file_paths": mpi_collections.integration_periods_text,
     "beacon_adcs_estimation_modes": mpi_collections.integration_periods_text,
     "beacon_adcs_control_modes": mpi_collections.integration_periods_text,
     "beacon_oscillator_mhz": mpi_collections.integration_periods_text,
@@ -264,7 +266,7 @@ def _time_sync_age_cell(row: dict[str, Any]) -> str:
     synced_at, started_at = row.get("time_synced_at"), row["collection_started_at"]
     resynced_first = (
         synced_at is not None
-        and synced_at - started_at > step_8_pipeline.RESYNC_TOLERANCE
+        and synced_at - started_at > step_10_pipeline.RESYNC_TOLERANCE
     )
     at = "first frame" if resynced_first else "start"
     times = "once" if resyncs == 1 else f"{resyncs} times"
@@ -339,7 +341,7 @@ def collection_cells(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def other_fields(row: dict[str, Any]) -> dict[str, Any]:
-    """`row`'s non-null fields no group shows -- e.g. one step 8 has added
+    """`row`'s non-null fields no group shows -- e.g. one step 10 has added
     since the groups were last updated -- so nothing's left out.
     """
     shown = {

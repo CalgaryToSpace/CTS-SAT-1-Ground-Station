@@ -14,6 +14,15 @@ from cts1_mo_tools.cts1_processing_pipeline.daemon_signals import (
     DaemonState,
     StatusReporter,
 )
+from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
+    pipeline as source_step_1_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.source_step_2_fetch_satnogs_schedule import (  # noqa: E501
+    pipeline as source_step_2_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.source_step_3_archive_geomag_forecasts import (  # noqa: E501
+    pipeline as source_step_3_pipeline,
+)
 from cts1_mo_tools.cts1_processing_pipeline.step_0_list_observations import (
     pipeline as step_0_pipeline,
 )
@@ -32,32 +41,23 @@ from cts1_mo_tools.cts1_processing_pipeline.step_4_detect_satellite_events impor
 from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses import (
     pipeline as step_5_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
+from cts1_mo_tools.cts1_processing_pipeline.step_6_list_satellite_files import (
     pipeline as step_6_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
+from cts1_mo_tools.cts1_processing_pipeline.step_7_reassemble_downlinked_files import (
     pipeline as step_7_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections import (
+from cts1_mo_tools.cts1_processing_pipeline.step_8_extract_mpi_frames import (
     pipeline as step_8_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
     pipeline as step_9_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files import (
+from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections import (
     pipeline as step_10_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_11_reassemble_downlinked_files import (
+from cts1_mo_tools.cts1_processing_pipeline.step_11_detect_tx_outages import (
     pipeline as step_11_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_12_detect_tx_outages import (
-    pipeline as step_12_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_13_fetch_satnogs_schedule import (
-    pipeline as step_13_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_14_archive_geomag_forecasts import (
-    pipeline as step_14_pipeline,
 )
 from loguru import logger
 
@@ -401,15 +401,15 @@ def test_every_step_announces_itself(
         step_3_pipeline,
         step_4_pipeline,
         step_5_pipeline,
+        step_8_pipeline,
+        source_step_1_pipeline,
+        step_10_pipeline,
+        step_9_pipeline,
         step_6_pipeline,
         step_7_pipeline,
-        step_8_pipeline,
-        step_9_pipeline,
-        step_10_pipeline,
         step_11_pipeline,
-        step_12_pipeline,
-        step_13_pipeline,
-        step_14_pipeline,
+        source_step_2_pipeline,
+        source_step_3_pipeline,
     ):
         monkeypatch.setattr(module, "run", do_nothing)
 
@@ -442,15 +442,17 @@ def test_every_step_announces_itself(
             logger.remove(sink_id)
 
     log = "\n".join(messages)
-    for number, name in daemon.STEP_NAMES.items():
-        assert f"Starting step {number}/{daemon.LAST_STEP}: {name} -- backfill." in log
-        assert f"backfill: step {number} ({name})" in details
+    count = len(daemon.STEP_NAMES)
+    for position, (step, name) in enumerate(daemon.STEP_NAMES.items(), start=1):
+        label = daemon_signals.step_label(step)
+        assert f"Starting {label} ({position}/{count}): {name} -- backfill." in log
+        assert f"backfill: {label.lower()} ({name})" in details
 
-    assert f"Finished steps 0-{daemon.LAST_STEP} -- backfill." in log
+    assert f"Finished all {count} steps -- backfill." in log
     # In order, and once each.
-    starts = [m for m in messages if m.startswith("Starting step ")]
-    assert [m.split("/")[0] for m in starts] == [
-        f"Starting step {n}" for n in daemon.STEP_NAMES
+    starts = [m for m in messages if m.startswith("Starting ")]
+    assert [m.split(" (")[0] for m in starts] == [
+        f"Starting {daemon_signals.step_label(step)}" for step in daemon.STEP_NAMES
     ]
     # And each finished step's runtime is recorded for the Pipeline Status page.
     assert set(daemon_signals.read_step_runtimes(tmp_path)) == set(daemon.STEP_NAMES)
@@ -458,10 +460,17 @@ def test_every_step_announces_itself(
 
 def test_step_runtimes_round_trip_and_keep_other_steps(tmp_path: Path) -> None:
     assert daemon_signals.read_step_runtimes(tmp_path) == {}
-    daemon_signals.record_step_runtime(tmp_path, 0, timedelta(seconds=1.5))
-    daemon_signals.record_step_runtime(tmp_path, 3, timedelta(seconds=90))
-    daemon_signals.record_step_runtime(tmp_path, 0, timedelta(seconds=2))
+    daemon_signals.record_step_runtime(tmp_path, "step_0", timedelta(seconds=1.5))
+    daemon_signals.record_step_runtime(tmp_path, "step_3", timedelta(seconds=90))
+    daemon_signals.record_step_runtime(tmp_path, "step_0", timedelta(seconds=2))
     assert daemon_signals.read_step_runtimes(tmp_path) == {
-        0: timedelta(seconds=2),
-        3: timedelta(seconds=90),
+        "step_0": timedelta(seconds=2),
+        "step_3": timedelta(seconds=90),
     }
+
+
+def test_step_labels_and_ids_round_trip() -> None:
+    for step in ("step_8", "source_step_1"):
+        label = daemon_signals.step_label(step)
+        assert daemon_signals.step_id(f"{label} -- Some Name") == step
+    assert daemon_signals.step_label("source_step_1") == "Source step 1"

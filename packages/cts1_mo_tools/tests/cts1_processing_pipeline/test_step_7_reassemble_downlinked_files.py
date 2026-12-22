@@ -6,14 +6,15 @@ from typing import Any
 import orjson
 import polars as pl
 from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import ByteStatus
-from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files.pipeline import (  # noqa: E501
+from cts1_mo_tools.cts1_processing_pipeline.step_6_list_satellite_files.pipeline import (  # noqa: E501
     extract_file_mentions,
     path_sha256_prefix,
     summarize_satellite_files,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_11_reassemble_downlinked_files.pipeline import (  # noqa: E501
+from cts1_mo_tools.cts1_processing_pipeline.step_7_reassemble_downlinked_files.pipeline import (  # noqa: E501
     Attribution,
     attribute_chunks,
+    chunk_attributions,
     decode_segments,
     reassemble_downlinked_files,
     reject_inconsistent_downlinks,
@@ -320,6 +321,45 @@ def test_downlink_carrying_another_files_content_is_rejected() -> None:
     reasons = downlinks.filter(pl.col("file_path") == "c/real")["rejected_reason"]
     assert reasons.drop_nulls().to_list() == ["carries c/other's content"]
     assert reasons.null_count() == 1
+
+
+def test_chunk_attributions_mark_the_chunks_in_each_file() -> None:
+    real = _content("real", 800)
+    other = _content("other", 800)
+    unnamed = _content("unnamed", 400)
+    chunks = (
+        _chunks(other, 5)
+        + _chunks(real, 1000)
+        + _chunks(other, 3000)  # under c/real's header: rejected
+        + _chunks(unnamed, 9000)  # no header or beacon near
+    )
+    attributed, _, _ = _run(
+        chunks,
+        _responses(
+            (0, _header("c/other", other)),
+            (995, _header("c/real", real)),
+            (2995, _header("c/real", real)),
+        ),
+    )
+    result = chunk_attributions(attributed)
+
+    assert result.height == len(chunks)
+    assert result["packet_id"].is_unique().all()
+    in_file = result.filter("in_file")
+    assert in_file.group_by("file_path").len().sort("file_path").rows() == [
+        ("c/other", 5),
+        ("c/real", 5),
+    ]
+    rejected = result.filter(pl.col("rejected_reason").is_not_null())
+    assert rejected.height == 5
+    assert not rejected["in_file"].any()
+    assert result.filter(pl.col("file_path").is_null())[
+        "attribution"
+    ].unique().to_list() == ["unattributed"]
+
+
+def test_chunk_attributions_of_nothing_is_empty() -> None:
+    assert chunk_attributions(pl.DataFrame()).is_empty()
 
 
 def test_without_a_hash_the_bigger_consistent_set_wins() -> None:

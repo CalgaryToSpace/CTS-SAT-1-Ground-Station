@@ -1,14 +1,14 @@
 import pytest
 from cts1_mo_tools.cts1_processing_pipeline.common import connect_duckdb
-from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
-    pipeline as step_7_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
+    pipeline as source_step_1_pipeline,
 )
 
 
 def _hf_secrets(token: str, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    monkeypatch.setenv(step_7_pipeline.HF_TOKEN_ENV_VAR, token)
+    monkeypatch.setenv(source_step_1_pipeline.HF_TOKEN_ENV_VAR, token)
     with connect_duckdb() as con:
-        step_7_pipeline._use_hf_token(con)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+        source_step_1_pipeline._use_hf_token(con)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
         return con.execute(
             "SELECT type, secret_string FROM duckdb_secrets()"
         ).fetchall()

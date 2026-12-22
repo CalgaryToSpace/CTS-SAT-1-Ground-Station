@@ -1,4 +1,4 @@
-"""Step 10: list every file known to exist on the satellite.
+"""Step 6: list every file known to exist on the satellite.
 
 Nothing downlinks a file system snapshot, so the satellite's files are
 pieced together from every telecommand response (reassembled by step 5)
@@ -34,7 +34,7 @@ the path exactly as given in the downlink telecommand (see the firmware's
 `extended_beacon_blob`), which the header echoes back as its `file` -- so
 each mention also keeps its `raw_path`, and a file's
 `path_sha256_prefixes` cover every form a header named it by, along with
-its normalized one (`path_sha256_prefix`). Step 11 uses those to tell which
+its normalized one (`path_sha256_prefix`). Step 7 uses those to tell which
 file a downlink is of.
 
 Listing quirks (from the firmware's `LFS_list_directory_json_dict`):
@@ -142,7 +142,7 @@ _ACTION_SOURCES: tuple[tuple[str, MentionSource], ...] = (
     ("analyze_mpi_data", MentionSource.MPI_ANALYSIS),
 )
 
-# Sources that are a file being downlinked -- what step 11 reads as the
+# Sources that are a file being downlinked -- what step 7 reads as the
 # header of the chunks that follow.
 DOWNLINK_HEADER_SOURCES = frozenset(
     {MentionSource.BULK_DOWNLINK_HEADER, MentionSource.ADCS_FILE_HEADER}

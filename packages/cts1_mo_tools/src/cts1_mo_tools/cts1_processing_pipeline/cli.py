@@ -22,9 +22,9 @@ Usage (uv):
     uv run cts1_processing_pipeline step_9
     uv run cts1_processing_pipeline step_10
     uv run cts1_processing_pipeline step_11
-    uv run cts1_processing_pipeline step_12
-    uv run cts1_processing_pipeline step_13
-    uv run cts1_processing_pipeline step_14
+    uv run cts1_processing_pipeline source_step_1
+    uv run cts1_processing_pipeline source_step_2
+    uv run cts1_processing_pipeline source_step_3
     uv run cts1_processing_pipeline parquet_steps
     uv run cts1_processing_pipeline daemon
     uv run cts1_processing_pipeline daemon --start "3 days" --interval 5
@@ -55,7 +55,14 @@ from tyro.conf import OmitSubcommandPrefixes
 
 from cts1_mo_tools.satkit_data import ensure_iers_tables
 
-from . import daemon, idle_backfill
+from . import daemon, daemon_signals, idle_backfill
+from .source_step_1_fetch_tle_history import pipeline as source_step_1_fetch_tle_history
+from .source_step_2_fetch_satnogs_schedule import (
+    pipeline as source_step_2_fetch_satnogs_schedule,
+)
+from .source_step_3_archive_geomag_forecasts import (
+    pipeline as source_step_3_archive_geomag_forecasts,
+)
 from .step_0_list_observations import pipeline as step_0_list_observations
 from .step_1_download_and_demodulate import pipeline as step_1_download_and_demodulate
 from .step_2_deduplicate_packets import pipeline as step_2_deduplicate_packets
@@ -64,21 +71,16 @@ from .step_4_detect_satellite_events import pipeline as step_4_detect_satellite_
 from .step_5_reassemble_tcmd_responses import (
     pipeline as step_5_reassemble_tcmd_responses,
 )
-from .step_6_extract_mpi_frames import pipeline as step_6_extract_mpi_frames
-from .step_7_fetch_tle_history import pipeline as step_7_fetch_tle_history
-from .step_8_summarize_mpi_collections import (
-    pipeline as step_8_summarize_mpi_collections,
+from .step_6_list_satellite_files import pipeline as step_6_list_satellite_files
+from .step_7_reassemble_downlinked_files import (
+    pipeline as step_7_reassemble_downlinked_files,
 )
+from .step_8_extract_mpi_frames import pipeline as step_8_extract_mpi_frames
 from .step_9_clean_mpi_frames import pipeline as step_9_clean_mpi_frames
-from .step_10_list_satellite_files import pipeline as step_10_list_satellite_files
-from .step_11_reassemble_downlinked_files import (
-    pipeline as step_11_reassemble_downlinked_files,
+from .step_10_summarize_mpi_collections import (
+    pipeline as step_10_summarize_mpi_collections,
 )
-from .step_12_detect_tx_outages import pipeline as step_12_detect_tx_outages
-from .step_13_fetch_satnogs_schedule import pipeline as step_13_fetch_satnogs_schedule
-from .step_14_archive_geomag_forecasts import (
-    pipeline as step_14_archive_geomag_forecasts,
-)
+from .step_11_detect_tx_outages import pipeline as step_11_detect_tx_outages
 
 DEFAULT_DATA_DIR = step_0_list_observations.DEFAULT_DATA_DIR
 
@@ -164,26 +166,24 @@ class Step5Args:
 
 @dataclass(frozen=True, slots=True)
 class Step6Args:
-    """Step 6: extract MPI telemetry frames, with interpolated collection
-    times, from bulk file downlinks in everything_decoded into mpi_frames."""
+    """Step 6: list every file known to be on the satellite, from the
+    directory listings, downlink headers, file maps and MPI analyses in
+    reassembled_tcmd_responses, into satellite_files."""
 
 
 @dataclass(frozen=True, slots=True)
 class Step7Args:
-    """Step 7: fetch the satellite's TLE history (Space-Track's, via
-    Hugging Face) into tle_history -- at most every 6 hours."""
-
-    norad_id: Annotated[str, tyro.conf.Positional] = "69015"
-    """NORAD catalog ID of the satellite (default: 69015, CTS-SAT-1)."""
+    """Step 7: tie every bulk downlink chunk to its file (by the downlink
+    headers and the beacons' path hash) into bulk_chunk_attributions, and
+    reassemble each file into file_downlink_time_periods and
+    downlinked_files."""
 
 
 @dataclass(frozen=True, slots=True)
 class Step8Args:
-    """Step 8: collect every analyze_mpi_data response from
-    reassembled_tcmd_responses into mpi_analyses, and summarize mpi_frames
-    per MPI collection (merged with those analyses, placed in orbit from
-    tle_history, and summarized from everything_decoded's beacons) into
-    mpi_collections."""
+    """Step 8: extract MPI telemetry frames, with interpolated collection
+    times, from bulk file downlinks in everything_decoded (each file's
+    chunks as bulk_chunk_attributions ties them) into mpi_frames."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,29 +197,33 @@ class Step9Args:
 
 @dataclass(frozen=True, slots=True)
 class Step10Args:
-    """Step 10: list every file known to be on the satellite, from the
-    directory listings, downlink headers, file maps and MPI analyses in
-    reassembled_tcmd_responses, into satellite_files."""
+    """Step 10: collect every analyze_mpi_data response from
+    reassembled_tcmd_responses into mpi_analyses, and summarize mpi_frames
+    per MPI collection (merged with those analyses, placed in orbit from
+    tle_history, and summarized from everything_decoded's beacons) into
+    mpi_collections."""
 
 
 @dataclass(frozen=True, slots=True)
 class Step11Args:
-    """Step 11: tie every bulk downlink chunk to its file (by the downlink
-    headers and the beacons' path hash), and reassemble each file into
-    file_downlink_time_periods and downlinked_files."""
-
-
-@dataclass(frozen=True, slots=True)
-class Step12Args:
-    """Step 12: find the times the satellite stopped transmitting, from
+    """Step 11: find the times the satellite stopped transmitting, from
     reliable stations missing passes in raw_observations/raw_packets (with
     the first beacon after each recovery from everything_decoded), into
     tx_outages."""
 
 
 @dataclass(frozen=True, slots=True)
-class Step13Args:
-    """Step 13: fetch the SatNOGS observations scheduled over the next 3
+class SourceStep1Args:
+    """Source step 1: fetch the satellite's TLE history (Space-Track's, via
+    Hugging Face) into tle_history -- at most every 6 hours."""
+
+    norad_id: Annotated[str, tyro.conf.Positional] = "69015"
+    """NORAD catalog ID of the satellite (default: 69015, CTS-SAT-1)."""
+
+
+@dataclass(frozen=True, slots=True)
+class SourceStep2Args:
+    """Source step 2: fetch the SatNOGS observations scheduled over the next 3
     days into satnogs_schedule -- at most every 30 minutes."""
 
     norad_id: Annotated[str, tyro.conf.Positional] = "69015"
@@ -227,23 +231,24 @@ class Step13Args:
 
 
 @dataclass(frozen=True, slots=True)
-class Step14Args:
-    """Step 14: append GFZ's latest Kp, Hp30 and Hp60 forecast runs to
+class SourceStep3Args:
+    """Source step 3: append GFZ's latest Kp, Hp30 and Hp60 forecast runs to
     geomag_forecasts, skipping any already archived."""
 
 
 @dataclass(frozen=True, slots=True)
 class ParquetStepsArgs:
-    """Run every parquet-in-parquet-out step (2-6 and 8-12) once, in order --
+    """Run every parquet-in-parquet-out step (2-11) once, in order --
     e.g. to regenerate their outputs after changing one of them. Unlike the
-    daemon, this doesn't list, download or fetch anything (steps 0, 1, 7,
-    13 and 14): step 8 uses whatever tle_history is already in --data-dir."""
+    daemon, this doesn't list, download or fetch anything (steps 0 and 1,
+    and the source steps): step 10 uses whatever tle_history is already in
+    --data-dir."""
 
 
 @dataclass(frozen=True, slots=True)
 class DaemonArgs:
-    """Daemon: run steps 0-13 continuously -- an initial backfill of
-    `--start`, then a full steps 0-13 rerun every `--interval` minutes."""
+    """Daemon: run every step continuously -- an initial backfill of
+    `--start`, then a full rerun every `--interval` minutes."""
 
     norad_id: Annotated[str, tyro.conf.Positional] = "69015"
     """NORAD catalog ID of the satellite (default: 69015, CTS-SAT-1)."""
@@ -257,8 +262,8 @@ class DaemonArgs:
     interval: float = 15.0
     """Minutes between runs. Each run re-lists only the tail of the SatNOGS
     listing windows that haven't settled yet (about the last hour of
-    observations), then decodes whatever's new and reruns steps 2 through
-    6."""
+    observations), then decodes whatever's new and reruns every later
+    step."""
 
     limit: int | None = None
     """Cap the number of observations decoded per step-1 run (for testing)."""
@@ -298,9 +303,15 @@ Command = (
     | Annotated[Step9Args, tyro.conf.subcommand(name="step_9", prefix_name=False)]
     | Annotated[Step10Args, tyro.conf.subcommand(name="step_10", prefix_name=False)]
     | Annotated[Step11Args, tyro.conf.subcommand(name="step_11", prefix_name=False)]
-    | Annotated[Step12Args, tyro.conf.subcommand(name="step_12", prefix_name=False)]
-    | Annotated[Step13Args, tyro.conf.subcommand(name="step_13", prefix_name=False)]
-    | Annotated[Step14Args, tyro.conf.subcommand(name="step_14", prefix_name=False)]
+    | Annotated[
+        SourceStep1Args, tyro.conf.subcommand(name="source_step_1", prefix_name=False)
+    ]
+    | Annotated[
+        SourceStep2Args, tyro.conf.subcommand(name="source_step_2", prefix_name=False)
+    ]
+    | Annotated[
+        SourceStep3Args, tyro.conf.subcommand(name="source_step_3", prefix_name=False)
+    ]
     | Annotated[
         ParquetStepsArgs,
         tyro.conf.subcommand(name="parquet_steps", prefix_name=False),
@@ -310,8 +321,8 @@ Command = (
 
 
 # The steps that take nothing but `--data-dir` (the parquet-in-parquet-out
-# ones), by their args type, with their step number -- in the order
-# `parquet_steps` runs them.
+# ones), by their args type, with their step ID -- in the order
+# `parquet_steps` runs them (the daemon's: each after the steps it reads).
 _DATA_DIR_ONLY_STEPS: dict[
     type[
         Step2Args
@@ -319,31 +330,32 @@ _DATA_DIR_ONLY_STEPS: dict[
         | Step4Args
         | Step5Args
         | Step6Args
+        | Step7Args
         | Step8Args
         | Step9Args
         | Step10Args
         | Step11Args
-        | Step12Args
     ],
-    tuple[int, Callable[..., None]],
+    tuple[str, Callable[..., None]],
 ] = {
-    Step2Args: (2, step_2_deduplicate_packets.run),
-    Step3Args: (3, step_3_decode_packets.run),
-    Step4Args: (4, step_4_detect_satellite_events.run),
-    Step5Args: (5, step_5_reassemble_tcmd_responses.run),
-    Step6Args: (6, step_6_extract_mpi_frames.run),
-    Step8Args: (8, step_8_summarize_mpi_collections.run),
-    Step9Args: (9, step_9_clean_mpi_frames.run),
-    Step10Args: (10, step_10_list_satellite_files.run),
-    Step11Args: (11, step_11_reassemble_downlinked_files.run),
-    Step12Args: (12, step_12_detect_tx_outages.run),
+    Step2Args: ("step_2", step_2_deduplicate_packets.run),
+    Step3Args: ("step_3", step_3_decode_packets.run),
+    Step4Args: ("step_4", step_4_detect_satellite_events.run),
+    Step5Args: ("step_5", step_5_reassemble_tcmd_responses.run),
+    Step6Args: ("step_6", step_6_list_satellite_files.run),
+    Step7Args: ("step_7", step_7_reassemble_downlinked_files.run),
+    Step8Args: ("step_8", step_8_extract_mpi_frames.run),
+    Step9Args: ("step_9", step_9_clean_mpi_frames.run),
+    Step10Args: ("step_10", step_10_summarize_mpi_collections.run),
+    Step11Args: ("step_11", step_11_detect_tx_outages.run),
 }
 
 
 def _run_parquet_steps(data_dir: Path) -> None:
     """Run every step in `_DATA_DIR_ONLY_STEPS`, in order."""
-    for number, run in _DATA_DIR_ONLY_STEPS.values():
-        logger.info(f"Starting step {number}: {daemon.STEP_NAMES[number]}.")
+    for step, run in _DATA_DIR_ONLY_STEPS.values():
+        label = daemon_signals.step_label(step)
+        logger.info(f"Starting {label}: {daemon.STEP_NAMES[step]}.")
         run(data_dir=data_dir)
     logger.info("Finished the parquet-in-parquet-out steps.")
 
@@ -416,25 +428,25 @@ def main() -> None:
                 Step4Args,
                 Step5Args,
                 Step6Args,
+                Step7Args,
                 Step8Args,
                 Step9Args,
                 Step10Args,
                 Step11Args,
-                Step12Args,
             ),
         ):
             _, run = _DATA_DIR_ONLY_STEPS[type(args.command)]
             run(data_dir=args.data_dir)
-        elif isinstance(args.command, Step7Args):
-            step_7_fetch_tle_history.run(
+        elif isinstance(args.command, SourceStep1Args):
+            source_step_1_fetch_tle_history.run(
                 norad_id=args.command.norad_id, data_dir=args.data_dir
             )
-        elif isinstance(args.command, Step13Args):
-            step_13_fetch_satnogs_schedule.run(
+        elif isinstance(args.command, SourceStep2Args):
+            source_step_2_fetch_satnogs_schedule.run(
                 norad_id=args.command.norad_id, data_dir=args.data_dir
             )
-        elif isinstance(args.command, Step14Args):
-            step_14_archive_geomag_forecasts.run(data_dir=args.data_dir)
+        elif isinstance(args.command, SourceStep3Args):
+            source_step_3_archive_geomag_forecasts.run(data_dir=args.data_dir)
         elif isinstance(args.command, ParquetStepsArgs):
             _run_parquet_steps(args.data_dir)
         elif isinstance(args.command, DaemonArgs):  # pyright: ignore[reportUnnecessaryIsInstance]

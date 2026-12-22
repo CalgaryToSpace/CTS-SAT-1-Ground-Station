@@ -5,8 +5,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pytest
-from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
-    pipeline as step_6_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_8_extract_mpi_frames import (
+    pipeline as step_8_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
     cleaning,
@@ -147,7 +147,7 @@ def test_run_writes_frames_with_each_steps_pixels(tmp_path: Path) -> None:
     n = 3 * _KEY_EVERY
     frames = _frames_df(n, bump_frame=300, first_pixel_index=10)
     # Out of order on disk: step 9 sorts by recording and counter.
-    frames.reverse().write_parquet(tmp_path / step_6_pipeline.OUTPUT_FILENAME)
+    frames.reverse().write_parquet(tmp_path / step_8_pipeline.OUTPUT_FILENAME)
 
     step_9_pipeline.run(data_dir=tmp_path)
 
@@ -175,7 +175,7 @@ def test_run_writes_frames_with_each_steps_pixels(tmp_path: Path) -> None:
 
 
 def test_run_needs_step_6(tmp_path: Path) -> None:
-    with pytest.raises(FileNotFoundError, match="step_6"):
+    with pytest.raises(FileNotFoundError, match="step_8"):
         step_9_pipeline.run(data_dir=tmp_path)
 
 
@@ -218,7 +218,7 @@ def _night_frames(  # noqa: PLR0913
     signal: float = 0.0,
     drift: float = 0.0,
 ) -> pl.DataFrame:
-    """A recording as step 6 writes it: a dark pattern that's linear in
+    """A recording as step 8 writes it: a dark pattern that's linear in
     temperature (and flat over the pixels its level is set on), a level that
     jumps at every estimate, and a steady ion `signal` on pixels 30-34.
     """

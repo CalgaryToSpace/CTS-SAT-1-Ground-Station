@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 import polars as pl
-from cts1_mo_tools.cts1_processing_pipeline.step_12_detect_tx_outages.pipeline import (
+from cts1_mo_tools.cts1_processing_pipeline.step_11_detect_tx_outages.pipeline import (
     compute_tx_outages,
 )
 

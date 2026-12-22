@@ -4,12 +4,12 @@ from datetime import UTC, datetime
 
 import openpyxl
 import polars as pl
-from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections import (
-    pipeline as step_8_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections import (
+    pipeline as step_10_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import mpi_collection_fields
 
-_SCHEMA = step_8_pipeline._COLLECTIONS_SCHEMA  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+_SCHEMA = step_10_pipeline._COLLECTIONS_SCHEMA  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
 
 
 def test_every_collection_field_is_in_a_group() -> None:

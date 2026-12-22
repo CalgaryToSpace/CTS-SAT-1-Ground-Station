@@ -1,4 +1,4 @@
-"""Step 11: work out which file every bulk downlink chunk is of, and
+"""Step 7: work out which file every bulk downlink chunk is of, and
 reassemble each file.
 
 A `BULK_FILE_DOWNLINK` packet carries a file offset and up to 195 bytes,
@@ -24,7 +24,7 @@ seconds apart. Two things around a chunk name its file:
     (`bulk_downlink_file_path_sha256_prefix`), or nothing when no downlink
     is running. Stored ones too, replayed from the satellite's store long
     after: each is placed at its own stamp (plus the time a beacon takes to
-    go out), as are live ones. Step 10's `satellite_files.parquet` maps the
+    go out), as are live ones. Step 6's `satellite_files.parquet` maps the
     prefix back to a path.
 
 Each chunk is attributed, in order, by the header it fits (`header`); else
@@ -93,14 +93,17 @@ whole file's, else every range's it reported (`ExpectedChecksums.check`) --
 and which bytes any checksum vouches for found (`confirmed_ranges`)
 (`downlinked_files.parquet`, with the bytes themselves). Chunks of no
 named file -- a prefix matching no known path, or unattributed and not
-rescued -- are left out of both outputs. Every file step 10 knows of but that
+rescued -- are left out of both outputs. Every file step 6 knows of but that
 was never downlinked gets a row too (no bytes), and every row carries
-step 10's listing and mention columns -- so it's the one list of files.
+step 6's listing and mention columns -- so it's the one list of files.
+Every chunk's attribution is kept too (`bulk_chunk_attributions.parquet`),
+with `in_file` marking the chunks whose bytes went into their file: step 8
+rebuilds MPI data files from them.
 A file's `file_timestamp` is the capture time in its own bytes, else the one
-step 10 has from the satellite's responses (see `file_metadata`). A camera
+step 6 has from the satellite's responses (see `file_metadata`). A camera
 image's embedded metadata JSON is kept as `file_metadata`.
 
-Only CRC-valid packets are used. Reads steps 3, 5 (via 10) and 10's
+Only CRC-valid packets are used. Reads steps 3, 5 (via 6) and 6's
 outputs; parquet-in-parquet-out, recomputed from scratch on every run.
 """
 
@@ -108,6 +111,7 @@ from __future__ import annotations
 
 __all__ = [
     "BEACON_CONTEXT",
+    "CHUNK_ATTRIBUTIONS_OUTPUT_FILENAME",
     "CLOCK_OFFSET_WINDOW",
     "CONSISTENCY_TOLERANCE_BYTES",
     "DEFAULT_DATA_DIR",
@@ -124,6 +128,7 @@ __all__ = [
     "RESCUE_WINDOW",
     "Attribution",
     "attribute_chunks",
+    "chunk_attributions",
     "decode_segments",
     "encode_segments",
     "reassemble_downlinked_files",
@@ -168,17 +173,18 @@ from cts1_mo_tools.cts1_processing_pipeline.step_2_deduplicate_packets import (
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files import (
-    pipeline as step_10_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_6_list_satellite_files import (
+    pipeline as step_6_pipeline,
 )
 from cts1_mo_tools.plural import plural
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-DEFAULT_DATA_DIR = step_10_pipeline.DEFAULT_DATA_DIR
+DEFAULT_DATA_DIR = step_6_pipeline.DEFAULT_DATA_DIR
 DOWNLINK_TIME_PERIODS_OUTPUT_FILENAME = "file_downlink_time_periods.parquet"
 DOWNLINKED_FILES_OUTPUT_FILENAME = "downlinked_files.parquet"
+CHUNK_ATTRIBUTIONS_OUTPUT_FILENAME = "bulk_chunk_attributions.parquet"
 
 # The satellite sends 195 B of file every 208 ms (firmware
 # `COMMS_bulk_downlink_delay_per_packet_ms`), which with the beacons and
@@ -296,6 +302,22 @@ _DOWNLINKS_SCHEMA = {
     "rejected_reason": pl.String,
 }
 
+_CHUNK_ATTRIBUTIONS_SCHEMA = {
+    "packet_id": pl.String,
+    "sent_at": pl.Datetime("us", "UTC"),
+    "bulk_file_offset": pl.Int64,
+    "bulk_data_len": pl.Int64,
+    "attribution": pl.String,  # an `Attribution`
+    # What it's reassembled with: a path, else a `PREFIX_KEY_PREFIX` or
+    # `UNIDENTIFIED_KEY_PREFIX` key -- see `_assign_downlinks`.
+    "file_key": pl.String,
+    "file_path": pl.String,  # null unless it's of a known path
+    "downlink_index": pl.Int64,
+    "rejected_reason": pl.String,  # its downlink's, if rejected
+    # Whether its bytes are part of `file_path`'s `downlinked_files` row.
+    "in_file": pl.Boolean,
+}
+
 _FILES_SCHEMA = {
     "file_key": pl.String,
     "file_path": pl.String,
@@ -344,7 +366,7 @@ _FILES_SCHEMA = {
     # where the data is the image itself, or isn't one.
     "preview_image": pl.Binary,
     "data": pl.Binary,  # missing bytes are zeros; null if never downlinked
-    # Step 10's `satellite_files` columns -- null for a file it doesn't know.
+    # Step 6's `satellite_files` columns -- null for a file it doesn't know.
     "reported_sha256": pl.String,  # its `sha256`: the latest one reported
     "listing_status": pl.String,
     "sources": pl.String,
@@ -354,7 +376,7 @@ _FILES_SCHEMA = {
     "last_listed_at": pl.Datetime("us", "UTC"),
 }
 
-# Step 10's columns carried into `_FILES_SCHEMA`, as named there.
+# Step 6's columns carried into `_FILES_SCHEMA`, as named there.
 _SATELLITE_FILE_COLUMNS = {
     "sha256": "reported_sha256",
     "listing_status": "listing_status",
@@ -375,10 +397,10 @@ _CHUNK_COLUMNS = (
 
 
 def _headers(mentions: pl.DataFrame) -> pl.DataFrame:
-    """Every downlink header in step 10's mentions, oldest first by when it
+    """Every downlink header in step 6's mentions, oldest first by when it
     was sent (`h_at`: `sent_at` if `mentions` has it, else `seen_at`).
     """
-    sources = [s.value for s in step_10_pipeline.DOWNLINK_HEADER_SOURCES]
+    sources = [s.value for s in step_6_pipeline.DOWNLINK_HEADER_SOURCES]
     sent_at = "sent_at" if "sent_at" in mentions.columns else "seen_at"
     return (
         mentions.filter(
@@ -389,7 +411,7 @@ def _headers(mentions: pl.DataFrame) -> pl.DataFrame:
             h_received_at=pl.col("seen_at"),
             h_path=pl.col("file_path"),
             h_prefix=pl.col("raw_path").map_elements(
-                step_10_pipeline.path_sha256_prefix, return_dtype=pl.String
+                step_6_pipeline.path_sha256_prefix, return_dtype=pl.String
             ),
             h_action=pl.col("action"),
             h_offset=pl.col("downlink_offset").fill_null(0),
@@ -402,7 +424,7 @@ def _headers(mentions: pl.DataFrame) -> pl.DataFrame:
 
 
 def _prefix_paths(files: pl.DataFrame) -> pl.DataFrame:
-    """Path SHA-256 prefix -> path, from step 10's `satellite_files`. On
+    """Path SHA-256 prefix -> path, from step 6's `satellite_files`. On
     the (24-bit) chance two paths share a prefix, the one mentioned last
     wins, with a warning.
     """
@@ -477,9 +499,9 @@ def attribute_chunks(
         beacons: CRC-valid `BEACON_EXTENDED_V5PLUS` rows, live or stored:
             `sent_at` (else `received_at`) and
             `bulk_downlink_file_path_sha256_prefix`.
-        mentions: step 10's `satellite_file_mentions`, plus `sent_at` for
+        mentions: step 6's `satellite_file_mentions`, plus `sent_at` for
             when each was sent (else `seen_at` is used).
-        files: step 10's `satellite_files`.
+        files: step 6's `satellite_files`.
 
     Returns:
         `chunks`, oldest sent first, plus `attribution`, `path_sha256_prefix`,
@@ -740,6 +762,39 @@ def _union_length(intervals: list[tuple[int, int]]) -> int:
     return total
 
 
+def _in_file() -> pl.Expr:
+    """Whether a chunk's bytes go into its file's reassembly: of a named
+    file, not in a rejected downlink, and within `MAX_REASSEMBLY_SPAN_BYTES`.
+    """
+    return (
+        pl.col("file_path").is_not_null()
+        & pl.col("rejected_reason").is_null()
+        & (
+            pl.col("bulk_file_offset") + pl.col("bulk_data_len")
+            <= MAX_REASSEMBLY_SPAN_BYTES
+        )
+    )
+
+
+def chunk_attributions(attributed: pl.DataFrame) -> pl.DataFrame:
+    """One row per chunk of `rescue_nearby_chunks`' output, oldest sent
+    first: how it was attributed, and whether it's part of its file
+    (`in_file`) -- see `_CHUNK_ATTRIBUTIONS_SCHEMA`.
+    """
+    if attributed.is_empty():
+        return pl.DataFrame(schema=_CHUNK_ATTRIBUTIONS_SCHEMA)
+    if "rejected_reason" not in attributed.columns:
+        attributed = attributed.with_columns(rejected_reason=pl.lit(None, pl.String))
+    return (
+        attributed.with_columns(in_file=_in_file())
+        .select(
+            pl.col(name).cast(dtype)
+            for name, dtype in _CHUNK_ATTRIBUTIONS_SCHEMA.items()
+        )
+        .sort("sent_at", "bulk_file_offset")
+    )
+
+
 def _named(attributed: pl.DataFrame) -> pl.DataFrame:
     """Only chunks of a file with a known path: the rest (an unknown path
     hash, or unattributed) are only used to fill named files' gaps.
@@ -895,7 +950,7 @@ def _file_size_and_sha256s(
     file_key: str, chunks: pl.DataFrame, known: dict[str, dict[str, Any]]
 ) -> tuple[int | None, ExpectedChecksums]:
     """A file's size as last reported, and every checksum the satellite
-    reported for it -- from step 10, and the headers it came down under
+    reported for it -- from step 6, and the headers it came down under
     (only those naming it: another chunk's `h_*` is some other file's).
     """
     row = known.get(file_key) or {}
@@ -1333,7 +1388,7 @@ def _reassemble_one(
         pl.col("bulk_file_offset") + pl.col("bulk_data_len")
         <= MAX_REASSEMBLY_SPAN_BYTES
     )
-    chunks = all_chunks.filter(pl.col("rejected_reason").is_null())
+    chunks = all_chunks.filter(_in_file())
     file_size, expected = _file_size_and_sha256s(file_key, all_chunks, known)
     result = reassemble_bulk_chunks(chunks)
     data = result.data
@@ -1398,7 +1453,7 @@ def reassemble_downlinked_files(
     attributed: pl.DataFrame, files: pl.DataFrame
 ) -> pl.DataFrame:
     """One row per named file in `attribute_chunks`' output (`file_key`),
-    plus one per file in step 10's `files` never downlinked (no `data`, zero
+    plus one per file in step 6's `files` never downlinked (no `data`, zero
     downlinks) -- newest downlink first, then newest mentioned. See
     `_FILES_SCHEMA`. Downlinks with a `rejected_reason` (see
     `reject_inconsistent_downlinks`) are left out.
@@ -1435,7 +1490,7 @@ def reassemble_downlinked_files(
         _sha256s=pl.col("sha256s_seen"),
         _range_checksums=pl.col("range_checksums_seen"),
     )
-    never = pl.col("file_key").is_null()  # in step 10, but never downlinked
+    never = pl.col("file_key").is_null()  # in step 6, but never downlinked
     return (
         downlinked.join(satellite, on="file_path", how="full", coalesce=True)
         .with_columns(
@@ -1550,16 +1605,17 @@ def _log_summary(attributed: pl.DataFrame, downlinked: pl.DataFrame) -> None:
 
 
 def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
-    """Recompute `file_downlink_time_periods.parquet` and `downlinked_files.parquet`
-    from steps 3 and 10's outputs, in `data_dir`.
+    """Recompute `bulk_chunk_attributions.parquet`,
+    `file_downlink_time_periods.parquet` and `downlinked_files.parquet` from
+    steps 3 and 6's outputs, in `data_dir`.
     """
     decoded_path = data_dir / step_3_pipeline.OUTPUT_FILENAME
-    files_path = data_dir / step_10_pipeline.OUTPUT_FILENAME
-    mentions_path = data_dir / step_10_pipeline.MENTIONS_OUTPUT_FILENAME
+    files_path = data_dir / step_6_pipeline.OUTPUT_FILENAME
+    mentions_path = data_dir / step_6_pipeline.MENTIONS_OUTPUT_FILENAME
     for path, step in (
         (decoded_path, "step_3"),
-        (files_path, "step_10"),
-        (mentions_path, "step_10"),
+        (files_path, "step_6"),
+        (mentions_path, "step_6"),
     ):
         if not path.exists():
             msg = f"{path} not found -- run {step} first."
@@ -1616,6 +1672,9 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
     downlinks = summarize_downlinks(attributed)
     downlinked = reassemble_downlinked_files(attributed, files)
 
+    _write_parquet_atomic(
+        chunk_attributions(attributed), data_dir / CHUNK_ATTRIBUTIONS_OUTPUT_FILENAME
+    )
     _write_parquet_atomic(downlinks, data_dir / DOWNLINK_TIME_PERIODS_OUTPUT_FILENAME)
     out_path = data_dir / DOWNLINKED_FILES_OUTPUT_FILENAME
     _write_parquet_atomic(downlinked, out_path)

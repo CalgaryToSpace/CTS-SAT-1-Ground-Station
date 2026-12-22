@@ -12,8 +12,8 @@ import openpyxl
 import polars as pl
 import pytest
 from cts1_mo_tools import cts1_plan_mpi_ops as mpi_ops
-from cts1_mo_tools.cts1_processing_pipeline.step_13_fetch_satnogs_schedule import (
-    pipeline as step_13_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.source_step_2_fetch_satnogs_schedule import (  # noqa: E501
+    pipeline as source_step_2_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import plan_ops
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses import Overpass
@@ -585,7 +585,7 @@ def test_satnogs_rows() -> None:
 
 
 def test_load_satnogs_windows(tmp_path: Path) -> None:
-    with pytest.raises(LookupError, match="step 13"):
+    with pytest.raises(LookupError, match="source step 2"):
         plan_ops.load_satnogs_windows(tmp_path, AOS, AOS + timedelta(days=1))
     pl.DataFrame(
         {
@@ -602,8 +602,8 @@ def test_load_satnogs_windows(tmp_path: Path) -> None:
             "station_lat": [53.5, 45.4, 48.9],
             "station_lng": [-113.5, -75.7, 2.35],
         },
-        schema=step_13_pipeline.SCHEDULE_SCHEMA,
-    ).write_parquet(tmp_path / step_13_pipeline.OUTPUT_FILENAME)
+        schema=source_step_2_pipeline.SCHEDULE_SCHEMA,
+    ).write_parquet(tmp_path / source_step_2_pipeline.OUTPUT_FILENAME)
     windows = plan_ops.load_satnogs_windows(
         tmp_path, AOS + timedelta(minutes=1), AOS + timedelta(hours=2, minutes=5)
     )
@@ -1027,7 +1027,7 @@ def test_load_planned_files(tmp_path: Path) -> None:
             ("2026-10-26 00:00:00", "CTS1+mpi_enable_active_mode(/m/a.mpi)"),
             ("2026-10-26 00:00:00", f"{cmd}c/new.jpg;d)"),
             ("2026-10-26 00:00:01", f"{cmd}c/night.jpg;n)"),
-            ("2026-10-26 00:00:00", f"{cmd}c/known.jpg;1)"),  # Step 11 has it.
+            ("2026-10-26 00:00:00", f"{cmd}c/known.jpg;1)"),  # Step 7 has it.
             ("2026-10-26 00:00:00", "CTS1+mpi_disable_active_mode()"),
             ("2026-10-20 00:00:00", f"{cmd}c/old.jpg;1)"),  # Expired.
             ("2026-11-30 00:00:00", f"{cmd}c/future.jpg;1)"),  # Not run yet.

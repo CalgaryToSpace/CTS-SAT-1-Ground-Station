@@ -1,5 +1,5 @@
 """Overpass prediction for the web UI's Overpasses page: loads the
-satellite's latest TLE from step 7's TLE history (`tle_history.parquet`),
+satellite's latest TLE from source step 1's TLE history (`tle_history.parquet`),
 propagates it with SGP4 (via `satkit`), and finds every window where it's
 above a ground station's horizon.
 
@@ -31,8 +31,8 @@ import polars as pl
 import satkit as sk
 
 from cts1_mo_tools.cts1_processing_pipeline import orbit
-from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
-    pipeline as step_7_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
+    pipeline as source_step_1_pipeline,
 )
 
 if TYPE_CHECKING:
@@ -74,8 +74,8 @@ RAO: Final = GroundStation(
 
 @dataclass(frozen=True, slots=True)
 class Tle:
-    """One TLE: a row of step 7's `tle_history.parquet` (see
-    `step_7_pipeline.TLE_HISTORY_SCHEMA`).
+    """One TLE: a row of source step 1's `tle_history.parquet` (see
+    `source_step_1_pipeline.TLE_HISTORY_SCHEMA`).
     """
 
     row: dict[str, Any]
@@ -125,15 +125,15 @@ def load_latest_tle(
 ) -> Tle:
     """The TLE with the latest epoch (up to `before`, if given: the one current
     then) for `norad_id` in `data_dir`'s `tle_history.parquet` (written by
-    step 7).
+    source step 1).
 
     Raises:
         LookupError: If there's no TLE history yet, or no TLE in it for
             `norad_id`.
     """
-    path = data_dir / step_7_pipeline.OUTPUT_FILENAME
+    path = data_dir / source_step_1_pipeline.OUTPUT_FILENAME
     if not path.exists():
-        msg = f"No TLE history at {path} yet -- run step 7 (fetch_tle_history)."
+        msg = f"No TLE history at {path} yet -- run source step 1 (fetch_tle_history)."
         raise LookupError(msg)
     tles = pl.scan_parquet(path).filter(pl.col("norad_id") == int(norad_id))
     if before is not None:

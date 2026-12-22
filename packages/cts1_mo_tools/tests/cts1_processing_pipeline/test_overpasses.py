@@ -4,8 +4,8 @@ from typing import Any
 
 import polars as pl
 import pytest
-from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
-    pipeline as step_7_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
+    pipeline as source_step_1_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import plan_list_page, plan_ops
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses import (
@@ -49,8 +49,8 @@ START = datetime(2026, 9, 25, 12, 0, tzinfo=UTC)
 
 
 def _write_tle_history(data_dir: Path, rows: list[dict[str, Any]]) -> None:
-    pl.DataFrame(rows, schema=step_7_pipeline.TLE_HISTORY_SCHEMA).write_parquet(
-        data_dir / step_7_pipeline.OUTPUT_FILENAME
+    pl.DataFrame(rows, schema=source_step_1_pipeline.TLE_HISTORY_SCHEMA).write_parquet(
+        data_dir / source_step_1_pipeline.OUTPUT_FILENAME
     )
 
 

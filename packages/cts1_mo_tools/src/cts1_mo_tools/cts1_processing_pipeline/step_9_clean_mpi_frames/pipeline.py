@@ -1,6 +1,6 @@
 """Step 9: clean MPI frames' pixels, as simple_sat_ops' MPI viewer does.
 
-Reads step 6's `mpi_frames.parquet` and writes `mpi_frames_cleaned.parquet`:
+Reads step 8's `mpi_frames.parquet` and writes `mpi_frames_cleaned.parquet`:
 the same rows and columns, plus the frame's pixels after each of the
 cleaning steps (see `cleaning.py` for what each does), as JSON arrays like
 `pixels` and on the same pixel indices:
@@ -41,10 +41,10 @@ Each pixel column is null for a frame that has no value at that step. A frame's 
 values depend on its neighbours (back to its range's background estimate, up
 to 256 frames before it, and the sweeps either side), so they can change as
 more of a recording is downlinked: the whole file is recomputed every run,
-like step 6's. The night reference's also change if more of the recordings
+like step 8's. The night reference's also change if more of the recordings
 it's measured on is downlinked; the fixed calibration's don't.
 
-Each frame collection (`collection_started_at`, from step 6) is cleaned on
+Each frame collection (`collection_started_at`, from step 8) is cleaned on
 its own, as the frame counter restarts with every recording.
 """
 
@@ -76,8 +76,8 @@ import orjson
 import polars as pl
 from loguru import logger
 
-from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
-    pipeline as step_6_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_8_extract_mpi_frames import (
+    pipeline as step_8_pipeline,
 )
 from cts1_mo_tools.plural import plural
 
@@ -89,7 +89,7 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
-DEFAULT_DATA_DIR = step_6_pipeline.DEFAULT_DATA_DIR
+DEFAULT_DATA_DIR = step_8_pipeline.DEFAULT_DATA_DIR
 OUTPUT_FILENAME = "mpi_frames_cleaned.parquet"
 
 # The pixel columns this step adds, one per cleaning step, in order.
@@ -264,7 +264,7 @@ def reference_frames(
             collected_at_us=used["collected_at"].dt.timestamp("us").to_numpy(),
             temperature=(
                 used["board_temperature_c"].to_numpy()
-                * step_6_pipeline.BOARD_TEMPERATURE_COUNTS_PER_C
+                * step_8_pipeline.BOARD_TEMPERATURE_COUNTS_PER_C
             ),
             integration_period=used["integration_period"].to_numpy().astype(np.int64),
         ),
@@ -397,15 +397,15 @@ def _write_parquet_atomic(df: pl.DataFrame, path: Path) -> None:
 
 
 def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
-    """Recompute `mpi_frames_cleaned.parquet` from step 6's output.
+    """Recompute `mpi_frames_cleaned.parquet` from step 8's output.
 
-    Reads `mpi_frames.parquet` from `data_dir` (where step 6 writes it) and
+    Reads `mpi_frames.parquet` from `data_dir` (where step 8 writes it) and
     writes the result back into the same directory -- parquet-in-parquet-out,
     no database involved.
     """
-    frames_path = data_dir / step_6_pipeline.OUTPUT_FILENAME
+    frames_path = data_dir / step_8_pipeline.OUTPUT_FILENAME
     if not frames_path.exists():
-        msg = f"{frames_path} not found -- run step_6 first."
+        msg = f"{frames_path} not found -- run step_8 first."
         raise FileNotFoundError(msg)
     logger.info(f"Reading {frames_path}")
     result = add_cleaned_pixels(pl.read_parquet(frames_path))

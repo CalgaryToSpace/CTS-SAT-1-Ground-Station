@@ -49,14 +49,14 @@ from nicegui import app, run, ui
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
+from cts1_mo_tools.cts1_processing_pipeline.step_6_list_satellite_files import (
+    pipeline as step_6_pipeline,
+)
 from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
     cleaning as step_9_cleaning,
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
     night_reference as step_9_night_reference,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files import (
-    pipeline as step_10_pipeline,
 )
 from cts1_mo_tools.plural import plural
 
@@ -763,7 +763,7 @@ def _file_link(row: dict[str, Any]) -> None:
     # Imported here: `downlinked_files_page` imports this module.
     from .downlinked_files_page import file_page_url  # noqa: PLC0415
 
-    path = row.get("analysis_file") and step_10_pipeline.normalize_path(
+    path = row.get("analysis_file") and step_6_pipeline.normalize_path(
         row["analysis_file"]
     )
     if path:
@@ -1494,7 +1494,7 @@ class _MpiStripView:
             if not rows:
                 ui.markdown(
                     "No MPI collections yet -- run the pipeline (`step_1` to "
-                    "`step_3`, then `step_6` through `step_9`) first."
+                    "`step_3`, then `step_8` through `step_9`) first."
                 ).classes("text-caption text-grey p-2")
             for key, row in self._rows_by_key.items():
                 # NiceGUI passes the click event first; the key's bound after.

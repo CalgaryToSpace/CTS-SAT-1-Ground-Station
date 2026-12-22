@@ -1,8 +1,8 @@
-"""The "Satellite Events" page: every TX outage (step 12), then every OBC
+"""The "Satellite Events" page: every TX outage (step 11), then every OBC
 reboot, EPS reboot, and uplinked-commands event detected from beacon
 counters (step 4), newest first -- see `satellite_events` for the data layer
 and `step_4_detect_satellite_events.pipeline`/
-`step_12_detect_tx_outages.pipeline` for the detection logic itself.
+`step_11_detect_tx_outages.pipeline` for the detection logic itself.
 """
 
 # pyright: standard
@@ -174,7 +174,7 @@ def _tx_outages_table(outages: pl.DataFrame) -> None:
         ).classes("text-caption text-grey")
 
         if outages.is_empty():
-            ui.label("No TX outages detected (or step_12 hasn't run yet).").classes(
+            ui.label("No TX outages detected (or step_11 hasn't run yet).").classes(
                 "text-caption text-grey mt-2"
             )
             return

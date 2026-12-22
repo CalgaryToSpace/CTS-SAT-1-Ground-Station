@@ -1,12 +1,11 @@
-"""Step 14: archive GFZ's geomagnetic forecasts.
+"""Source step 3: archive GFZ's geomagnetic forecasts.
 
 GFZ Potsdam (CC BY 4.0) publishes an ensemble forecast of Kp, Hp30 and Hp60
 for the next 3 days, each new run replacing the last. This step keeps every
 run: on each daemon run it fetches the three files and appends any run that
 differs from the last one archived for its index. `score_forecasts` then
 compares the archived forecasts with what was observed, for the Space Weather
-page. Like steps 0, 7 and 13, a sourcing step: it doesn't depend on any
-other step.
+page. Like the other source steps, it doesn't depend on any other step.
 
 A failed fetch skips that index and only logs a warning.
 """
@@ -36,15 +35,15 @@ import polars as pl
 import requests
 from loguru import logger
 
-from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
-    pipeline as step_7_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
+    pipeline as source_step_1_pipeline,
 )
 from cts1_mo_tools.plural import plural
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-DEFAULT_DATA_DIR = step_7_pipeline.DEFAULT_DATA_DIR
+DEFAULT_DATA_DIR = source_step_1_pipeline.DEFAULT_DATA_DIR
 OUTPUT_FILENAME: Final = "geomag_forecasts.parquet"
 
 INDICES: Final = ("Kp", "Hp30", "Hp60")

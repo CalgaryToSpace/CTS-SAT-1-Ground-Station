@@ -2,7 +2,7 @@
 geomagnetic indices Kp (3-hourly), Hp30 and Hp60 (half-hourly, hourly), all
 from GFZ Potsdam (CC BY 4.0): history from `kp.gfz.de`'s JSON API, forecasts
 from GFZ's SWIFT-driven forecast products, both fetched when the page loads.
-Below them, how good past forecasts were: step 14's archive of every
+Below them, how good past forecasts were: source step 3's archive of every
 forecast run, scored against what was then observed.
 """
 
@@ -31,15 +31,15 @@ from cachetools import TTLCache, cached
 from loguru import logger
 from nicegui import run, ui
 
-from cts1_mo_tools.cts1_processing_pipeline.step_14_archive_geomag_forecasts import (
-    pipeline as step_14_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.source_step_3_archive_geomag_forecasts import (  # noqa: E501
+    pipeline as source_step_3_pipeline,
 )
 
 from .layout import page_shell
 
 SPACE_WEATHER_PATH: Final = "/space-weather"
 
-INDICES: Final = step_14_pipeline.INDICES
+INDICES: Final = source_step_3_pipeline.INDICES
 HISTORY_DAYS: Final = 7
 _FORECAST_INFO_URL: Final = "https://spaceweather.gfz.de/products-data/observatory-based-geomagnetic-forecasts/forecasting-global-kp-and-hpo-indices"
 # Shown above each index's chart.
@@ -88,13 +88,13 @@ def _load_index(index: str) -> _Loaded:
     now = datetime.now(UTC)
     history = forecast = None
     try:
-        history = step_14_pipeline.fetch_history(
+        history = source_step_3_pipeline.fetch_history(
             index, now - timedelta(days=HISTORY_DAYS), now
         )
     except _FETCH_ERRORS:
         logger.exception(f"Fetching {index} history failed")
     try:
-        forecast = step_14_pipeline.fetch_forecast(index)
+        forecast = source_step_3_pipeline.fetch_forecast(index)
     except _FETCH_ERRORS:
         logger.exception(f"Fetching {index} forecast failed")
     return history, forecast
@@ -110,9 +110,9 @@ class _Skill:
 
 @cached(TTLCache(maxsize=2, ttl=_CACHE_TTL_SECONDS), lock=threading.Lock())
 def _load_skill(data_dir: Path) -> _Skill | None:
-    """Step 14's archive scored against observed values; None if there's
+    """Source step 3's archive scored against observed values; None if there's
     nothing archived yet."""
-    path = data_dir / step_14_pipeline.OUTPUT_FILENAME
+    path = data_dir / source_step_3_pipeline.OUTPUT_FILENAME
     if not path.exists():
         return None
     archive = pl.read_parquet(path)
@@ -126,7 +126,7 @@ def _load_skill(data_dir: Path) -> _Skill | None:
         if not isinstance(start, datetime) or start > now:
             continue
         try:
-            history = step_14_pipeline.fetch_history(index, start, now)
+            history = source_step_3_pipeline.fetch_history(index, start, now)
         except _FETCH_ERRORS:
             logger.exception(f"Fetching {index} history for scoring failed")
             unobserved.append(index)
@@ -140,7 +140,7 @@ def _load_skill(data_dir: Path) -> _Skill | None:
     since = archive["fetched_at"].min()
     assert isinstance(since, datetime)
     return _Skill(
-        scores=step_14_pipeline.score_forecasts(archive, observed_df),
+        scores=source_step_3_pipeline.score_forecasts(archive, observed_df),
         runs=archive.select("index", "fetched_at").n_unique(),
         since=since,
         unobserved=tuple(unobserved),
@@ -288,7 +288,8 @@ def skill_chart_option(
             "nameLocation": "middle",
             "nameGap": 25,
             "data": [
-                f"{lead}-{lead + step_14_pipeline.LEAD_BIN_HOURS}" for lead in leads
+                f"{lead}-{lead + source_step_3_pipeline.LEAD_BIN_HOURS}"
+                for lead in leads
             ],
         },
         "yAxis": {"type": "value", "min": 0, **({"max": 100} if percent else {})},
@@ -314,7 +315,7 @@ def _skill_section(skill: _Skill | None) -> None:
     ui.label("Forecast Skill").classes("text-lg font-bold mt-4")
     if skill is None or skill.scores.is_empty():
         ui.label(
-            "Nothing to score yet: step 14 of the pipeline archives each new GFZ"
+            "Nothing to score yet: source step 3 of the pipeline archives each new GFZ"
             " forecast run, and scores appear here once their forecast times have"
             " passed."
             + (f" {skill.runs} runs archived so far." if skill is not None else "")
@@ -323,7 +324,7 @@ def _skill_section(skill: _Skill | None) -> None:
     ui.label(
         f"{skill.runs} forecast runs archived since {skill.since:%Y-%m-%d %H:%M} UTC,"
         " each scored against what was then observed, by how far ahead it was"
-        f" made ({step_14_pipeline.LEAD_BIN_HOURS}-hour bins). Bias above 0 means"
+        f" made ({source_step_3_pipeline.LEAD_BIN_HOURS}-hour bins). Bias above 0 means"
         " the median forecast ran high. Until weeks of runs build up, the longer"
         " leads rest on few points."
     ).classes("text-caption")
@@ -362,7 +363,7 @@ def build_space_weather_page(data_dir: Path) -> None:
             ui.spinner(size="lg")
         elif "error" in state:
             ui.label("Forecast Skill").classes("text-lg font-bold mt-4")
-            ui.label("Couldn't read step 14's forecast archive.").classes(
+            ui.label("Couldn't read source step 3's forecast archive.").classes(
                 "text-negative"
             )
         else:

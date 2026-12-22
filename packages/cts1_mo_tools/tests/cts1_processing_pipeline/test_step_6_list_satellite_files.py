@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import polars as pl
-from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files.pipeline import (  # noqa: E501
+from cts1_mo_tools.cts1_processing_pipeline.step_6_list_satellite_files.pipeline import (  # noqa: E501
     ListingStatus,
     MentionSource,
     extract_file_mentions,
