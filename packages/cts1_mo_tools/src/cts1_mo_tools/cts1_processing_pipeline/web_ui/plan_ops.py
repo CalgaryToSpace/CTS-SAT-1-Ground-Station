@@ -1019,7 +1019,8 @@ def with_info(rows: list[list[str]], info: list[list[str]]) -> list[list[str]]:
 
 def to_xlsx(rows: list[list[str]], info: list[list[str]] | None = None) -> bytes:
     """An .xlsx of `rows` (the first one a bold header), in a monospaced font,
-    under `info`'s key-value rows (keys bold) and a blank row, if any."""
+    under `info`'s key-value rows (keys bold, values merged across the table's
+    columns) and a blank row, if any."""
     return to_xlsx_sheets({"Plan": (rows, info or [])})
 
 
@@ -1046,10 +1047,24 @@ def _fill_sheet(sheet: Any, rows: list[list[str]], info: list[list[str]]) -> Non
             cell.font = Font(name="Consolas", bold=bold)
             if r <= len(info):  # Multi-line notes, on their lines.
                 cell.alignment = Alignment(wrap_text=True, vertical="top")
-    for i, column in enumerate(zip(*rows, strict=True), start=1):
-        width = min(max(len(v) for v in column) + 2, 100)
+    widths = [
+        min(max(len(v) for v in column) + 2, 100) for column in zip(*rows, strict=True)
+    ]
+    for i, width in enumerate(widths, start=1):
         sheet.column_dimensions[get_column_letter(i)].width = width
-    sheet.freeze_panes = f"A{header_row + 1}"
+    # Each info value across the table's width, so long notes wrap wide.
+    last = len(widths)
+    for r, (_, *value) in enumerate(info, start=1):
+        if last <= 2 or not value:  # noqa: PLR2004 -- key + one value column
+            continue
+        sheet.merge_cells(start_row=r, start_column=2, end_row=r, end_column=last)
+        # Excel doesn't fit a merged cell's row height to its text: set it.
+        chars = sum(widths[1:])
+        lines = sum(
+            max(1, math.ceil(len(line) / chars)) for line in value[0].splitlines()
+        )
+        if lines > 1:
+            sheet.row_dimensions[r].height = 15 * lines
 
 
 # ---------------------------------------------------------------------
@@ -1067,14 +1082,16 @@ DEFAULT_CHUNK_BYTES: Final = 30_000
 DOWNLINK_BYTES_PER_SEC: Final = 750
 """Bulk downlink rate."""
 
-DOWNLINK_OVERHEAD_SEC: Final = 5
+DOWNLINK_OVERHEAD_SEC: Final = 10
 """Each downlink's time on top of sending its bytes (running the command,
-its response)."""
+its response), unless reconfigured."""
 
 
-def downlink_interval_sec(length: int) -> int:
+def downlink_interval_sec(
+    length: int, overhead_sec: int = DOWNLINK_OVERHEAD_SEC
+) -> int:
     """How long a downlink of `length` bytes takes: when it can be repeated."""
-    return math.ceil(length / DOWNLINK_BYTES_PER_SEC) + DOWNLINK_OVERHEAD_SEC
+    return math.ceil(length / DOWNLINK_BYTES_PER_SEC) + overhead_sec
 
 
 CAMERA_SETUP_COMMAND: Final = "CTS1+camera_setup()"
@@ -1136,6 +1153,11 @@ def load_incomplete_files(data_dir: Path) -> pl.DataFrame:
 
 PLANNED: Final = "planned"
 """`listing_status` of a file an agenda made, that no response has mentioned."""
+PLANNED_JPG_BYTES: Final = {"n": 15_000}
+"""A planned camera .jpg's size guess, by its capture mode: night shots are
+mostly dark, so compress small."""
+PLANNED_JPG_DEFAULT_BYTES: Final = 50_000
+"""Other modes' (day, twilight)."""
 PLANNED_FILE_MAX_AGE: Final = timedelta(days=7)
 """Older planned files are left to listings to find."""
 
@@ -1146,8 +1168,9 @@ def load_planned_files(
     """Files the plan's MPI recordings and camera captures (`commands`, as
     `PlanOpsStore.list_commands` gives them) make -- only those made in the
     `PLANNED_FILE_MAX_AGE` before `now`, if given -- that step 11 doesn't know
-    of yet; as `load_incomplete_files` gives files, sized like the median known
-    file of the same extension.
+    of yet; as `load_incomplete_files` gives files. A capture's .jpg is sized
+    by its mode (`PLANNED_JPG_BYTES`), any other like the median known file of
+    the same extension.
     """
     path = data_dir / step_11_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
     known = (
@@ -1169,7 +1192,7 @@ def load_planned_files(
         .iter_rows()
     )
     seen = set(known["file_path"])
-    paths: dict[str, None] = {}  # Ordered, deduplicated.
+    paths: dict[str, int | None] = {}  # Ordered, deduplicated: its size guess.
     for c in commands:
         name = mpi_ops.filename_arg(c["telecommand"])
         at = c["tsexec_start"] or c["uplink_aos"]  # "" = as soon as uplinked.
@@ -1179,13 +1202,22 @@ def load_planned_files(
             now is None
             or (at and now - PLANNED_FILE_MAX_AGE <= parse_stored_time(at) <= now)
         ):
-            paths[path_] = None
+            cmd = c["telecommand"]
+            paths[path_] = (
+                PLANNED_JPG_BYTES.get(cmd.rstrip(")")[-1], PLANNED_JPG_DEFAULT_BYTES)
+                if path_.endswith(".jpg")
+                and cmd.startswith(mpi_ops.CAMERA_CAPTURE_PREFIXES)
+                else None
+            )
     return pl.DataFrame(
-        {"file_path": list(paths)}, schema={"file_path": pl.String}
+        {"file_path": list(paths), "guess": list(paths.values())},
+        schema={"file_path": pl.String, "guess": pl.Int64},
     ).select(
         "file_path",
         *(
-            pl.coalesce(ext.replace_strict(sizes, default=None), DEFAULT_CHUNK_BYTES)
+            pl.coalesce(
+                "guess", ext.replace_strict(sizes, default=None), DEFAULT_CHUNK_BYTES
+            )
             .cast(pl.Int64)
             .alias(c)
             for c in ("file_size", "byte_length", "missing_bytes")
@@ -1302,6 +1334,57 @@ def downlink_targets(
                 for target in missing_chunk_targets(pl.DataFrame([row]), chunk_bytes)
             )
     return targets
+
+
+DELETE_FILE_COMMAND: Final = "CTS1+fs_delete_file({path})"
+
+
+def load_deletable_files(
+    data_dir: Path, commands: Iterable[dict[str, Any]]
+) -> pl.DataFrame:
+    """Step 11's files that are safe to delete from the satellite: every byte
+    downlinked and reassembled, and matching the satellite's SHA-256 -- but
+    ones most likely deleted already, or with an fs_delete_file in the plan
+    (`commands`); by path. Columns: file_path, file_size, last_downlinked_at.
+    """
+    path = data_dir / step_11_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
+    columns = ["file_path", "file_size", "last_downlinked_at"]
+    if not path.exists():
+        return pl.DataFrame(schema={k: _INCOMPLETE_FILES_SCHEMA[k] for k in columns})
+    planned = {
+        c["telecommand"].removeprefix("CTS1+fs_delete_file(").removesuffix(")")
+        for c in commands
+        if str(c["telecommand"] or "").startswith("CTS1+fs_delete_file(")
+    }
+    return (
+        pl.read_parquet(
+            path, columns=[*columns, "is_complete", "sha256_verified", "listing_status"]
+        )
+        .filter(
+            pl.col("file_path").is_not_null(),
+            pl.col("is_complete"),  # A null (unknown) drops the file too.
+            pl.col("sha256_verified"),
+            pl.col("listing_status").ne_missing(
+                step_10_pipeline.ListingStatus.NOT_IN_LATEST_LISTING
+            ),
+            ~pl.col("file_path").is_in(list(planned)),
+        )
+        .select(columns)
+        .sort("file_path")
+    )
+
+
+def delete_file_rows(paths: Iterable[str]) -> list[dict[str, Any]]:
+    """A Single row deleting each of `paths` (as `load_deletable_files`
+    gives them), run as soon as uplinked."""
+    return [
+        {
+            "mode": "Single",
+            "telecommand": DELETE_FILE_COMMAND.format(path=p),
+            "notes": f"Delete {p}: downlinked whole, SHA-256 verified",
+        }
+        for p in paths
+    ]
 
 
 LIST_DIRECTORY_COMMAND: Final = "CTS1+fs_list_directory_json({path},{offset},{count})"
@@ -1485,14 +1568,16 @@ def satnogs_window_rows(
 
 
 def satnogs_downlink_rows(
-    windows: list[tuple[datetime, datetime, str]], target: str
+    windows: list[tuple[datetime, datetime, str]],
+    target: str,
+    overhead_sec: int = DOWNLINK_OVERHEAD_SEC,
 ) -> list[dict[str, Any]]:
     """`satnogs_window_rows`, each downlinking `target` ("<path>;<start>;
     <length>") over and over (for SatNOGS's lossy reception), as often as
     `downlink_interval_sec` lets one downlink finish before the next.
     """
     length = int(target.rsplit(";", 1)[1])
-    interval = f"{downlink_interval_sec(length)} sec"
+    interval = f"{downlink_interval_sec(length, overhead_sec)} sec"
     return [
         row
         | {
@@ -1613,6 +1698,7 @@ def downlink_all_rows(  # noqa: PLR0913
     min_repeats: int = 3,
     max_repeats: int = 10,
     made_at: dict[str, datetime] | None = None,
+    overhead_sec: int = DOWNLINK_OVERHEAD_SEC,
 ) -> list[dict[str, Any]]:
     """An Interval row per bulk downlink `(target, bytes it sends)`, as
     `downlink_targets` gives them, between `start` and `end`, `gap_sec`
@@ -1626,7 +1712,8 @@ def downlink_all_rows(  # noqa: PLR0913
     one pass outlasts every stretch of `min_stations` listening throughout is
     started just once, in its turn, and gets however far it gets. A target's
     file in `made_at` (by path, as `file_made_times` gives them) is only
-    downlinked once it's made. In time order.
+    downlinked once it's made. Repeats `downlink_interval_sec` apart, with
+    `overhead_sec`. In time order.
     """
     made_at = made_at or {}
     events = sorted({_ceil_second(t) for _, a, b in schedule for t in (a, b)})
@@ -1675,7 +1762,7 @@ def downlink_all_rows(  # noqa: PLR0913
             for target, length in queue if len(listening) >= min_stations else []:
                 if made_at.get(target.split(";", 1)[0], t) > t:
                     continue  # Not made yet.
-                interval = downlink_interval_sec(length)
+                interval = downlink_interval_sec(length, overhead_sec)
                 too_long = interval > longest_sec  # Never fully heard: start once.
                 # shortcut: repeats are for the stations listening at the start,
                 # some of whom may stop sooner; fine while min_stations is high.
@@ -1750,6 +1837,11 @@ the camera on while more captures are pending, so only a pass's first needs a
 camera_setup; v2 turns it off after each."""
 
 
+MIN_SUN_TRACKING_SEC: Final = 20 * 60
+"""Sun tracking (mode 6) at least this long before point tracking (mode 7)
+again (ADCS mode 6-7 hysteresis): photo passes closer stay one, tracking."""
+
+
 @dataclass(frozen=True, slots=True)
 class _Timing:
     setup_lead_sec: float = 10
@@ -1760,18 +1852,37 @@ class _Timing:
     """Tracking mode -> first capture (its target 5 s before that)."""
     min_gap_sec: float = 5
     """Between any two commands."""
+    min_sun_tracking_sec: float = MIN_SUN_TRACKING_SEC
 
 
-def _tracking_pass_rows(
+def _starts_new_pass(
+    prev: datetime,
+    at: datetime,
+    sunlit_after: Callable[[datetime], datetime],
+    timing: _Timing,
+) -> bool:
+    """Whether a capture `at` gets its own tracking pass after one at `prev`
+    (else it joins that pass): only if sun tracking, from out of eclipse
+    after `prev`, would last `timing.min_sun_tracking_sec` before its
+    tracking mode, as `_tracking_pass_rows` times them."""
+    s = timedelta(seconds=1)
+    sun_at = sunlit_after(prev + timing.setup_lead_sec * s)
+    return at - timing.mode_lead_sec * s >= sun_at + timing.min_sun_tracking_sec * s
+
+
+def _tracking_pass_rows(  # noqa: PLR0913
     captures: list[_Capture],
     sunlit_after: Callable[[datetime], datetime],
     timing: _Timing,
     filename_format: str = CAMERA_FILENAME_FORMAT,
     capture_blob: str = "camera_capture_v3",
+    *,
+    camera_setup: bool = True,
 ) -> list[dict[str, Any]]:
     """One pass of tracked photos: the first target, tracking mode, then a
     setup and capture each (each next target just after the capture before;
-    with `capture_blob` v3, a setup before the first capture only), and sun
+    with `capture_blob` v3, a setup before the first capture only, or none
+    without `camera_setup`: v3 sets the camera up itself), and sun
     tracking again once `sunlit_after` the last capture's setup lead."""
     s = timedelta(seconds=1)
     if capture_blob not in CAMERA_CAPTURE_BLOBS:
@@ -1796,7 +1907,7 @@ def _tracking_pass_rows(
                 )
             )
         location = c.at.strftime(filename_format)
-        if i == 0 or setup_each:
+        if setup_each or (i == 0 and camera_setup):
             rows.append(
                 (
                     c.at - timing.setup_lead_sec * s,
@@ -1943,6 +2054,7 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
     setup_lead_sec: float = 10,
     daily_folders: bool = False,
     capture_blob: str = "camera_capture_v3",
+    camera_setup: bool = True,
 ) -> list[dict[str, Any]]:
     """Tracked photos of the aurora/STEVE right under the satellite: on each
     nighttime crossing of `regions` (as `cts1_plan_mpi_ops` defines them; night
@@ -1950,8 +2062,9 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
     `every_sec` while inside, each aimed at the sub-satellite point at its
     region's emission height (`pointing.EMISSION_HEIGHT_KM`), its camera setup
     `setup_lead_sec` before it (with `capture_blob` v3, before a pass's first
-    only). Crossings under `merge_gap_sec` apart, or in the same eclipse, are
-    one pass. With `daily_folders`, photos go in a new folder per UTC day
+    only, and only with `camera_setup`). Crossings under `merge_gap_sec` apart,
+    or too soon for sun tracking between (`_starts_new_pass`), are one pass.
+    With `daily_folders`, photos go in a new folder per UTC day
     (`_add_make_directory_rows` makes it).
 
     Raises:
@@ -1995,19 +2108,15 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
                     ia : ib + 1
                 ].all():
                     crossings.append((a, b, region.name))
-    # One pass per stay in eclipse: a crossing under `merge_gap_sec` after
-    # another, or before sun tracking would resume after it, joins its pass
-    # (else its tracking mode would come before the last pass's sun tracking).
+    # A crossing under `merge_gap_sec` after another, or too soon for sun
+    # tracking in between (`_starts_new_pass`), joins its pass.
     sunlit_after = _sunlit_after(tle, times, eph)
     lead = timedelta(seconds=timing.mode_lead_sec + timing.min_gap_sec)
     passes: list[list[tuple[datetime, datetime, str]]] = []
     for c in sorted(crossings):
         if passes and (
             (c[0] - passes[-1][-1][1]).total_seconds() <= merge_gap_sec
-            or c[0] - lead
-            <= sunlit_after(
-                passes[-1][-1][1] + timedelta(seconds=timing.setup_lead_sec)
-            )
+            or not _starts_new_pass(passes[-1][-1][1], c[0], sunlit_after, timing)
         ):
             passes[-1].append(c)
         else:
@@ -2047,7 +2156,12 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
         if captures:
             rows.extend(
                 _tracking_pass_rows(
-                    captures, sunlit_after, timing, filename_format, capture_blob
+                    captures,
+                    sunlit_after,
+                    timing,
+                    filename_format,
+                    capture_blob,
+                    camera_setup=camera_setup,
                 )
             )
     rows.sort(key=lambda r: r["tsexec_start"])
@@ -2101,6 +2215,7 @@ def place_photo_rows(  # noqa: C901, PLR0913
     setup_lead_sec: float = 10,
     daily_folders: bool = False,
     capture_blob: str = "camera_capture_v3",
+    camera_setup: bool = True,
     problems: list[str] | None = None,
     details: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
@@ -2109,7 +2224,7 @@ def place_photo_rows(  # noqa: C901, PLR0913
     back after passing), in the order
     given: each planned (as `_place_photo_rows`) from after the one before's
     last command. With
-    `daily_folders` and `capture_blob`, as `region_photo_rows`. With
+    `daily_folders`, `capture_blob` and `camera_setup`, as `region_photo_rows`. With
     `problems`, it gets one
     entry per place: why it can't be planned ("" if it was), and those are
     skipped instead of raising. With `details`, it gets one dict per place:
@@ -2134,16 +2249,12 @@ def place_photo_rows(  # noqa: C901, PLR0913
     filename_format = (
         CAMERA_DAILY_FILENAME_FORMAT if daily_folders else CAMERA_FILENAME_FORMAT
     )
-    rows: list[dict[str, Any]] = []
+    sunlit_after = _sunlit_after(tle, *_ephemeris(tle, start, end, magnetic=False))
+    passes: list[list[_Capture]] = []
+    after = start
     for lat, lon, height, look_angle_deg in places:
-        after = (
-            parse_stored_time(rows[-1]["tsexec_start"])
-            + timedelta(seconds=timing.min_gap_sec)
-            if rows
-            else start
-        )
         try:
-            place_rows, info = _place_photo_rows(
+            capture, info = _place_photo_rows(
                 tle,
                 after,
                 end,
@@ -2153,8 +2264,6 @@ def place_photo_rows(  # noqa: C901, PLR0913
                 look_angle_deg=look_angle_deg,
                 tolerance_deg=tolerance_deg,
                 timing=timing,
-                filename_format=filename_format,
-                capture_blob=capture_blob,
             )
         except ValueError as exc:
             msg = f"({lat:g}, {lon:g}): {exc}"
@@ -2170,11 +2279,31 @@ def place_photo_rows(  # noqa: C901, PLR0913
                 raise ValueError(msg) from exc
             problems.append(msg)
         else:
-            rows += place_rows
+            # Several in one pass when sun tracking between would be too short.
+            if passes and not _starts_new_pass(
+                passes[-1][-1].at, capture.at, sunlit_after, timing
+            ):
+                passes[-1].append(capture)
+            else:
+                passes.append([capture])
+            # The next's target, then its tracking lead (`_place_photo_rows`).
+            after = capture.at + timedelta(seconds=timing.retarget_after_sec)
             if problems is not None:
                 problems.append("")
         if details is not None:
             details.append(info)
+    rows = [
+        r
+        for captures in passes
+        for r in _tracking_pass_rows(
+            captures,
+            sunlit_after,
+            timing,
+            filename_format,
+            capture_blob,
+            camera_setup=camera_setup,
+        )
+    ]
     if daily_folders:
         rows = _add_make_directory_rows(rows, timing.min_gap_sec)
     _check_tracking_rows(rows, timing.min_gap_sec)
@@ -2222,17 +2351,15 @@ def _place_photo_rows(  # noqa: PLR0913
     look_angle_deg: float,
     tolerance_deg: float,
     timing: _Timing,
-    filename_format: str,
-    capture_blob: str,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+) -> tuple[_Capture, dict[str, Any]]:
     """A tracked photo of a place (geodetic, `height_m` above the ellipsoid)
     seen `look_angle_deg` off nadir -- larger shows more of Earth's curve, up
     to the horizon (~68 deg), past which there's space. On the first pass
     between `start` and `end` that gets within `tolerance_deg` of it (as the
     satellite approaches; if negative, as it recedes, looking back), else the
-    pass that gets closest. Point tracking
-    starts `timing.mode_lead_sec` before the capture. With its
-    `place_photo_rows` details.
+    pass that gets closest, at least `timing.mode_lead_sec` (point tracking or
+    settling on a new target) and `min_gap_sec` (its target first) after
+    `start`. With its `place_photo_rows` details.
 
     Raises:
         ValueError: If the satellite never sees the place in that time.
@@ -2282,9 +2409,7 @@ def _place_photo_rows(  # noqa: PLR0913
             f"{_LIGHTING_NAMES[_camera_mode(sun_el)]} (Sun {sun_el:.0f}°)"
         ),
     )
-    return _tracking_pass_rows(
-        [capture], _sunlit_after(tle, times, eph), timing, filename_format, capture_blob
-    ), {
+    return capture, {
         # The whole pass: not cut short by `start` or the lead.
         "closest": _closest_approach(
             tle,

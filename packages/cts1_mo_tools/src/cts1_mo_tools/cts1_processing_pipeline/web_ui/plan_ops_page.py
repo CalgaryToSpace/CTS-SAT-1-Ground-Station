@@ -1140,10 +1140,29 @@ def _build_planner(  # noqa: C901, PLR0915
             [k in _unused_fields(c["mode"] or "") for k in plan_ops.TABLE_COLUMNS]
             for c in shown
         ]
+        # As the sheet shows them (none with Validate off): fields that won't
+        # build an agenda, and each row's Check warning (as a last column).
+        bad = [[False] * len(table[0])] + [
+            [k in c["bad"].split(",") for k in plan_ops.TABLE_COLUMNS] for c in shown
+        ]
+        if any(c["check"] for c in shown):
+            table = [[*table[0], "Check"]] + [
+                [*row, c["check"]] for row, c in zip(table[1:], shown, strict=True)
+            ]
+            unused = [[*row, False] for row in unused]
+            bad = [[*row, False] for row in bad]
         if len({row[0] for row in table[1:]}) <= 1:  # Its "Uplink pass" column.
             table = [row[1:] for row in table]
             unused = [row[1:] for row in unused]
-        args = orjson.dumps([table, unused, _info(), title, filename]).decode()
+            bad = [row[1:] for row in bad]
+        flagged = [False] + [bool(c["check"]) for c in shown]
+        aos = _selected_aos()
+        counts = plan_ops.agenda_counts_str(
+            shown, plan_ops.parse_stored_time(aos) if aos else None
+        )
+        args = orjson.dumps(
+            [table, unused, _info(), title, filename, bad, flagged, counts]
+        ).decode()
         error = await ui.run_javascript(f"return await planPng(...{args});")
         if error:
             ui.notify(f"Couldn't make the image ({error}).", type="negative")
@@ -1393,6 +1412,30 @@ def _capture_blob_select() -> ui.select:
         "v3 leaves the camera on while more captures are pending (and sets it up "
         "itself if it's off), so a pass needs one camera_setup. v2 turns it off "
         "after each capture."
+    )
+
+
+def _camera_setup_checkbox(blob: ui.select) -> ui.checkbox:
+    """Whether v3 photo passes get a camera_setup (v2 always does): off by
+    default, as v3 sets the camera up itself."""
+    return (
+        ui.checkbox("Include camera_setup() commands")
+        .bind_visibility_from(blob, "value", lambda v: v != "camera_capture_v2")
+        .tooltip("Before each pass's first capture, at Setup to capture.")
+    )
+
+
+def _overhead_number() -> ui.number:
+    """Each downlink's time on top of sending its bytes."""
+    return ui.number(
+        "Pause between repeats (s)",
+        value=plan_ops.DOWNLINK_OVERHEAD_SEC,
+        min=0,
+        precision=0,
+    ).tooltip(
+        "Added to each downlink's bytes / "
+        f"{plan_ops.DOWNLINK_BYTES_PER_SEC} B/s (running the command, its "
+        "response): the interval it's repeated at."
     )
 
 
@@ -1841,6 +1884,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             region_photo_tab = ui.tab("Photos of Aurora/STEVE")
             place_photo_tab = ui.tab("Photo of a place")
             list_dirs_tab = ui.tab("List directories")
+            delete_tab = ui.tab("Delete downlinked files")
         with ui.tab_panels(tabs, value=recipe_tab).classes("w-full") as panels:
             with ui.tab_panel(recipe_tab):
                 ui.label(
@@ -1909,15 +1953,18 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 ui.label(
                     "Downlinks one chunk over and over during every SatNOGS "
                     "window in the time range, every chunk length / "
-                    f"{plan_ops.DOWNLINK_BYTES_PER_SEC} B/s."
+                    f"{plan_ops.DOWNLINK_BYTES_PER_SEC} B/s + the pause between "
+                    "repeats."
                 ).classes("text-sm")
-                chunk_bytes = ui.number(
-                    "Chunk size (B)",
-                    value=plan_ops.DEFAULT_CHUNK_BYTES,
-                    min=1,
-                    step=1000,
-                    precision=0,
-                )
+                with ui.row().classes("w-full gap-4 no-wrap"):
+                    chunk_bytes = ui.number(
+                        "Chunk size (B)",
+                        value=plan_ops.DEFAULT_CHUNK_BYTES,
+                        min=1,
+                        step=1000,
+                        precision=0,
+                    )
+                    chunk_overhead = _overhead_number()
                 # Type part of a path to filter the list.
                 chunk = ui.select({}, label="Missing chunk", with_input=True).classes(
                     "w-full"
@@ -1978,6 +2025,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         min=0,
                         precision=0,
                     ).classes("flex-1")
+                    all_overhead = _overhead_number().classes("flex-1")
                 with ui.expansion("Station scores").classes("w-full"):
                     ui.label(
                         "Of the packets other stations heard during a "
@@ -2032,6 +2080,31 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 ).classes("w-full")
                 dirs_table.props("dense virtual-scroll").style("height: 20rem")
                 dirs_info = ui.label().classes("text-sm text-gray-600")
+            with ui.tab_panel(delete_tab):
+                ui.label(
+                    "Deletes each ticked file from the satellite, as soon as "
+                    "uplinked: files downlinked whole, reassembled and matching "
+                    "the satellite's SHA-256, still on it (by the latest "
+                    "listing) and not already being deleted in the plan."
+                ).classes("text-sm")
+                delete_paths = ui.input(
+                    "Paths containing (blank = all)", value="camera/"
+                ).classes("w-full")
+                delete_table = ui.table(
+                    columns=[
+                        {"name": k, "label": label, "field": k, "sortable": True}
+                        for k, label in (
+                            ("path", "File"),
+                            ("size", "Size (B)"),
+                            ("downlinked", "Last downlinked (UTC)"),
+                        )
+                    ],
+                    column_defaults={"align": "left"},
+                    rows=[],
+                    row_key="path",
+                    selection="multiple",
+                ).classes("w-full")
+                delete_table.props("dense virtual-scroll").style("height: 20rem")
             with ui.tab_panel(region_photo_tab):
                 ui.label(
                     "On each nighttime crossing of the regions (as the MPI ops "
@@ -2039,7 +2112,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     "the satellite and takes a photo every so often: target, point "
                     "tracking, then a camera setup before each capture, the next "
                     "target 15 s after it, and sun tracking again once out of "
-                    "eclipse. Aims at "
+                    "eclipse (or staying in point tracking, if sun tracking "
+                    f"would last under {plan_ops.MIN_SUN_TRACKING_SEC / 60:g} "
+                    "min). Aims at "
                     + ", ".join(
                         f"{plan_ops.REGION_LABELS[name]} {km:g} km up"
                         for name, km in pointing.EMISSION_HEIGHT_KM.items()
@@ -2082,12 +2157,15 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         "each of its first 3 photos"
                     )
                     photo_blob = _capture_blob_select()
+                    photo_setup = _camera_setup_checkbox(photo_blob)
             with ui.tab_panel(place_photo_tab):
                 ui.label(
                     "A tracked photo of each place, in order: on the first pass "
                     "(after the last place's) that sees it at about its forward "
                     "off-nadir angle on approach, or after passing if negative "
-                    "(else the closest)."
+                    "(else the closest). Places sun tracking would last under "
+                    f"{plan_ops.MIN_SUN_TRACKING_SEC / 60:g} min between share "
+                    "a point-tracking pass."
                 ).classes("text-sm")
                 with ui.row().classes("w-full gap-4 no-wrap"):
                     places = (
@@ -2095,8 +2173,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                             "Places: latitude, longitude[, height m] per line",
                             value="53.5, -113.5, 0",
                         )
-                        .classes("flex-1")
-                        .props("autogrow")
+                        # Collapses to one line until focused, like the pass notes.
+                        .classes("flex-1 pass-note")
+                        .props("dense autogrow rows=1")
                         .tooltip(
                             "Paste columns from a spreadsheet, or type; tabs, "
                             "commas or spaces between. Geodetic (WGS84, as on maps "
@@ -2136,6 +2215,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         "each of its first 3 photos"
                     )
                     place_blob = _capture_blob_select()
+                    place_setup = _camera_setup_checkbox(place_blob)
                 places_error = ui.label().classes(
                     "text-sm text-negative whitespace-pre-line"
                 )
@@ -2143,6 +2223,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     ui.table(columns=_PLACES_COLUMNS, rows=[], row_key="n")
                     .classes("w-full")
                     .props("dense flat bordered hide-bottom")
+                    # Max, so the header and below stay in view with many places.
+                    .style("max-height: 20rem")
                 )
                 place_table.add_slot("body-cell-brightness", _BRIGHTNESS_CELL_SLOT)
                 place_table.add_slot("body-cell-look", _LOOK_CELL_SLOT)
@@ -2269,6 +2351,11 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     shift_sec=plan_ops.offset_seconds(shift.value or ""),
                     tle_params=_tle_params,
                 )
+            if _on(delete_tab):
+                ticked = {r["path"] for r in delete_table.selected}
+                return plan_ops.delete_file_rows(
+                    r["path"] for r in delete_table.rows if r["path"] in ticked
+                )
             if _on(list_dirs_tab):
                 ticked = {r["path"] for r in dirs_table.selected}
                 return plan_ops.list_directory_rows(
@@ -2307,6 +2394,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     min_repeats=int(min_repeats.value or 1),
                     max_repeats=int(max_repeats.value or 1),
                     made_at=plan_ops.file_made_times(commands),
+                    overhead_sec=int(all_overhead.value or 0),
                 )
             if _on(windows_tab):
                 ticked = {r["start"] for r in windows_table.selected}
@@ -2321,7 +2409,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 if not chunk.value:
                     return []
                 return plan_ops.satnogs_downlink_rows(
-                    plan_ops.load_satnogs_windows(data_dir, start, end), chunk.value
+                    plan_ops.load_satnogs_windows(data_dir, start, end),
+                    chunk.value,
+                    int(chunk_overhead.value or 0),
                 )
             tle = overpasses.load_latest_tle(
                 data_dir, overpasses.DEFAULT_NORAD_ID
@@ -2339,6 +2429,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     setup_lead_sec=float(photo_setup_lead.value or 0),
                     daily_folders=photo_folder.value == "day",
                     capture_blob=photo_blob.value,
+                    camera_setup=bool(photo_setup.value),
                 )
             else:
                 if places_error.text:  # Not just the good lines.
@@ -2358,6 +2449,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     setup_lead_sec=float(place_setup_lead.value or 0),
                     daily_folders=place_folder.value == "day",
                     capture_blob=place_blob.value,
+                    camera_setup=bool(place_setup.value),
                     problems=problems,
                     details=details,
                 )
@@ -2419,6 +2511,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 )
             if _on(list_dirs_tab):
                 return f"🪄 List directories: {plural(len(rows), 'listing')}"
+            if _on(delete_tab):
+                return f"🪄 Delete downlinked files: {plural(len(rows), 'file')}"
             if _on(all_tab):
                 files_ = len({r["telecommand"] for r in rows})
                 where = f" in {all_paths.value}" if all_paths.value else ""
@@ -2454,6 +2548,23 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         for r in rows
                     )
                     text += f", taking {plural(pics, 'photo')}"
+                if (_on(downlink_tab) or _on(all_tab)) and rows:
+                    # Interval rows with absolute times: any AOS not after them
+                    # gives the same count.
+                    try:
+                        n = (
+                            plan_ops.agenda_tcmd_counts(
+                                [plan_ops.FIELD_DEFAULTS | r for r in rows],
+                                min(
+                                    plan_ops.parse_stored_time(r["tsexec_start"])
+                                    for r in rows
+                                ),
+                            ).exec
+                            - 1
+                        )  # Not the agenda's own first command.
+                        text += f", {plural(n, 'telecommand')} to execute"
+                    except ValueError:
+                        text += " (the agenda has an error)"
                 text += "."
             except Exception as exc:  # noqa: BLE001 -- show any failure to the operator
                 text = f"Can't populate: {exc}"
@@ -2545,6 +2656,29 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             dirs_table.selected = [r for r in dirs_table.rows if r["path"] in ticked]
             dirs_table.update()
 
+        deletable = plan_ops.load_deletable_files(data_dir, commands)
+
+        def _refresh_deletable() -> None:
+            """A row per deletable file under the filter, all ticked: a file
+            shown again by a filter change is ticked again too."""
+            delete_table.rows = [
+                {
+                    "path": r["file_path"],
+                    "size": f"{r['file_size']:,}" if r["file_size"] is not None else "",
+                    "downlinked": plan_ops.format_time(r["last_downlinked_at"])
+                    if r["last_downlinked_at"]
+                    else "",
+                }
+                for r in deletable.iter_rows(named=True)
+                if (delete_paths.value or "") in r["file_path"]
+            ]
+            delete_table.selected = list(delete_table.rows)
+            delete_table.update()
+
+        _refresh_deletable()
+        delete_paths.on_value_change(_refresh_deletable)
+        delete_paths.on_value_change(_count)
+        delete_table.on_select(_count)
         _refresh_dirs()
         dirs_table.selected = list(dirs_table.rows)  # All ticked at first.
         dirs_table.update()
@@ -2562,11 +2696,13 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             range_to,
             chunk_bytes,
             chunk,
+            chunk_overhead,
             all_paths,
             all_seen,
             all_week,
             all_agenda,
             all_chunk_bytes,
+            all_overhead,
             min_image_bytes,
             min_stations,
             gap_sec,
@@ -2579,10 +2715,12 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             night_sun,
             photo_folder,
             photo_blob,
+            photo_setup,
             place_mode_lead,
             place_setup_lead,
             place_folder,
             place_blob,
+            place_setup,
             list_page,
         ):
             element.on_value_change(_count)
@@ -2594,6 +2732,10 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             problems: list[str] = []  # Bad lines: the rest still fill the table.
             parsed = plan_ops.parse_places(places.value or "", problems)
             places_error.text = "\n".join(problems)
+            if hidden := (places.value or "").strip().count("\n"):
+                places.props(f'suffix="+{hidden} more"')
+            else:
+                places.props(remove="suffix")
             place_table.rows = [
                 {
                     "n": n,

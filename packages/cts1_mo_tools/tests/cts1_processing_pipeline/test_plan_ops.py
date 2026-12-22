@@ -366,6 +366,7 @@ def test_downlink_all_rows() -> None:
         at(9),
         min_stations=3,
         gap_sec=20,
+        overhead_sec=5,
     )
     assert [
         (
@@ -383,7 +384,14 @@ def test_downlink_all_rows() -> None:
     ]
     # "big" (3 x 40 s) no longer fits before 9 min, so "b" goes first.
     late = downlink_all_rows(
-        schedule, scores, targets, at(7), at(9), min_stations=3, gap_sec=20
+        schedule,
+        scores,
+        targets,
+        at(7),
+        at(9),
+        min_stations=3,
+        gap_sec=20,
+        overhead_sec=5,
     )
     assert [r["telecommand"].rsplit(",", 1)[1] for r in late] == [
         "a;0;0)",
@@ -392,7 +400,7 @@ def test_downlink_all_rows() -> None:
     # Poor stations get more repeats, and the first file goes when the most
     # are listening; too few stations, no rows.
     (poor, *_) = downlink_all_rows(
-        schedule, {}, targets, at(0), at(10), min_stations=2, gap_sec=20
+        schedule, {}, targets, at(0), at(10), min_stations=2, gap_sec=20, overhead_sec=5
     )
     assert (poor["tsexec_start"], poor["tsexec_end"]) == (  # 10 x 15 s
         "2026-10-25 17:12:00",
@@ -400,7 +408,14 @@ def test_downlink_all_rows() -> None:
     )
     assert "notes" not in poor
     assert not downlink_all_rows(
-        schedule, scores, targets, at(0), at(10), min_stations=4, gap_sec=20
+        schedule,
+        scores,
+        targets,
+        at(0),
+        at(10),
+        min_stations=4,
+        gap_sec=20,
+        overhead_sec=5,
     )
 
 
@@ -431,6 +446,7 @@ def test_downlink_all_rows_waits_for_files_to_be_made() -> None:
         at(30),
         min_stations=1,
         gap_sec=0,
+        overhead_sec=5,
         min_repeats=1,
         max_repeats=1,
         made_at=made,
@@ -483,7 +499,14 @@ def test_downlink_all_rows_fills_best_listening_first() -> None:
     scores = {1: 0.2, 2: 0.2} | dict.fromkeys(range(10, 20), 0.9)
     targets = [("first;0;0", 750), ("second;0;0", 750), ("third;0;0", 750)]
     rows = downlink_all_rows(
-        schedule, scores, targets, at(0), at(30), min_stations=2, gap_sec=20
+        schedule,
+        scores,
+        targets,
+        at(0),
+        at(30),
+        min_stations=2,
+        gap_sec=20,
+        overhead_sec=5,
     )
     # 3 x 6 s each, 20 s apart: two fit in the good minute, the third doesn't.
     assert [(r["tsexec_start"], r["telecommand"].rsplit(",", 1)[1]) for r in rows] == [
@@ -501,7 +524,7 @@ def test_downlink_all_rows_starts_too_long_once() -> None:
     schedule = [(s, at(0), at(1)) for s in range(3)]
     targets = [("huge;0;100000", 100_000), ("small;0;0", 750)]
     rows = downlink_all_rows(
-        schedule, {}, targets, at(0), at(30), min_stations=3, gap_sec=20
+        schedule, {}, targets, at(0), at(30), min_stations=3, gap_sec=20, overhead_sec=5
     )
     # "huge" started once, in its turn, however far it gets; "small" then no
     # longer fits in the minute.
@@ -557,8 +580,8 @@ def test_satnogs_rows() -> None:
     assert {r["telecommand"] for r in rows} == {
         "CTS1+exec_blob_from_fs(blobs/bulk_downlink_start_v3.blob,0,x.mpi;468000;30000)"
     }
-    assert {r["interval"] for r in rows} == {"45 sec"}  # 30000 B / 750 B/s + 5 s
-    assert satnogs_downlink_rows(windows, "x;0;1000")[0]["interval"] == "7 sec"
+    assert {r["interval"] for r in rows} == {"50 sec"}  # 30000 B / 750 B/s + 10 s
+    assert satnogs_downlink_rows(windows, "x;0;1000", 5)[0]["interval"] == "7 sec"
 
 
 def test_load_satnogs_windows(tmp_path: Path) -> None:
@@ -610,7 +633,8 @@ def _checked_tracking_rows(
     rows: list[dict[str, str]], *, setup_each: bool = False
 ) -> None:
     """A pass's first capture (`setup_each`: every capture) has its setup 10 s
-    before, and no other setups; mode 7 and 6 alternate."""
+    before, and no other setups; mode 7 and 6 alternate, with 20+ min of
+    sun tracking between (the ADCS mode 6-7 hysteresis)."""
     by_time = {r["tsexec_start"]: r["telecommand"] for r in rows}
     captures = [r for r in rows if "camera_capture" in r["telecommand"]]
     assert captures
@@ -628,6 +652,13 @@ def _checked_tracking_rows(
     assert n_setups == (len(captures) if setup_each else passes)
     modes = [r["telecommand"][-4] for r in rows if "control_mode" in r["telecommand"]]
     assert modes == ["7", "6"] * (len(modes) // 2)
+    mode_times = [
+        parse_stored_time(r["tsexec_start"])
+        for r in rows
+        if "control_mode" in r["telecommand"]
+    ]
+    for sun, tracking in zip(mode_times[1::2], mode_times[2::2], strict=False):
+        assert tracking - sun >= timedelta(minutes=20), (sun, tracking)
 
 
 def test_region_photo_rows() -> None:
@@ -670,6 +701,24 @@ def captures(rows: list[dict[str, str]]) -> list[dict[str, str]]:
 
 def passes(rows: list[dict[str, str]]) -> int:
     return sum("control_mode" in r["telecommand"] for r in rows) // 2
+
+
+def test_photo_rows_without_camera_setup() -> None:
+    """v3 can go without camera_setup (it sets the camera up itself); v2 can't."""
+    start, end = TLE_EPOCH, TLE_EPOCH + timedelta(hours=12)
+    tle = TLE.to_satkit()
+    rows = region_photo_rows(tle, start, end, camera_setup=False)
+    assert captures(rows)
+    assert not any(r["telecommand"] == "CTS1+camera_setup()" for r in rows)
+    v2 = region_photo_rows(
+        tle, start, end, capture_blob="camera_capture_v2", camera_setup=False
+    )
+    _checked_tracking_rows(v2, setup_each=True)
+    rows = place_photo_rows(
+        tle, start, end, places=[(53.5, -113.5, 0, 0)], camera_setup=False
+    )
+    assert len(captures(rows)) == 1
+    assert not any(r["telecommand"] == "CTS1+camera_setup()" for r in rows)
 
 
 def test_region_photo_rows_v2() -> None:
@@ -810,6 +859,20 @@ def test_place_photo_rows() -> None:
         )
 
 
+def test_starts_new_pass() -> None:
+    """A capture whose tracking mode would come under 20 min after sun
+    tracking resumes joins the pass before (ADCS mode 6-7 hysteresis)."""
+    prev = TLE_EPOCH
+    sun = prev + timedelta(minutes=10)  # Out of eclipse.
+    timing = plan_ops._Timing(mode_lead_sec=60)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+
+    def new(at: datetime) -> bool:
+        return plan_ops._starts_new_pass(prev, at, lambda _: sun, timing)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+
+    assert not new(sun + timedelta(minutes=20, seconds=59))
+    assert new(sun + timedelta(minutes=21))
+
+
 def test_place_photo_rows_several() -> None:
     start = TLE_EPOCH
     places = parse_places("53.5\t-113.5\n\n-33.9, 151.2, 50\n")
@@ -888,7 +951,10 @@ def test_table_exports() -> None:
     assert sheet["A4"].value == "Uplink pass"
     assert sheet["A4"].font.bold
     assert sheet["F5"].value == "CTS1+a(x;y)"
-    assert sheet.freeze_panes == "A5"
+    assert sheet.freeze_panes is None
+    # Info values span the table's columns; a 2-line note gets 2 lines' height.
+    assert {str(m) for m in sheet.merged_cells.ranges} == {"B1:J1", "B2:J2"}
+    assert sheet.row_dimensions[2].height == 30  # pyright: ignore[reportUnknownMemberType]
 
     book = openpyxl.load_workbook(
         io.BytesIO(
@@ -898,7 +964,7 @@ def test_table_exports() -> None:
     assert book.sheetnames == ["Later", "2026-12-13 0616Z"]
     assert book["Later"]["F2"].value == "CTS1+a(x;y)"
     assert book["2026-12-13 0616Z"]["F5"].value == "CTS1+a(x;y)"
-    assert book["2026-12-13 0616Z"].freeze_panes == "A5"
+    assert book["2026-12-13 0616Z"].freeze_panes is None
 
 
 def test_load_incomplete_files(tmp_path: Path) -> None:
@@ -926,6 +992,32 @@ def test_load_incomplete_files(tmp_path: Path) -> None:
     assert files["file_path"].to_list() == ["a", "never", "c/x.jpg", "c/y.img"]
 
 
+def test_load_deletable_files(tmp_path: Path) -> None:
+    assert plan_ops.load_deletable_files(tmp_path, []).is_empty()
+    pl.DataFrame(
+        {
+            "file_path": [
+                *("c/ok.jpg", "c/a_ok.jpg", "c/bad_sha.jpg", "c/no_sha.jpg"),
+                *("c/partial.jpg", "c/gone.jpg", "c/planned.jpg", None),
+            ],
+            "file_size": [10, 20, 10, 10, 10, 10, 10, 10],
+            "last_downlinked_at": [AOS] * 8,
+            "is_complete": [True, True, True, True, False, True, True, True],
+            "sha256_verified": [True, True, False, None, None, True, True, True],
+            "listing_status": [
+                *(None, "listed", "listed", "listed", "listed"),
+                *("not_in_latest_listing", "listed", "listed"),
+            ],
+        }
+    ).write_parquet(tmp_path / "downlinked_files.parquet")
+    planned = [{"telecommand": "CTS1+fs_delete_file(c/planned.jpg)"}]
+    files = plan_ops.load_deletable_files(tmp_path, planned)
+    assert files["file_path"].to_list() == ["c/a_ok.jpg", "c/ok.jpg"]
+    (row,) = plan_ops.delete_file_rows(["c/ok.jpg"])
+    assert row["telecommand"] == "CTS1+fs_delete_file(c/ok.jpg)"
+    assert not plan_ops.invalid_fields(plan_ops.FIELD_DEFAULTS | row, None)
+
+
 def test_load_planned_files(tmp_path: Path) -> None:
     now = AOS + timedelta(days=5)
     cmd = mpi_ops.CAMERA_CAPTURE_PREFIX
@@ -933,7 +1025,8 @@ def test_load_planned_files(tmp_path: Path) -> None:
         {"uplink_aos": None, "tsexec_start": t, "telecommand": c}
         for t, c in [
             ("2026-10-26 00:00:00", "CTS1+mpi_enable_active_mode(/m/a.mpi)"),
-            ("2026-10-26 00:00:00", f"{cmd}c/new.jpg;1)"),
+            ("2026-10-26 00:00:00", f"{cmd}c/new.jpg;d)"),
+            ("2026-10-26 00:00:01", f"{cmd}c/night.jpg;n)"),
             ("2026-10-26 00:00:00", f"{cmd}c/known.jpg;1)"),  # Step 11 has it.
             ("2026-10-26 00:00:00", "CTS1+mpi_disable_active_mode()"),
             ("2026-10-20 00:00:00", f"{cmd}c/old.jpg;1)"),  # Expired.
@@ -951,18 +1044,21 @@ def test_load_planned_files(tmp_path: Path) -> None:
     files = plan_ops.load_planned_files(tmp_path, commands, now)
     assert files.select("file_path", "file_size", "listing_status").rows() == [
         ("m/a.mpi", 2000, plan_ops.PLANNED),  # Median of its extension's.
-        ("c/new.jpg", 200, plan_ops.PLANNED),
+        ("c/new.jpg", 50_000, plan_ops.PLANNED),  # By its capture mode.
+        ("c/night.jpg", 15_000, plan_ops.PLANNED),
     ]
     # Asked for whole, however big the guess.
     assert downlink_targets(files, 100) == [
         ("m/a.mpi;0;0", 2000),
-        ("c/new.jpg;0;0", 200),
+        ("c/new.jpg;0;0", 50_000),
+        ("c/night.jpg;0;0", 15_000),
     ]
     # No `now`: all of them, run yet or not.
     assert plan_ops.load_planned_files(tmp_path, commands)["file_path"].to_list() == [
-        *("m/a.mpi", "c/new.jpg", "c/old.jpg", "c/future.jpg", "c/later.jpg")
+        *("m/a.mpi", "c/new.jpg", "c/night.jpg", "c/old.jpg", "c/future.jpg"),
+        "c/later.jpg",
     ]
-    assert plan_ops.load_planned_files(tmp_path / "none", commands[1:2], now)[
+    assert plan_ops.load_planned_files(tmp_path / "none", commands[:1], now)[
         "file_size"
     ].to_list() == [plan_ops.DEFAULT_CHUNK_BYTES]
 
