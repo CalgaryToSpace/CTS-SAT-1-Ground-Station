@@ -96,18 +96,32 @@ which chunks belong together:
      any of its frames fails its CRC, or if its frames' counters don't
      advance exactly in step with their positions (one frame per frame
      length -- otherwise the MPI data rate wasn't constant, e.g. data was
-     lost onboard). Spans whose per-block duration is more than
-     `BLOCK_DURATION_TOLERANCE` off from the median of their recording
-     (the spans after the same `mpi_start` header in the component) are
-     dropped too.
-  6. Timing (`timing_method` "interpolated"): a frame's `collected_at` is
-     linearly interpolated between its span's two timestamps, by where its
-     last byte falls within the span's MPI data -- i.e. roughly when the
-     frame finished arriving at the OBC. The timestamps themselves are
-     taken right after each buffer is written to flash, so they (and every
-     frame time) lag the true buffer-full time by that write's latency (on
-     the order of 100ms, with jitter of a few tens of ms).
-  7. Extrapolation (`timing_method` "extrapolated"): a block next to a
+     lost onboard).
+  6. Fitting (`timing_method` "fitted"): the timestamps are taken right
+     after each buffer is written to flash, so they lag the true
+     buffer-full time by that write's latency -- usually ~100ms, give or
+     take a few tens of ms, but now and then seconds (up to 6s seen). A
+     late timestamp can't be told from a slow block by its span alone, but
+     the MPI streams at a steady rate, so a run of `_MIN_FIT_TIMESTAMPS`+
+     consecutive timestamps (each pair an anchor span) shows it: `uptime_ms`
+     against blocks of data since the run's first timestamp is a straight
+     line, with the late ones above it. The line is fitted robustly
+     (Theil-Sen slope, median intercept), and every frame in the run's
+     spans -- and in the blocks just beyond its two ends -- is timed on
+     it, by where its last byte falls. A fit is only used if it holds up:
+     at least half the timestamps within `FIT_ON_TIME_MS` of the line, and
+     none more than `FIT_MAX_EARLY_MS` below it (a timestamp can't be
+     early, so one that is means the rate wasn't steady).
+  7. Interpolation (`timing_method` "interpolated"), for spans no fit
+     covers: a frame's `collected_at` is linearly interpolated between its
+     span's two timestamps, by where its last byte falls within the span's
+     MPI data -- i.e. roughly when the frame finished arriving at the OBC
+     (and so it lags by the write latency, as above). With no line to show
+     which of the two timestamps is late, spans whose per-block duration is
+     more than `BLOCK_DURATION_TOLERANCE` off from the median of their
+     recording (the spans after the same `mpi_start` header in the
+     component) are dropped.
+  8. Extrapolation (`timing_method` "extrapolated"): a block next to a
      synced timestamp but with nothing received on its other side (most
      often where the received data runs out) is timed from that one
      timestamp, at the MPI data rate measured as the median over every
@@ -122,7 +136,7 @@ which chunks belong together:
      odd duration, inconsistent frames), as the timestamps are suspect.
 
 The same frame recovered more than once is kept once, preferring
-interpolated over extrapolated, then the narrowest anchor span, then one
+fitted, then interpolated, over extrapolated, then the narrowest anchor span, then one
 from a file's component (its `file_path` set). Every
 distinct CRC-valid frame received but not kept is tallied by why (see
 `compute_mpi_frames_with_outcomes`).
@@ -166,7 +180,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from itertools import pairwise, product
+from itertools import combinations, pairwise, product
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import orjson
@@ -190,7 +204,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_7_reassemble_downlinked_files i
 from cts1_mo_tools.plural import plural
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Collection, Iterator
     from pathlib import Path
 
 DEFAULT_DATA_DIR = step_3_pipeline.DEFAULT_DATA_DIR
@@ -228,15 +242,26 @@ _MAX_RESYNC_DRIFT_MS = 2
 _BLOCK_DURATION_RANGE_MS = (1_000, 60_000)
 BLOCK_DURATION_TOLERANCE = 0.10
 _MIN_SPANS_FOR_MEDIAN = 3
+# Fitting a run of timestamps -- see the module docstring.
+_MIN_FIT_TIMESTAMPS = 4
+FIT_ON_TIME_MS = 250
+FIT_MAX_EARLY_MS = 500
 # As far as an anchor span can reach.
 COUNTER_LINK_MAX_GAP_BYTES = _MAX_SPAN_BLOCKS * MPI_BUFFER_LEN
 
-# How a kept frame was timed (`timing_method`).
+# How a kept frame was timed (`timing_method`), best first.
+_FITTED = "fitted"
 _INTERPOLATED = "interpolated"
 _EXTRAPOLATED = "extrapolated"
 # What became of a received frame -- see `compute_mpi_frames_with_outcomes`.
+_KEPT_FITTED = "kept: fitted to a run of timestamps"
 _KEPT_INTERPOLATED = "kept: interpolated between two timestamps"
 _KEPT_EXTRAPOLATED = "kept: extrapolated from one timestamp"
+_KEPT_BY_METHOD = {
+    _FITTED: _KEPT_FITTED,
+    _INTERPOLATED: _KEPT_INTERPOLATED,
+    _EXTRAPOLATED: _KEPT_EXTRAPOLATED,
+}
 _LOST_NO_TIMESTAMP = "lost: no timestamp received in its piece of the file"
 _LOST_TOO_FAR = "lost: no usable timestamp within one block"
 _LOST_STALE_FIRST_BLOCK = "lost: stale first block of a recording (firmware bug)"
@@ -1115,13 +1140,81 @@ def _frames_in_any_layout(
     return consistent[0]
 
 
+@dataclass(slots=True, frozen=True)
+class _Fit:
+    """A line through a run of consecutive timestamps: `uptime_ms` against
+    the number of blocks of MPI data since the run's first timestamp.
+    """
+
+    block_of: dict[int, int]  # Timestamp's file offset -> its block number.
+    intercept_ms: float
+    ms_per_block: float
+
+    @property
+    def ms_per_byte(self) -> float:
+        return self.ms_per_block / MPI_BUFFER_LEN
+
+    def uptime_at(self, marker: _Marker) -> float:
+        return self.intercept_ms + self.ms_per_block * self.block_of[marker.start]
+
+
+def _runs(pairs: list[list[_AnchorSpan]]) -> list[list[list[_AnchorSpan]]]:
+    """`pairs` split into runs of consecutive timestamps: each pair's second
+    timestamp is the next one's first.
+    """
+    runs: list[list[list[_AnchorSpan]]] = []
+    for spans in pairs:
+        if runs and runs[-1][-1][0].after is spans[0].before:
+            runs[-1].append(spans)
+        else:
+            runs.append([spans])
+    return runs
+
+
+def _fit_run(run: list[list[_AnchorSpan]]) -> _Fit | None:
+    """The line through `run`'s timestamps (Theil-Sen: the median of the
+    slopes between every two, so a few late timestamps don't tilt it), if
+    there are enough of them and it holds up -- see the module docstring.
+    """
+    markers = [run[0][0].before, *(spans[0].after for spans in run)]
+    if len(markers) < _MIN_FIT_TIMESTAMPS:
+        return None
+    blocks = [0]
+    for spans in run:
+        blocks.append(blocks[-1] + spans[0].blocks)
+    points = [(k, m.fields["uptime_ms"]) for k, m in zip(blocks, markers, strict=True)]
+    slope = statistics.median(
+        (u2 - u1) / (k2 - k1) for (k1, u1), (k2, u2) in combinations(points, 2)
+    )
+    intercept = statistics.median(u - slope * k for k, u in points)
+    residuals = [u - (intercept + slope * k) for k, u in points]
+    on_time = sum(abs(r) <= FIT_ON_TIME_MS for r in residuals)
+    low, high = _BLOCK_DURATION_RANGE_MS
+    if (
+        not low <= slope <= high
+        or min(residuals) < -FIT_MAX_EARLY_MS
+        or 2 * on_time < len(residuals)
+    ):
+        return None
+    return _Fit(
+        block_of={m.start: k for k, m in zip(blocks, markers, strict=True)},
+        intercept_ms=intercept,
+        ms_per_block=slope,
+    )
+
+
 def _timed_spans(
     component: _Component, markers: list[_Marker]
-) -> tuple[list[tuple[_AnchorSpan, list[_FrameCandidate]]], dict[int, str]]:
-    """Every anchor span in `component` that holds up, with its frames; and
-    for every pair of consecutive timestamps (keyed by the first's file
-    offset), `_TIMED` or why its frames can't be timed by it (a `_LOST_*`
-    outcome).
+) -> tuple[
+    list[tuple[_AnchorSpan, list[_FrameCandidate], _Timing]],
+    dict[int, str],
+    dict[int, _Fit],
+]:
+    """Every anchor span in `component` that holds up, with its frames and
+    how they're timed; for every pair of consecutive timestamps (keyed by
+    the first's file offset), `_TIMED` or why its frames can't be timed by
+    it (a `_LOST_*` outcome); and the fit each fitted timestamp is part of
+    (keyed by its file offset).
     """
     outcomes: dict[int, str] = {}
     pairs: list[list[_AnchorSpan]] = []
@@ -1134,27 +1227,40 @@ def _timed_spans(
         else:
             pairs.append(spans)
 
-    _drop_unusual_durations(pairs, markers, outcomes)
+    fit_of: dict[int, _Fit] = {}
+    for run in _runs(pairs):
+        if (fit := _fit_run(run)) is not None:
+            fit_of.update(dict.fromkeys(fit.block_of, fit))
+    _drop_unusual_durations(pairs, markers, outcomes, fitted=fit_of.keys())
 
-    timed: list[tuple[_AnchorSpan, list[_FrameCandidate]]] = []
+    timed: list[tuple[_AnchorSpan, list[_FrameCandidate], _Timing]] = []
     for spans in pairs:
         result = _frames_in_any_layout(component, spans)
         if isinstance(result, str):
             outcomes[spans[0].before.start] = result
         else:
             outcomes[spans[0].before.start] = _TIMED
-            timed.append(result)
-    return timed, outcomes
+            span, candidates = result
+            timed.append(
+                (span, candidates, _span_timing(span, fit_of.get(span.before.start)))
+            )
+    return timed, outcomes, fit_of
 
 
 def _drop_unusual_durations(
-    pairs: list[list[_AnchorSpan]], markers: list[_Marker], outcomes: dict[int, str]
+    pairs: list[list[_AnchorSpan]],
+    markers: list[_Marker],
+    outcomes: dict[int, str],
+    *,
+    fitted: Collection[int],
 ) -> None:
     """Take every pair of timestamps whose per-block duration is more than
     `BLOCK_DURATION_TOLERANCE` off its recording's median out of `pairs`,
-    as `_LOST_DURATION` in `outcomes`. Each recording (the spans after one
-    `mpi_start` header) has its own median: one file can hold several, at
-    different integration periods, so data rates.
+    as `_LOST_DURATION` in `outcomes` -- unless it's timed by a fit (its
+    first timestamp's file offset in `fitted`), which a late timestamp
+    doesn't throw off. Each recording (the spans after one `mpi_start`
+    header) has its own median: one file can hold several, at different
+    integration periods, so data rates.
     """
     header_starts = [m.start for m in markers if m.is_header]
     by_recording: dict[int, list[tuple[list[_AnchorSpan], float]]] = defaultdict(list)
@@ -1166,6 +1272,8 @@ def _drop_unusual_durations(
             continue
         median = statistics.median(duration for _, duration in recording_pairs)
         for spans, duration in recording_pairs:
+            if spans[0].before.start in fitted:
+                continue
             if abs(duration - median) > BLOCK_DURATION_TOLERANCE * median:
                 outcomes[spans[0].before.start] = _LOST_DURATION
                 pairs.remove(spans)
@@ -1216,10 +1324,14 @@ def _frame_config(frame: bytes) -> tuple[int, int]:
 class _Timing:
     """How a run of frames' collection times are worked out: from where
     each one ends relative to an anchor timestamp, at a steady data rate.
+    The anchor's times are its own -- or, for a fitted run, where the fit
+    puts it.
     """
 
     method: str
-    anchor: _Marker
+    anchor_uptime_ms: float
+    anchor_epoch_ms: float
+    anchor_since_sync_ms: float
     ms_per_byte: float
     sync_source: str
     span_blocks: int | None
@@ -1227,11 +1339,25 @@ class _Timing:
     after_at: datetime | None
 
 
-def _span_timing(span: _AnchorSpan) -> _Timing:
+def _anchor_times(marker: _Marker, fit: _Fit | None) -> tuple[float, float, float]:
+    """(uptime_ms, epoch ms, ms since sync) of `marker`: its own, or moved
+    onto `fit`'s line (all three alike: no resync within a fitted run).
+    """
+    fields = _timestamp_fields(marker)
+    assert fields is not None  # Checked when its span was made.
+    uptime, epoch_ms, _, since_sync = fields
+    shift = 0.0 if fit is None else fit.uptime_at(marker) - uptime
+    return uptime + shift, epoch_ms + shift, since_sync + shift
+
+
+def _span_timing(span: _AnchorSpan, fit: _Fit | None) -> _Timing:
+    uptime, epoch_ms, since_sync = _anchor_times(span.before, fit)
     return _Timing(
-        method=_INTERPOLATED,
-        anchor=span.before,
-        ms_per_byte=span.ms_per_byte,
+        method=_INTERPOLATED if fit is None else _FITTED,
+        anchor_uptime_ms=uptime,
+        anchor_epoch_ms=epoch_ms,
+        anchor_since_sync_ms=since_sync,
+        ms_per_byte=span.ms_per_byte if fit is None else fit.ms_per_byte,
         sync_source=span.sync_source,
         span_blocks=span.blocks,
         before_at=_epoch_ms_to_datetime(span.before.fields["timestamp_ms"]),
@@ -1244,10 +1370,12 @@ def _extrapolated_rows(
     anchor: _Marker,
     direction: int,
     ms_per_byte_by_config: dict[tuple[int, int], float],
+    fit: _Fit | None,
 ) -> list[dict[str, Any]] | str:
     """Output rows for the frames in the block next to `anchor` (see
-    `_extrapolation_anchors`), timed from it at the data rate measured
-    across all anchor spans -- or why they can't be (a `_LOST_*` outcome).
+    `_extrapolation_anchors`), timed by the fit `anchor` is part of, if
+    any, or else from it at the data rate measured across all anchor spans
+    -- or why they can't be (a `_LOST_*` outcome).
     """
     sync_source = _synced_source(anchor)
     if sync_source is None:
@@ -1272,13 +1400,20 @@ def _extrapolated_rows(
         return _LOST_INCONSISTENT
     if not candidates:
         return []
-    ms_per_byte = ms_per_byte_by_config.get(_frame_config(candidates[0].frame))
+    ms_per_byte = (
+        ms_per_byte_by_config.get(_frame_config(candidates[0].frame))
+        if fit is None
+        else fit.ms_per_byte
+    )
     if ms_per_byte is None:
         return _LOST_NO_RATE
     anchor_at = _epoch_ms_to_datetime(anchor.fields["timestamp_ms"])
+    uptime, epoch_ms, since_sync = _anchor_times(anchor, fit)
     timing = _Timing(
-        method=_EXTRAPOLATED,
-        anchor=anchor,
+        method=_EXTRAPOLATED if fit is None else _FITTED,
+        anchor_uptime_ms=uptime,
+        anchor_epoch_ms=epoch_ms,
+        anchor_since_sync_ms=since_sync,
         ms_per_byte=ms_per_byte,
         sync_source=sync_source,
         span_blocks=None,
@@ -1292,9 +1427,8 @@ def _frame_rows(
     component: _Component, timing: _Timing, candidates: list[_FrameCandidate]
 ) -> list[dict[str, Any]]:
     """Output rows for `candidates`, timed by `timing`."""
-    anchor_ts = _timestamp_fields(timing.anchor)
-    assert anchor_ts is not None  # Checked when the timing was made.
-    uptime, epoch_ms, _, since_sync = anchor_ts
+    uptime, epoch_ms = timing.anchor_uptime_ms, timing.anchor_epoch_ms
+    since_sync = timing.anchor_since_sync_ms
     rows: list[dict[str, Any]] = []
     for c in candidates:
         offset_ms = c.end_from_anchor * timing.ms_per_byte
@@ -1657,13 +1791,13 @@ def _join_by_counters(
 
 def _keep_best(best: dict[bytes, dict[str, Any]], rows: list[dict[str, Any]]) -> None:
     """Add `rows` to `best` (frame bytes -> row), keeping one row per frame:
-    interpolated over extrapolated, then the narrowest span, then one of a
-    file's, then earliest.
+    fitted over interpolated over extrapolated, then the narrowest span,
+    then one of a file's, then earliest.
     """
 
-    def preference(row: dict[str, Any]) -> tuple[bool, int, bool, datetime]:
+    def preference(row: dict[str, Any]) -> tuple[int, int, bool, datetime]:
         return (
-            row["timing_method"] != _INTERPOLATED,
+            list(_KEPT_BY_METHOD).index(row["timing_method"]),
             row["anchor_span_blocks"] or 0,
             row["file_path"] is None,
             row["collected_at"],
@@ -1712,20 +1846,23 @@ def _compute_rows(
     best: dict[bytes, dict[str, Any]] = {}
     rates: dict[tuple[int, int], list[float]] = defaultdict(list)
     pair_outcomes: list[dict[int, str]] = []
+    fits: list[dict[int, _Fit]] = []
     for component, component_markers in zip(components, markers, strict=True):
         tally["conflicting_bytes"] += component.conflicting_bytes
-        timed, outcomes = _timed_spans(component, component_markers)
+        timed, outcomes, fit_of = _timed_spans(component, component_markers)
         pair_outcomes.append(outcomes)
-        for span, candidates in timed:
+        fits.append(fit_of)
+        tally["fits"] += len({id(fit) for fit in fit_of.values()})
+        for _span, candidates, timing in timed:
             tally["spans"] += 1
             if candidates:
-                rates[_frame_config(candidates[0].frame)].append(span.ms_per_byte)
-            _keep_best(best, _frame_rows(component, _span_timing(span), candidates))
+                rates[_frame_config(candidates[0].frame)].append(timing.ms_per_byte)
+            _keep_best(best, _frame_rows(component, timing, candidates))
     ms_per_byte_by_config = _measured_ms_per_byte(rates)
 
     lost: dict[bytes, str] = {}
-    for component, component_markers, outcomes in zip(
-        components, markers, pair_outcomes, strict=True
+    for component, component_markers, outcomes, fit_of in zip(
+        components, markers, pair_outcomes, fits, strict=True
     ):
         # File offset ranges [start, end) a lost frame's last byte can fall
         # in, with why it was lost -- the last one that matches wins.
@@ -1738,7 +1875,11 @@ def _compute_rows(
             component_markers, outcomes
         ):
             result = _extrapolated_rows(
-                component, anchor, direction, ms_per_byte_by_config
+                component,
+                anchor,
+                direction,
+                ms_per_byte_by_config,
+                fit_of.get(anchor.start),
             )
             if isinstance(result, list):
                 tally["extrapolated_blocks"] += 1
@@ -1760,10 +1901,7 @@ def _compute_rows(
             lost.setdefault(frame, reasons[-1] if reasons else default)
 
     outcomes_count: Counter[str] = Counter(
-        _KEPT_INTERPOLATED
-        if row["timing_method"] == _INTERPOLATED
-        else _KEPT_EXTRAPOLATED
-        for row in best.values()
+        _KEPT_BY_METHOD[row["timing_method"]] for row in best.values()
     )
     outcomes_count.update(reason for frame, reason in lost.items() if frame not in best)
     # A frame straddling a never-received timestamp is only found once

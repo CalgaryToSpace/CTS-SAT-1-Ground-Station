@@ -82,6 +82,7 @@ class _Recording:
         stream_skew: int = 2,
         stale_frames: int = 0,
         block_ms: int = _BLOCK_MS,
+        written_late_ms: dict[int, int] | None = None,
     ) -> None:
         rng = random.Random(seed)  # noqa: S311
         frame_count = (blocks * MPI_BUFFER_LEN) // _FRAME_LEN + 2
@@ -108,7 +109,10 @@ class _Recording:
         for k, (up, ep) in enumerate(self.timestamps):
             data += self.stream[k * MPI_BUFFER_LEN : (k + 1) * MPI_BUFFER_LEN]
             self.timestamp_offsets.append(len(data))
-            data += _timestamp_json(up, ep, source)
+            # Timestamp k taken this much after its block was (negative:
+            # before, which a steady stream can't do).
+            late = (written_late_ms or {}).get(k, 0)
+            data += _timestamp_json(up + late, ep + late, source)
         data += (
             b'{"data_lost_bytes": 0, "time_taken_ms": 1, "reason_for_stopping": "X" }'
         )
@@ -234,20 +238,14 @@ def test_full_downlink_recovers_and_times_every_frame() -> None:
     assert sorted(result["frame_counter"]) == sorted(expected)
     assert result.schema == compute_mpi_frames(pl.DataFrame()).schema
     _assert_times_match(result, expected)
-    # The first block has no timestamp before it, so is extrapolated
-    # backwards from the one after it.
-    extrapolated = result.filter(pl.col("timing_method") == "extrapolated")
-    assert extrapolated.height == recording.frames_in_first_block()
-    assert extrapolated["anchor_span_blocks"].is_null().all()
-    assert extrapolated["anchor_before_at"].is_null().all()
-    assert set(
-        result.filter(pl.col("timing_method") == "interpolated")["anchor_span_blocks"]
-    ) == {1}
-    assert _outcomes(outcomes) == {
-        "kept: interpolated between two timestamps": result.height
-        - extrapolated.height,
-        "kept: extrapolated from one timestamp": extrapolated.height,
-    }
+    # Timed by the line through all four timestamps -- the first block too,
+    # which has no timestamp before it.
+    assert set(result["timing_method"]) == {"fitted"}
+    first_block = result.filter(pl.col("anchor_before_at").is_null())
+    assert first_block.height == recording.frames_in_first_block()
+    assert first_block["anchor_span_blocks"].is_null().all()
+    assert set(result["anchor_span_blocks"].drop_nulls()) == {1}
+    assert _outcomes(outcomes) == {"kept: fitted to a run of timestamps": result.height}
     assert set(result["time_sync_source"]) == {"E"}
     # The synthetic timestamps were synced 1s into uptime, so time since
     # sync always trails uptime by exactly that.
@@ -258,6 +256,61 @@ def test_full_downlink_recovers_and_times_every_frame() -> None:
     assert len(json.loads(row["pixels"])) == 65
     assert row["first_received_at"] >= _DOWNLINKED_AT
     assert set(result["times_received"]) == {1}
+
+
+def test_too_few_timestamps_to_fit_are_interpolated_and_extrapolated() -> None:
+    recording = _Recording(blocks=3)
+    result, outcomes = compute_mpi_frames_with_outcomes(
+        pl.DataFrame(_downlink(recording))
+    )
+
+    _assert_times_match(result, recording.expected_frames())
+    # The first block has no timestamp before it, so is extrapolated
+    # backwards from the one after it.
+    extrapolated = result.filter(pl.col("timing_method") == "extrapolated")
+    assert extrapolated.height == recording.frames_in_first_block()
+    assert extrapolated["anchor_span_blocks"].is_null().all()
+    assert extrapolated["anchor_before_at"].is_null().all()
+    interpolated = result.filter(pl.col("timing_method") == "interpolated")
+    assert set(interpolated["anchor_span_blocks"]) == {1}
+    assert _outcomes(outcomes) == {
+        "kept: interpolated between two timestamps": interpolated.height,
+        "kept: extrapolated from one timestamp": extrapolated.height,
+    }
+
+
+def test_late_timestamp_is_fitted_through() -> None:
+    # A timestamp written 3s late makes the blocks either side of it look
+    # 70% long and short -- but the line through the rest isn't moved.
+    recording = _Recording(blocks=6, written_late_ms={2: 3000})
+    result, outcomes = compute_mpi_frames_with_outcomes(
+        pl.DataFrame(_downlink(recording))
+    )
+
+    expected = recording.expected_frames()
+    assert sorted(result["frame_counter"]) == sorted(expected)
+    _assert_times_match(result, expected)
+    assert set(result["timing_method"]) == {"fitted"}
+    assert set(_outcomes(outcomes)) == {"kept: fitted to a run of timestamps"}
+
+
+def test_early_timestamp_falls_back_to_interpolation() -> None:
+    # A timestamp can be written late, but never early: one that is means
+    # the data rate wasn't steady, so no line is fitted, and the blocks
+    # either side of it (now of unusual durations) are dropped.
+    recording = _Recording(blocks=6, written_late_ms={2: -1000})
+    result, outcomes = compute_mpi_frames_with_outcomes(
+        pl.DataFrame(_downlink(recording))
+    )
+
+    assert "fitted" not in set(result["timing_method"])
+    assert _outcomes(outcomes)["lost: unusual block duration between its timestamps"]
+    unaffected = {
+        counter: at
+        for counter, at in recording.expected_frames().items()
+        if counter in set(result["frame_counter"])
+    }
+    _assert_times_match(result, unaffected)
 
 
 def test_frames_split_by_a_timestamp_are_carved_back_together() -> None:
@@ -333,15 +386,15 @@ def test_gap_too_long_to_bridge_is_joined_by_frame_counter() -> None:
         pl.DataFrame(_downlink(recording, skip_offsets=skip))
     )
 
-    # Interpolated straight across the gap, between the third block's own
-    # timestamps, which each piece holds one of.
+    # Timed straight across the gap, by a line through the timestamps of
+    # both pieces: the third block's are one in each.
     third_block = result.filter(
         pl.col("file_offset").is_between(
             recording.timestamp_offsets[1],
             recording.timestamp_offsets[2] - _FRAME_LEN,
         )
     )
-    assert set(third_block["timing_method"]) == {"interpolated"}
+    assert set(third_block["timing_method"]) == {"fitted"}
     assert third_block["anchor_before_at"].n_unique() == 1
     expected = recording.expected_frames()
     lost = set(expected) - set(result["frame_counter"])
@@ -384,7 +437,7 @@ def test_frames_beyond_a_downlink_gap_are_extrapolated() -> None:
 
 def test_attributed_file_is_joined_across_a_gap_and_passes() -> None:
     # As above, but step 7 knows both passes downlinked the same file: so
-    # the third block is interpolated between its own two timestamps.
+    # the third block is timed between its own two timestamps.
     recording = _Recording()
     gap_start, gap_end = _gap_offsets(recording)
     every_offset = frozenset(range(0, len(recording.data), _PACKET_DATA_LEN))
@@ -406,7 +459,7 @@ def test_attributed_file_is_joined_across_a_gap_and_passes() -> None:
             recording.timestamp_offsets[2] - _FRAME_LEN,
         )
     )
-    assert set(third_block["timing_method"]) == {"interpolated"}
+    assert set(third_block["timing_method"]) == {"fitted"}
     assert set(result["file_path"]) == {"mpi/a.bin"}
     _assert_times_match(result, recording.expected_frames())
     assert all(outcome.startswith("kept") for outcome in outcomes["outcome"])
@@ -432,7 +485,7 @@ def test_unattributed_stretch_in_a_files_gap_is_joined_by_frame_counter() -> Non
     )
     assert stretch.height > 0
     assert set(stretch["file_path"]) == {"mpi/a.bin"}
-    assert set(stretch["timing_method"]) == {"interpolated"}
+    assert set(stretch["timing_method"]) == {"fitted"}
     _assert_times_match(result, recording.expected_frames())
 
 
@@ -526,15 +579,15 @@ def test_each_recording_in_a_file_has_its_own_block_duration() -> None:
     rows = _downlink(first.data + second.data)
     result = compute_mpi_frames(pl.DataFrame(rows), _in_file(rows, "mpi/a.bin"))
 
-    # (The first blocks are extrapolated at a rate measured over both, as
-    # their frames share a frame length and integration period.)
-    interpolated = result.filter(pl.col("timing_method") == "interpolated")
+    # Each recording's timestamps get a line of their own -- which times its
+    # first block too, at its own rate.
+    assert set(result["timing_method"]) == {"fitted"}
     second_starts = _RECORDED_AT + timedelta(minutes=30)
     for recording, part in (
-        (first, interpolated.filter(pl.col("collected_at") < second_starts)),
-        (second, interpolated.filter(pl.col("collected_at") >= second_starts)),
+        (first, result.filter(pl.col("collected_at") < second_starts)),
+        (second, result.filter(pl.col("collected_at") >= second_starts)),
     ):
-        expected = recording.expected_frames(first_block=False)
+        expected = recording.expected_frames()
         assert sorted(part["frame_counter"]) == sorted(expected)
         _assert_times_match(part, expected)
 
@@ -577,8 +630,8 @@ def test_corrupt_frame_drops_its_whole_span() -> None:
             data[target - row["bulk_file_offset"]] ^= 0x01
             row["bulk_data_hex"] = data.hex()
     result, outcomes = compute_mpi_frames_with_outcomes(pl.DataFrame(rows))
-    interpolated = result.filter(pl.col("timing_method") == "interpolated")
-    assert interpolated["anchor_before_at"].n_unique() == recording.blocks - 2
+    between = result.filter(pl.col("anchor_before_at").is_not_null())
+    assert between["anchor_before_at"].n_unique() == recording.blocks - 2
     # Nor is it extrapolated into, its timestamps having been received.
     assert _outcomes(outcomes)["lost: CRC/frame counter mismatch in its block(s)"] > 0
 
