@@ -97,10 +97,14 @@ which chunks belong together:
      advance exactly in step with their positions (one frame per frame
      length -- otherwise the MPI data rate wasn't constant, e.g. data was
      lost onboard).
-  6. Fitting (`timing_method` "fitted"): the timestamps are taken right
-     after each buffer is written to flash, so they lag the true
-     buffer-full time by that write's latency -- usually ~100ms, give or
-     take a few tens of ms, but now and then seconds (up to 6s seen). A
+  6. Fitting (`timing_method` "fitted"): the firmware takes each
+     timestamp after polling for the full buffer and writing it to flash,
+     instead of using the buffer-full time it already has (a bug:
+     https://github.com/CalgaryToSpace/CTS-SAT-1-OBC-Firmware/issues/696).
+     So they lag the true buffer-full time by that latency -- usually
+     ~100ms, give or take a few tens of ms, but now and then seconds (up
+     to 6s seen). Were the timestamps the buffer-full times, plain
+     interpolation would be exact and none of this would be needed. A
      late timestamp can't be told from a slow block by its span alone, but
      the MPI streams at a steady rate, so a run of `_MIN_FIT_TIMESTAMPS`+
      consecutive timestamps (each pair an anchor span) shows it: `uptime_ms`
@@ -1175,6 +1179,8 @@ def _fit_run(run: list[list[_AnchorSpan]]) -> _Fit | None:
     """The line through `run`'s timestamps (Theil-Sen: the median of the
     slopes between every two, so a few late timestamps don't tilt it), if
     there are enough of them and it holds up -- see the module docstring.
+    Workaround for timestamps written late:
+    https://github.com/CalgaryToSpace/CTS-SAT-1-OBC-Firmware/issues/696
     """
     markers = [run[0][0].before, *(spans[0].after for spans in run)]
     if len(markers) < _MIN_FIT_TIMESTAMPS:
@@ -1258,7 +1264,9 @@ def _drop_unusual_durations(
     `BLOCK_DURATION_TOLERANCE` off its recording's median out of `pairs`,
     as `_LOST_DURATION` in `outcomes` -- unless it's timed by a fit (its
     first timestamp's file offset in `fitted`), which a late timestamp
-    doesn't throw off. Each recording (the spans after one `mpi_start`
+    doesn't throw off. (An unusual duration is almost always a late
+    timestamp: https://github.com/CalgaryToSpace/CTS-SAT-1-OBC-Firmware/issues/696)
+    Each recording (the spans after one `mpi_start`
     header) has its own median: one file can hold several, at different
     integration periods, so data rates.
     """
