@@ -1067,14 +1067,16 @@ DEFAULT_CHUNK_BYTES: Final = 30_000
 DOWNLINK_BYTES_PER_SEC: Final = 750
 """Bulk downlink rate."""
 
-DOWNLINK_OVERHEAD_SEC: Final = 5
+DOWNLINK_OVERHEAD_SEC: Final = 10
 """Each downlink's time on top of sending its bytes (running the command,
-its response)."""
+its response), unless reconfigured."""
 
 
-def downlink_interval_sec(length: int) -> int:
+def downlink_interval_sec(
+    length: int, overhead_sec: int = DOWNLINK_OVERHEAD_SEC
+) -> int:
     """How long a downlink of `length` bytes takes: when it can be repeated."""
-    return math.ceil(length / DOWNLINK_BYTES_PER_SEC) + DOWNLINK_OVERHEAD_SEC
+    return math.ceil(length / DOWNLINK_BYTES_PER_SEC) + overhead_sec
 
 
 CAMERA_SETUP_COMMAND: Final = "CTS1+camera_setup()"
@@ -1500,14 +1502,16 @@ def satnogs_window_rows(
 
 
 def satnogs_downlink_rows(
-    windows: list[tuple[datetime, datetime, str]], target: str
+    windows: list[tuple[datetime, datetime, str]],
+    target: str,
+    overhead_sec: int = DOWNLINK_OVERHEAD_SEC,
 ) -> list[dict[str, Any]]:
     """`satnogs_window_rows`, each downlinking `target` ("<path>;<start>;
     <length>") over and over (for SatNOGS's lossy reception), as often as
     `downlink_interval_sec` lets one downlink finish before the next.
     """
     length = int(target.rsplit(";", 1)[1])
-    interval = f"{downlink_interval_sec(length)} sec"
+    interval = f"{downlink_interval_sec(length, overhead_sec)} sec"
     return [
         row
         | {
@@ -1628,6 +1632,7 @@ def downlink_all_rows(  # noqa: PLR0913
     min_repeats: int = 3,
     max_repeats: int = 10,
     made_at: dict[str, datetime] | None = None,
+    overhead_sec: int = DOWNLINK_OVERHEAD_SEC,
 ) -> list[dict[str, Any]]:
     """An Interval row per bulk downlink `(target, bytes it sends)`, as
     `downlink_targets` gives them, between `start` and `end`, `gap_sec`
@@ -1641,7 +1646,8 @@ def downlink_all_rows(  # noqa: PLR0913
     one pass outlasts every stretch of `min_stations` listening throughout is
     started just once, in its turn, and gets however far it gets. A target's
     file in `made_at` (by path, as `file_made_times` gives them) is only
-    downlinked once it's made. In time order.
+    downlinked once it's made. Repeats `downlink_interval_sec` apart, with
+    `overhead_sec`. In time order.
     """
     made_at = made_at or {}
     events = sorted({_ceil_second(t) for _, a, b in schedule for t in (a, b)})
@@ -1690,7 +1696,7 @@ def downlink_all_rows(  # noqa: PLR0913
             for target, length in queue if len(listening) >= min_stations else []:
                 if made_at.get(target.split(";", 1)[0], t) > t:
                     continue  # Not made yet.
-                interval = downlink_interval_sec(length)
+                interval = downlink_interval_sec(length, overhead_sec)
                 too_long = interval > longest_sec  # Never fully heard: start once.
                 # shortcut: repeats are for the stations listening at the start,
                 # some of whom may stop sooner; fine while min_stations is high.

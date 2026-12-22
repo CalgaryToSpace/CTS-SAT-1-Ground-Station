@@ -366,6 +366,7 @@ def test_downlink_all_rows() -> None:
         at(9),
         min_stations=3,
         gap_sec=20,
+        overhead_sec=5,
     )
     assert [
         (
@@ -383,7 +384,14 @@ def test_downlink_all_rows() -> None:
     ]
     # "big" (3 x 40 s) no longer fits before 9 min, so "b" goes first.
     late = downlink_all_rows(
-        schedule, scores, targets, at(7), at(9), min_stations=3, gap_sec=20
+        schedule,
+        scores,
+        targets,
+        at(7),
+        at(9),
+        min_stations=3,
+        gap_sec=20,
+        overhead_sec=5,
     )
     assert [r["telecommand"].rsplit(",", 1)[1] for r in late] == [
         "a;0;0)",
@@ -392,7 +400,7 @@ def test_downlink_all_rows() -> None:
     # Poor stations get more repeats, and the first file goes when the most
     # are listening; too few stations, no rows.
     (poor, *_) = downlink_all_rows(
-        schedule, {}, targets, at(0), at(10), min_stations=2, gap_sec=20
+        schedule, {}, targets, at(0), at(10), min_stations=2, gap_sec=20, overhead_sec=5
     )
     assert (poor["tsexec_start"], poor["tsexec_end"]) == (  # 10 x 15 s
         "2026-10-25 17:12:00",
@@ -400,7 +408,14 @@ def test_downlink_all_rows() -> None:
     )
     assert "notes" not in poor
     assert not downlink_all_rows(
-        schedule, scores, targets, at(0), at(10), min_stations=4, gap_sec=20
+        schedule,
+        scores,
+        targets,
+        at(0),
+        at(10),
+        min_stations=4,
+        gap_sec=20,
+        overhead_sec=5,
     )
 
 
@@ -431,6 +446,7 @@ def test_downlink_all_rows_waits_for_files_to_be_made() -> None:
         at(30),
         min_stations=1,
         gap_sec=0,
+        overhead_sec=5,
         min_repeats=1,
         max_repeats=1,
         made_at=made,
@@ -483,7 +499,14 @@ def test_downlink_all_rows_fills_best_listening_first() -> None:
     scores = {1: 0.2, 2: 0.2} | dict.fromkeys(range(10, 20), 0.9)
     targets = [("first;0;0", 750), ("second;0;0", 750), ("third;0;0", 750)]
     rows = downlink_all_rows(
-        schedule, scores, targets, at(0), at(30), min_stations=2, gap_sec=20
+        schedule,
+        scores,
+        targets,
+        at(0),
+        at(30),
+        min_stations=2,
+        gap_sec=20,
+        overhead_sec=5,
     )
     # 3 x 6 s each, 20 s apart: two fit in the good minute, the third doesn't.
     assert [(r["tsexec_start"], r["telecommand"].rsplit(",", 1)[1]) for r in rows] == [
@@ -501,7 +524,7 @@ def test_downlink_all_rows_starts_too_long_once() -> None:
     schedule = [(s, at(0), at(1)) for s in range(3)]
     targets = [("huge;0;100000", 100_000), ("small;0;0", 750)]
     rows = downlink_all_rows(
-        schedule, {}, targets, at(0), at(30), min_stations=3, gap_sec=20
+        schedule, {}, targets, at(0), at(30), min_stations=3, gap_sec=20, overhead_sec=5
     )
     # "huge" started once, in its turn, however far it gets; "small" then no
     # longer fits in the minute.
@@ -557,8 +580,8 @@ def test_satnogs_rows() -> None:
     assert {r["telecommand"] for r in rows} == {
         "CTS1+exec_blob_from_fs(blobs/bulk_downlink_start_v3.blob,0,x.mpi;468000;30000)"
     }
-    assert {r["interval"] for r in rows} == {"45 sec"}  # 30000 B / 750 B/s + 5 s
-    assert satnogs_downlink_rows(windows, "x;0;1000")[0]["interval"] == "7 sec"
+    assert {r["interval"] for r in rows} == {"50 sec"}  # 30000 B / 750 B/s + 10 s
+    assert satnogs_downlink_rows(windows, "x;0;1000", 5)[0]["interval"] == "7 sec"
 
 
 def test_load_satnogs_windows(tmp_path: Path) -> None:

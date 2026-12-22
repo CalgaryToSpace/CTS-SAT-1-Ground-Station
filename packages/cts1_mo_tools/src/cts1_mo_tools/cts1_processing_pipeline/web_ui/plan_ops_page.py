@@ -1406,6 +1406,20 @@ def _camera_setup_checkbox(blob: ui.select) -> ui.checkbox:
     )
 
 
+def _overhead_number() -> ui.number:
+    """Each downlink's time on top of sending its bytes."""
+    return ui.number(
+        "Pause between repeats (s)",
+        value=plan_ops.DOWNLINK_OVERHEAD_SEC,
+        min=0,
+        precision=0,
+    ).tooltip(
+        "Added to each downlink's bytes / "
+        f"{plan_ops.DOWNLINK_BYTES_PER_SEC} B/s (running the command, its "
+        "response): the interval it's repeated at."
+    )
+
+
 _PHOTO_FOLDERS: Final = {
     "month": "camera/yyyy-mm/",
     "day": "camera/yyyy-mm-dd/",
@@ -1919,15 +1933,18 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 ui.label(
                     "Downlinks one chunk over and over during every SatNOGS "
                     "window in the time range, every chunk length / "
-                    f"{plan_ops.DOWNLINK_BYTES_PER_SEC} B/s."
+                    f"{plan_ops.DOWNLINK_BYTES_PER_SEC} B/s + the pause between "
+                    "repeats."
                 ).classes("text-sm")
-                chunk_bytes = ui.number(
-                    "Chunk size (B)",
-                    value=plan_ops.DEFAULT_CHUNK_BYTES,
-                    min=1,
-                    step=1000,
-                    precision=0,
-                )
+                with ui.row().classes("w-full gap-4 no-wrap"):
+                    chunk_bytes = ui.number(
+                        "Chunk size (B)",
+                        value=plan_ops.DEFAULT_CHUNK_BYTES,
+                        min=1,
+                        step=1000,
+                        precision=0,
+                    )
+                    chunk_overhead = _overhead_number()
                 # Type part of a path to filter the list.
                 chunk = ui.select({}, label="Missing chunk", with_input=True).classes(
                     "w-full"
@@ -1988,6 +2005,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         min=0,
                         precision=0,
                     ).classes("flex-1")
+                    all_overhead = _overhead_number().classes("flex-1")
                 with ui.expansion("Station scores").classes("w-full"):
                     ui.label(
                         "Of the packets other stations heard during a "
@@ -2326,6 +2344,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     min_repeats=int(min_repeats.value or 1),
                     max_repeats=int(max_repeats.value or 1),
                     made_at=plan_ops.file_made_times(commands),
+                    overhead_sec=int(all_overhead.value or 0),
                 )
             if _on(windows_tab):
                 ticked = {r["start"] for r in windows_table.selected}
@@ -2340,7 +2359,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 if not chunk.value:
                     return []
                 return plan_ops.satnogs_downlink_rows(
-                    plan_ops.load_satnogs_windows(data_dir, start, end), chunk.value
+                    plan_ops.load_satnogs_windows(data_dir, start, end),
+                    chunk.value,
+                    int(chunk_overhead.value or 0),
                 )
             tle = overpasses.load_latest_tle(
                 data_dir, overpasses.DEFAULT_NORAD_ID
@@ -2600,11 +2621,13 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             range_to,
             chunk_bytes,
             chunk,
+            chunk_overhead,
             all_paths,
             all_seen,
             all_week,
             all_agenda,
             all_chunk_bytes,
+            all_overhead,
             min_image_bytes,
             min_stations,
             gap_sec,
