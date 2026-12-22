@@ -207,7 +207,8 @@ def run_all_steps(  # noqa: PLR0913
     # `next_pass_wake`).
     announce("source_step_2")
     source_step_2_pipeline.run(norad_id=norad_id, data_dir=data_dir)
-    # Source step 3 (GFZ's Kp/Hpo forecasts, for the Space Weather page).
+    # Source step 3 (GFZ's Kp/Hpo forecasts, for the Space Weather page, and
+    # the Kp history step 7 joins onto files).
     announce("source_step_3")
     source_step_3_pipeline.run(data_dir=data_dir)
     announce("step_0")

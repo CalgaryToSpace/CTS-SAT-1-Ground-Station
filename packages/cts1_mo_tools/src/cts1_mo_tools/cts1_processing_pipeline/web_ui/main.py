@@ -26,6 +26,7 @@ from pathlib import Path
 
 import tyro
 from dotenv import load_dotenv
+from fastapi import Request
 from fastapi.responses import RedirectResponse
 from nicegui import app, ui
 
@@ -256,9 +257,11 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
         build_mpi_vis_page(args.data_dir, collection=collection)
 
     @ui.page(SATELLITE_FILES_PATH, title=_page_title(SATELLITE_FILES_PATH))
-    def satellite_files_page(file: str | None = None) -> None:
+    def satellite_files_page(request: Request, file: str | None = None) -> None:
         _nav()
-        build_satellite_files_page(args.data_dir, file_key=file)
+        build_satellite_files_page(
+            args.data_dir, file_key=file, referer=request.headers.get("referer")
+        )
 
     @ui.page(IMAGE_GALLERY_PATH, title=_page_title(IMAGE_GALLERY_PATH))
     def image_gallery_page() -> None:

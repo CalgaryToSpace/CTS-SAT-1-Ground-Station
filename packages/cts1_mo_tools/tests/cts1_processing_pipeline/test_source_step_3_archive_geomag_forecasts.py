@@ -1,6 +1,7 @@
 """Tests for source step 3 (archiving GFZ's geomagnetic forecasts, offline) and the
 Space Weather page's charts of them."""
 
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -66,7 +67,11 @@ def test_run_appends_only_changed_runs(
     def fetch(index: str) -> pl.DataFrame:
         return _forecast(medians[index])
 
+    def no_kp_refresh(data_dir: Path) -> None:
+        del data_dir  # offline: this test is about the forecast archive
+
     monkeypatch.setattr(source_step_3_pipeline, "fetch_forecast", fetch)
+    monkeypatch.setattr(source_step_3_pipeline, "refresh_kp_history", no_kp_refresh)
     source_step_3_pipeline.run(data_dir=tmp_path)
     source_step_3_pipeline.run(data_dir=tmp_path)
     path = tmp_path / source_step_3_pipeline.OUTPUT_FILENAME
@@ -151,3 +156,39 @@ def test_skill_chart_gaps_where_an_index_has_no_score() -> None:
     assert option["xAxis"]["data"] == ["0-3", "3-6"]
     by_name = {s["name"]: s["data"] for s in option["series"]}
     assert by_name == {"Kp": [50.0, None], "Hp30": [25.0, 100.0]}
+
+
+def test_refresh_kp_history_refetches_only_when_stale(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[datetime] = []
+
+    def fetch(index: str, start: datetime, end: datetime) -> pl.DataFrame:
+        assert index == "Kp"
+        assert end > start
+        calls.append(start)
+        return pl.DataFrame(
+            {"time": [T0], "value": [float(len(calls))]},
+            schema={"time": pl.Datetime("us", "UTC"), "value": pl.Float64},
+        )
+
+    monkeypatch.setattr(source_step_3_pipeline, "fetch_history", fetch)
+    path = tmp_path / source_step_3_pipeline.KP_HISTORY_FILENAME
+    source_step_3_pipeline.refresh_kp_history(tmp_path)
+    source_step_3_pipeline.refresh_kp_history(tmp_path)  # fresh: not refetched
+    assert calls == [source_step_3_pipeline.KP_HISTORY_START]
+
+    old = (
+        path.stat().st_mtime - source_step_3_pipeline.KP_HISTORY_REFRESH.total_seconds()
+    )
+    os.utime(path, (old, old))
+    source_step_3_pipeline.refresh_kp_history(tmp_path)
+    assert pl.read_parquet(path)["value"].to_list() == [2.0]
+
+    def fail(*_: object) -> pl.DataFrame:
+        raise ValueError
+
+    monkeypatch.setattr(source_step_3_pipeline, "fetch_history", fail)
+    os.utime(path, (old, old))
+    source_step_3_pipeline.refresh_kp_history(tmp_path)  # failed: old file kept
+    assert pl.read_parquet(path)["value"].to_list() == [2.0]

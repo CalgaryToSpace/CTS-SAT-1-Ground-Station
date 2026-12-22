@@ -232,8 +232,9 @@ class SourceStep2Args:
 
 @dataclass(frozen=True, slots=True)
 class SourceStep3Args:
-    """Source step 3: append GFZ's latest Kp, Hp30 and Hp60 forecast runs to
-    geomag_forecasts, skipping any already archived."""
+    """Source step 3: refetch GFZ's observed Kp history into kp_history (at
+    most every 3h), and append GFZ's latest Kp, Hp30 and Hp60 forecast runs
+    to geomag_forecasts, skipping any already archived."""
 
 
 @dataclass(frozen=True, slots=True)

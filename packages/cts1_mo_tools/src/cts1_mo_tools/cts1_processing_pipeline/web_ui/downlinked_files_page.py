@@ -25,7 +25,7 @@ import inspect
 from dataclasses import dataclass
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import orjson
 from nicegui import run, ui
@@ -42,6 +42,7 @@ from .export_page import RANGE_INPUT_MASK, RANGE_INPUT_PLACEHOLDER, _parse_range
 from .file_reassembler_page import coverage_map
 from .layout import page_shell
 from .mpi_strip_view import collection_key, vis_page_url
+from .pretty_json import pretty_json
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -72,6 +73,20 @@ GALLERY_THUMBNAIL_HEIGHT_PX = 160
 # Tiles shown at first and added per "Load more", so a page load stays well
 # under the previews' rate limit.
 GALLERY_PAGE_SIZE = 50
+# Kp badge colour by whole Kp, 0-9: greens while quiet, through amber
+# (active, 4), into orange-red at storm levels (NOAA G1-G5 at 5-9).
+_KP_COLORS = (
+    "green-9",
+    "green-7",
+    "light-green-8",
+    "lime-9",
+    "amber-9",
+    "orange-9",
+    "deep-orange-9",
+    "red-9",
+    "pink-10",
+    "purple-10",
+)
 
 _STATUS_COLORS = {
     "Verified": "positive",
@@ -118,6 +133,16 @@ def file_page_url(file_key: str) -> str:
 
 def _when(value: datetime | None) -> str:
     return "" if value is None else f"{value:%Y-%m-%d %H:%M:%S}"
+
+
+def _kp(value: float | None) -> str:
+    return "" if value is None else f"{value:.2f}"
+
+
+def kp_color(kp: float) -> str:
+    """`_KP_COLORS`' colour for `kp`, rounded: "5-" (4.67) is storm level, as
+    NOAA counts it."""
+    return _KP_COLORS[min(max(round(kp), 0), len(_KP_COLORS) - 1)]
 
 
 def _size(value: int | None) -> str:
@@ -238,7 +263,9 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
                 .head(limit)
                 .to_dicts()
             ):
-                _gallery_tile(row, enhance=enhance)
+                _gallery_tile(
+                    row, enhance=enhance, show_kp=lighting == "Night" or order == "Kp"
+                )
         with ui.row().classes("w-full items-center justify-between"):
             ui.label(
                 f"Showing {min(limit, len(shown)):,} of {len(shown):,} matching "
@@ -260,7 +287,7 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
                         ).props("flat")
 
 
-def _gallery_tile(row: dict[str, Any], *, enhance: bool) -> None:
+def _gallery_tile(row: dict[str, Any], *, enhance: bool, show_kp: bool) -> None:
     status = downlinked_files.status_text(row)
     with (
         ui.link(target=file_page_url(row["file_key"])).classes(
@@ -282,6 +309,10 @@ def _gallery_tile(row: dict[str, Any], *, enhance: bool) -> None:
                 ui.label(f"{row['received_fraction']:.0%}").classes(
                     "text-caption text-grey"
                 )
+                if show_kp and (kp := row.get("kp")) is not None:
+                    ui.badge(f"Kp {_kp(kp)}", color=kp_color(kp)).tooltip(
+                        "Geomagnetic activity when captured (GFZ)."
+                    )
 
 
 # -- Files table ---------------------------------------------------------------
@@ -500,6 +531,47 @@ def _summary_row(row: dict[str, Any]) -> None:
             ui.label(value).classes("break-all")
 
 
+def _at_capture_card(kp: float | None, position: dict[str, Any] | None) -> None:
+    """The space weather and where the satellite was at `file_timestamp`."""
+    with ui.card().props("flat bordered").classes("gap-1"):
+        ui.label("At File Timestamp").classes("font-medium")
+        with ui.grid(columns="auto auto").classes(
+            "gap-x-4 gap-y-1 text-sm items-center"
+        ):
+            ui.label("Kp").classes("text-grey")
+            if kp is None:
+                ui.label("unknown")
+            else:
+                with ui.element():  # keeps the badge its own size in the grid
+                    ui.badge(_kp(kp), color=kp_color(kp)).tooltip(
+                        "Geomagnetic activity then (GFZ)."
+                    )
+            ui.label("Sub-satellite point").classes("text-grey")
+            if position is None:
+                ui.label("unknown (no TLE from before then)")
+                return
+            lat, lon = position["latitude_deg"], position["longitude_deg"]
+            ui.label(f"{lat:.3f}°, {lon:.3f}°").tooltip(
+                "Latitude, longitude (WGS-84), SGP4-propagated."
+            )
+            elevation = position["sun_elevation_deg"]
+            ui.label("Day/night").classes("text-grey")
+            ui.label(
+                f"{downlinked_files.gallery_lighting(elevation)} (Sun "
+                + (
+                    f"{elevation:.1f}° up)"
+                    if elevation >= 0
+                    else f"{-elevation:.1f}° below the horizon)"
+                )
+            ).tooltip(
+                "As the Image Gallery's Day/night filter: where the Sun was in "
+                "the sky at the sub-satellite point."
+            )
+            hours = (position["time"] - position["tle_epoch"]).total_seconds() / 3600
+            ui.label("From TLE").classes("text-grey")
+            ui.label(f"{_when(position['tle_epoch'])} UTC ({hours:.1f} h before)")
+
+
 _CHECKSUM_KIND_LABELS = {"sha256": "SHA-256", "crc16": "CRC16"}
 
 
@@ -566,7 +638,7 @@ def _capture_metadata_card(metadata: str) -> None:
     with ui.card().classes("w-full"):
         ui.label("Capture Metadata").classes("text-lg font-bold")
         ui.label(
-            "Embedded in the file by camera_capture_v2, right before the "
+            "Embedded in the file by camera_capture_v2/v3, right before the "
             "capture: by the OBC's clock, and the ADCS's state then."
         ).classes("text-caption text-grey")
         with ui.row().classes("w-full gap-12"):
@@ -582,12 +654,9 @@ def _capture_metadata_card(metadata: str) -> None:
                             ui.label(label).classes("text-grey")
                             ui.label(value).classes("break-all")
         with ui.expansion("Raw JSON").classes("w-full"):
-            ui.code(
-                orjson.dumps(
-                    orjson.loads(metadata), option=orjson.OPT_INDENT_2
-                ).decode(),
-                language="json",
-            ).classes("w-full")
+            ui.code(pretty_json(orjson.loads(metadata)), language="json").classes(
+                "w-full"
+            )
 
 
 def _preview_section(file: downlinked_files.DownlinkedFile) -> None:
@@ -783,6 +852,7 @@ def _file_viewer(
     downlinks: pl.DataFrame,
     file_key: str,
     mpi_collection_starts: list[datetime],
+    position: dict[str, Any] | None,
 ) -> None:
     if file is None:
         ui.label(f"No downlinked file {file_key!r} -- it may be from an older run.")
@@ -796,7 +866,13 @@ def _file_viewer(
             ).props(
                 f'type=a href="{downlinked_files.file_download_url(row["file_key"])}"'
             )
-        _summary_row(row)
+        # Side by side when there's room; the card wraps below when not.
+        with ui.row().classes("w-full items-start gap-4"):
+            # About one SHA-256 line wide, so values never break mid-word.
+            with ui.column().classes("flex-1 min-w-[min(44rem,100%)] gap-2"):
+                _summary_row(row)
+            if row.get("file_timestamp") is not None:
+                _at_capture_card(row.get("kp"), position)
         _range_checksums_section(file)
         if mpi_collection_starts:
             with ui.row().classes("items-center gap-2"):
@@ -835,6 +911,7 @@ class _ViewerData:
     file: downlinked_files.DownlinkedFile | None
     downlinks: pl.DataFrame
     mpi_collection_starts: list[datetime]
+    position: dict[str, Any] | None  # `downlinked_files.capture_position`
 
 
 def _load_list_data(data_dir: Path) -> _ListData:
@@ -855,11 +932,26 @@ def _load_viewer_data(data_dir: Path, file_key: str) -> _ViewerData:
         )
         if file is not None and file.row["file_path"]
         else [],
+        position=downlinked_files.capture_position(data_dir, timestamp)
+        if file is not None and (timestamp := file.row.get("file_timestamp"))
+        else None,
     )
 
 
-def build_satellite_files_page(data_dir: Path, *, file_key: str | None = None) -> None:
-    """The page -- the list of files, or with `file_key` that file's viewer."""
+def back_target(referer: str | None) -> tuple[str, str]:
+    """A file viewer's back button's (href, tooltip): the Image Gallery if
+    that's where it was opened from (by the request's `Referer`), else the
+    list of files."""
+    if referer and urlparse(referer).path == IMAGE_GALLERY_PATH:
+        return IMAGE_GALLERY_PATH, "Image Gallery"
+    return SATELLITE_FILES_PATH, "All files"
+
+
+def build_satellite_files_page(
+    data_dir: Path, *, file_key: str | None = None, referer: str | None = None
+) -> None:
+    """The page -- the list of files, or with `file_key` that file's viewer
+    (see `back_target` for `referer`)."""
 
     @ui.refreshable
     def content(data: _ListData | _ViewerData | None) -> None:
@@ -869,7 +961,11 @@ def build_satellite_files_page(data_dir: Path, *, file_key: str | None = None) -
             else:
                 assert isinstance(data, _ViewerData)
                 _file_viewer(
-                    data.file, data.downlinks, file_key, data.mpi_collection_starts
+                    data.file,
+                    data.downlinks,
+                    file_key,
+                    data.mpi_collection_starts,
+                    data.position,
                 )
             return
         list_data = data if isinstance(data, _ListData) else None
@@ -891,9 +987,10 @@ def build_satellite_files_page(data_dir: Path, *, file_key: str | None = None) -
         with ui.row().classes("w-full items-center justify-between"):
             with ui.row().classes("items-center gap-2"):
                 if file_key is not None:
+                    href, tooltip = back_target(referer)
                     ui.button(icon="arrow_back").props(
-                        f'flat round type=a href="{SATELLITE_FILES_PATH}"'
-                    ).tooltip("All files")
+                        f'flat round type=a href="{href}"'
+                    ).tooltip(tooltip)
                 ui.label("Satellite Files").classes("text-2xl font-bold")
             ui.button("Refresh", icon="refresh", on_click=_reload)
         content(None)

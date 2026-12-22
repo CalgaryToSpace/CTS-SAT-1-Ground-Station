@@ -22,11 +22,13 @@ __all__ = [
     "GALLERY_SORTS",
     "DownlinkedFile",
     "capture_metadata_sections",
+    "capture_position",
     "download_filename",
     "enhance_night_image",
     "file_download_url",
     "file_preview_url",
     "filter_gallery_images",
+    "gallery_lighting",
     "join_downlink_ranges",
     "load_downlinked_file",
     "load_downlinked_files",
@@ -91,6 +93,7 @@ PARTIAL_FILENAME_SUFFIX = "_partial"
 GALLERY_SORTS = {
     "Last downlinked": ("last_downlinked_at", "file_path"),
     "File timestamp": ("file_timestamp", "_name_key", "file_path"),
+    "Kp": ("kp", "file_timestamp", "file_path"),
     "File name": ("_name_key", "file_path"),
     "File path": ("_path_key", "file_path"),
 }
@@ -119,10 +122,13 @@ def load_downlinked_files(data_dir: Path) -> pl.DataFrame:
     if not path.exists():
         return pl.DataFrame()
     files = pl.scan_parquet(path).drop(_BULKY_COLUMNS).collect()
-    if "file_timestamp" not in files.columns:  # until step 7 next runs after a deploy
+    # Until step 7 next runs after a deploy.
+    if "file_timestamp" not in files.columns:
         files = files.with_columns(
             file_timestamp=pl.lit(None, pl.Datetime("us", "UTC"))
         )
+    if "kp" not in files.columns:
+        files = files.with_columns(kp=pl.lit(None, pl.Float64))
     return files
 
 
@@ -136,6 +142,38 @@ def _is_fully_captured(media_type: str, image: bytes | None) -> bool:
         return False
     scan = image.find(b"\xff\xda")
     return scan >= 0 and image.find(b"\xff\xd9", scan) >= 0
+
+
+def capture_position(data_dir: Path, time: datetime) -> dict[str, Any] | None:
+    """`orbit.ephemeris`' row for `time` (sub-satellite point, and the TLE
+    it was propagated from), plus `sun_elevation_deg` there (as
+    `sun_elevations_deg`); None with no TLE history or none before it."""
+    path = data_dir / source_step_1_pipeline.OUTPUT_FILENAME
+    if not path.exists():
+        return None
+    row = orbit.ephemeris(pl.read_parquet(path), [time]).row(0, named=True)
+    if row["tle_epoch"] is None:
+        return None
+    row["sun_elevation_deg"] = float(
+        orbit.ground_sun_elevation_deg(
+            [time], row["latitude_deg"], row["longitude_deg"]
+        )[0]
+    )
+    return row
+
+
+def gallery_lighting(sun_elevation_deg: float | None) -> str:
+    """Which `GALLERY_LIGHTING` filter (other than "All") an image with this
+    `sun_elevation_deg` falls in: "Day", "Night" or "Unknown"."""
+    one = pl.DataFrame(
+        {"sun_elevation_deg": [sun_elevation_deg]},
+        schema={"sun_elevation_deg": pl.Float64},
+    )
+    return next(
+        name
+        for name, keep in GALLERY_LIGHTING.items()
+        if name != "All" and one.select(keep.fill_null(value=False)).item()
+    )
 
 
 def sun_elevations_deg(data_dir: Path, times: list[datetime | None]) -> pl.Series:
@@ -362,8 +400,21 @@ def _numbers(values: object, unit: str) -> str:
     return ", ".join(str(v) for v in items) + f" {unit}"
 
 
+def _css_text(css: dict[str, Any]) -> str:
+    return ", ".join(
+        f"{face.replace('_', '-')} "
+        + (
+            "/".join(map(str, cast("list[object]", value)))
+            if isinstance(value, list)
+            else str(value)
+        )
+        for face, value in css.items()
+    )
+
+
 def _adcs_rows(adcs: dict[str, Any]) -> list[tuple[str, str]]:
-    if adcs.get("ok") is not True:
+    # v2 always has "ok"; v3 only has it (as false) when the ADCS didn't answer.
+    if adcs.get("ok") is False:
         return [("ADCS", f"no response (error {adcs.get('err')})")]
     rows = [
         ("Control mode", _mode(ADCS_CONTROL_MODE_MAP, adcs.get("ctrl_mode"))),
@@ -387,6 +438,11 @@ def _adcs_rows(adcs: dict[str, Any]) -> list[tuple[str, str]]:
                 f"{target.get('alt_m')} m",
             )
         )
+    # v3 only: the raw Coarse Sun Sensors (0-255), by face.
+    if "css_err" in adcs:
+        rows.append(("Sun sensors (raw)", f"error {adcs['css_err']}"))
+    elif isinstance(css := adcs.get("css"), dict):
+        rows.append(("Sun sensors (raw)", _css_text(cast("dict[str, Any]", css))))
     return rows
 
 

@@ -6,10 +6,19 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
+from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
+    pipeline as source_step_1_pipeline,
+)
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import downlinked_files
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.downlinked_files_page import (
+    back_target,
+    kp_color,
+)
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
+
+from .test_orbit import GNSS_FIX_AT, TLE_HISTORY
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -65,6 +74,21 @@ def test_gallery_sorts(
     assert "".join(ordered["file_key"]) == expected
 
 
+def test_gallery_sorts_by_kp_undated_last() -> None:
+    images = pl.DataFrame(
+        {
+            "file_path": ["a.jpg", "b.jpg", "c.jpg"],
+            "file_timestamp": [datetime(2026, 11, d, tzinfo=UTC) for d in (1, 2, 3)],
+            "kp": [2.0, None, 6.333],
+        }
+    )
+    for descending, expected in ((True, "cab"), (False, "acb")):
+        ordered = downlinked_files.sort_gallery_images(
+            images, "Kp", descending=descending
+        )
+        assert "".join(p[0] for p in ordered["file_path"]) == expected
+
+
 def test_gallery_reads_files_written_before_file_timestamp(tmp_path: Path) -> None:
     pl.DataFrame(
         {
@@ -83,6 +107,7 @@ def test_gallery_reads_files_written_before_file_timestamp(tmp_path: Path) -> No
     )
 
     assert ordered["file_timestamp"].to_list() == [None]
+    assert ordered["kp"].to_list() == [None]
 
 
 def test_capture_metadata_sections() -> None:
@@ -109,10 +134,37 @@ def test_capture_metadata_sections() -> None:
     }
 
 
+def test_capture_metadata_sections_v3() -> None:
+    # A real v3 header (2026-12-20_174806Z.jpg): "ok" is gone, "css" is new.
+    sections = downlinked_files.capture_metadata_sections(
+        '{"blob":"camera_capture_v3","lighting":"d","epoch_ms":1797788886494,'
+        '"sync_src":"G","sec_since_sync":429,"pre_capture_ms":157,"adcs":'
+        '{"ctrl_mode":5,"est_mode":6,"rpy_deg":[-0.08,-29.74,0.03],"css":'
+        '{"zenith":4,"nadir":100,"normal":19,"anti_normal":4,"mpi":[4,4],'
+        '"antenna":[91,94]}},"cam_telemetry":{"sentences":730,"fw":"7.0"}}'
+    )
+
+    adcs = dict(sections["ADCS"])
+    assert adcs["Attitude (roll, pitch, yaw)"] == "-0.08, -29.74, 0.03 deg"
+    assert adcs["Sun sensors (raw)"] == (
+        "zenith 4, nadir 100, normal 19, anti-normal 4, mpi 4/4, antenna 91/94"
+    )
+    assert "ADCS" not in adcs  # not "no response"
+
+
 @pytest.mark.parametrize(
     ("adcs", "expected"),
     [
         ('{"ok":false,"err":4}', [("ADCS", "no response (error 4)")]),
+        (
+            '{"ctrl_mode":5,"est_mode":6,"rpy_deg":[1,2,3],"css_err":7}',
+            [
+                ("Control mode", "5 - XYZ-Wheel control"),
+                ("Estimation mode", "6 - MEMS gyro EKF"),
+                ("Attitude (roll, pitch, yaw)", "1, 2, 3 deg"),
+                ("Sun sensors (raw)", "error 7"),
+            ],
+        ),
         (
             '{"ok":true,"ctrl_mode":15,"est_mode":99,"att_err":3,"target":{"err":5}}',
             [
@@ -234,3 +286,53 @@ def test_gallery_time_range() -> None:
     assert keys(start=start) == ["middle", "late"]
     assert keys(end=start) == ["early", "middle"]
     assert keys(start=start, end=end) == ["middle", "late"]
+
+
+def test_kp_color_scale() -> None:
+    colors = [kp_color(kp) for kp in (0, 0.333, 4.333, 4.667, 5, 9, 9.333, 12)]
+    assert colors[:2] == ["green-9", "green-9"]
+    assert colors[2] == "amber-9"  # 4+: active
+    assert colors[3] == colors[4] == "orange-9"  # 5- is storm level (G1)
+    assert colors[5:] == ["purple-10"] * 3  # Hp-scale overshoot clamps
+
+
+def test_capture_position(tmp_path: Path) -> None:
+    assert downlinked_files.capture_position(tmp_path, GNSS_FIX_AT) is None  # no TLEs
+    TLE_HISTORY.write_parquet(tmp_path / source_step_1_pipeline.OUTPUT_FILENAME)
+
+    position = downlinked_files.capture_position(tmp_path, GNSS_FIX_AT)
+    assert position is not None
+    # Within ~1 km of where the satellite's own GNSS said it was.
+    assert abs(position["latitude_deg"] - 9.422838) < 0.02
+    assert abs(position["longitude_deg"] - 133.620262) < 0.02
+    # The same elevation the gallery's Day/night filter goes by.
+    (gallery_elevation,) = downlinked_files.sun_elevations_deg(tmp_path, [GNSS_FIX_AT])
+    assert position["sun_elevation_deg"] == pytest.approx(gallery_elevation)
+    assert downlinked_files.gallery_lighting(position["sun_elevation_deg"]) == "Day"
+    # Before the first TLE: nothing to propagate from.
+    assert (
+        downlinked_files.capture_position(tmp_path, datetime(2026, 1, 1, tzinfo=UTC))
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("elevation", "expected"),
+    [(12.5, "Day"), (0.0, "Day"), (-0.1, "Night"), (None, "Unknown")],
+)
+def test_gallery_lighting(elevation: float | None, expected: str) -> None:
+    assert downlinked_files.gallery_lighting(elevation) == expected
+
+
+@pytest.mark.parametrize(
+    ("referer", "expected"),
+    [
+        ("http://127.0.0.1:8089/image-gallery", "/image-gallery"),
+        ("https://gs.example/image-gallery?x=1", "/image-gallery"),
+        ("http://127.0.0.1:8089/satellite-files", "/satellite-files"),
+        ("http://127.0.0.1:8089/image-map", "/satellite-files"),
+        (None, "/satellite-files"),  # opened directly, or no Referer sent
+    ],
+)
+def test_back_target(referer: str | None, expected: str) -> None:
+    assert back_target(referer)[0] == expected

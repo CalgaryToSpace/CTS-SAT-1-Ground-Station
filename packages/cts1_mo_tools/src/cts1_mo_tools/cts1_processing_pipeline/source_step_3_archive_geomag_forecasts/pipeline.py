@@ -7,7 +7,13 @@ differs from the last one archived for its index. `score_forecasts` then
 compares the archived forecasts with what was observed, for the Space Weather
 page. Like the other source steps, it doesn't depend on any other step.
 
-A failed fetch skips that index and only logs a warning.
+It also keeps the observed Kp since before launch (`kp_history.parquet`,
+refetched whole at most every `KP_HISTORY_REFRESH`, so GFZ's provisional
+values get replaced by its definitive ones), which step 7 joins onto every
+file by its timestamp.
+
+A failed fetch skips that index (or keeps the previous Kp history) and only
+logs a warning.
 """
 
 from __future__ import annotations
@@ -16,18 +22,21 @@ __all__ = [
     "ARCHIVE_SCHEMA",
     "FORECAST_URLS",
     "INDICES",
+    "KP_HISTORY_FILENAME",
     "LEAD_BIN_HOURS",
     "OUTPUT_FILENAME",
     "fetch_forecast",
     "fetch_history",
     "parse_forecast",
     "parse_history",
+    "refresh_kp_history",
     "run",
     "score_forecasts",
 ]
 
 import io
-from datetime import UTC, datetime
+import time
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
 import orjson
@@ -45,6 +54,11 @@ if TYPE_CHECKING:
 
 DEFAULT_DATA_DIR = source_step_1_pipeline.DEFAULT_DATA_DIR
 OUTPUT_FILENAME: Final = "geomag_forecasts.parquet"
+KP_HISTORY_FILENAME: Final = "kp_history.parquet"
+# A month before launch (2026-05-03), for files stamped by a clock running
+# behind (it was 32 days behind in May 2026).
+KP_HISTORY_START: Final = datetime(2026, 4, 1, tzinfo=UTC)
+KP_HISTORY_REFRESH: Final = timedelta(hours=3)  # Kp's own resolution
 
 INDICES: Final = ("Kp", "Hp30", "Hp60")
 _HISTORY_URL: Final = "https://kp.gfz.de/app/json/"
@@ -135,9 +149,30 @@ def _latest_run(archive: pl.DataFrame, index: str) -> pl.DataFrame:
     )
 
 
+def refresh_kp_history(data_dir: Path) -> None:
+    """Refetch `kp_history.parquet` (`time`, `value`) in `data_dir` from
+    `KP_HISTORY_START`, unless it's younger than `KP_HISTORY_REFRESH`."""
+    path = data_dir / KP_HISTORY_FILENAME
+    if path.exists() and time.time() - path.stat().st_mtime < (
+        KP_HISTORY_REFRESH.total_seconds()
+    ):
+        return
+    try:
+        history = fetch_history("Kp", KP_HISTORY_START, datetime.now(UTC))
+    except Exception as e:  # noqa: BLE001 -- any failure: keep the old file.
+        logger.warning(f"Couldn't fetch the Kp history ({e!r}).")
+        return
+    tmp_path = path.with_suffix(".tmp")
+    history.write_parquet(tmp_path)
+    tmp_path.replace(path)
+    logger.info(f"{plural(history.height, 'Kp value')} written to {path}.")
+
+
 def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
-    """Append each index's latest forecast run to `geomag_forecasts.parquet`
-    in `data_dir`, unless it's the same as the last one archived."""
+    """Refresh the Kp history (`refresh_kp_history`), and append each
+    index's latest forecast run to `geomag_forecasts.parquet` in
+    `data_dir`, unless it's the same as the last one archived."""
+    refresh_kp_history(data_dir)
     out_path = data_dir / OUTPUT_FILENAME
     # A file that exists but won't read raises here, rather than being
     # overwritten with only the new runs.

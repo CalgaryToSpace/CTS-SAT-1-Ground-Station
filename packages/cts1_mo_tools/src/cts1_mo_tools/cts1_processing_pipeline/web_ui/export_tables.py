@@ -417,6 +417,17 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
         time_column="time",
         has_packet_type=False,
     ),
+    TableSpec(
+        key="kp_history",
+        step="Source step 3 -- Archive Geomagnetic Forecasts",
+        description=(
+            "Observed GFZ Kp since a month before launch, one row per 3-hour "
+            "interval: its start and Kp. Step 7 joins it onto each file."
+        ),
+        filename=source_step_3_pipeline.KP_HISTORY_FILENAME,
+        time_column="time",
+        has_packet_type=False,
+    ),
 )
 
 ExportFormat = Literal["csv", "excel", "parquet", "sqlite", "duckdb"]
