@@ -53,6 +53,7 @@ flowchart TD
     everything_decoded --> step5["Step 5\\nReassemble TCMD Responses"]
     step5 --> reassembled_tcmd_responses[("reassembled_tcmd_responses")]
     everything_decoded --> step6["Step 6\\nExtract MPI Frames"]
+    bulk_chunk_attributions --> step6
     step6 --> mpi_frames[("mpi_frames")]
     huggingface[("Hugging Face\\nSpace-Track TLEs")] --> step7["Step 7\\nFetch TLEs"]
     step7 --> tle_history[("tle_history")]
@@ -69,6 +70,7 @@ flowchart TD
     everything_decoded --> step11["Step 11\\nReassemble Downlinked Files"]
     satellite_files --> step11
     satellite_file_mentions --> step11
+    step11 --> bulk_chunk_attributions[("bulk_chunk_attributions")]
     step11 --> file_downlink_time_periods[("file_downlink_time_periods")]
     step11 --> downlinked_files[("downlinked_files")]
     raw_observations --> step12["Step 12\\nDetect TX Outages"]
@@ -97,7 +99,7 @@ flowchart TD
     class distinct_packets,everything_decoded output
     class satellite_events,reassembled_tcmd_responses,mpi_frames,tle_history output
     class mpi_collections,mpi_analyses,mpi_frames_cleaned output
-    class satellite_files,satellite_file_mentions output
+    class satellite_files,satellite_file_mentions,bulk_chunk_attributions output
     class file_downlink_time_periods,downlinked_files,tx_outages output
     class satnogs_schedule,geomag_forecasts output
 """

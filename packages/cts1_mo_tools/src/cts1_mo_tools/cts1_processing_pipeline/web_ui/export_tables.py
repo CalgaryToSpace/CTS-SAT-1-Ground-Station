@@ -338,6 +338,19 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
         has_packet_type=False,
     ),
     TableSpec(
+        key="bulk_chunk_attributions",
+        step="Step 11 -- Reassemble Downlinked Files",
+        description=(
+            "One row per bulk downlink packet: the file it was tied to (by "
+            "its header or the beacons' path hash) and how, its downlink, "
+            "and whether its bytes are part of that file's reassembly "
+            "(`in_file`) -- what step 6 rebuilds MPI data files from."
+        ),
+        filename=step_11_pipeline.CHUNK_ATTRIBUTIONS_OUTPUT_FILENAME,
+        time_column="sent_at",
+        has_packet_type=False,
+    ),
+    TableSpec(
         key="file_downlink_time_periods",
         step="Step 11 -- Reassemble Downlinked Files",
         description=(

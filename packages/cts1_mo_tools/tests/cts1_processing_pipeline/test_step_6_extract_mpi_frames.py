@@ -81,6 +81,7 @@ class _Recording:
         source: str = "E",
         stream_skew: int = 2,
         stale_frames: int = 0,
+        block_ms: int = _BLOCK_MS,
     ) -> None:
         rng = random.Random(seed)  # noqa: S311
         frame_count = (blocks * MPI_BUFFER_LEN) // _FRAME_LEN + 2
@@ -94,10 +95,11 @@ class _Recording:
         )
         self.stream_skew = len(stale) + stream_skew
         header_epoch = _epoch_ms(recorded_at)
+        self.block_ms = block_ms
         self.timestamps = [
             (
-                uptime_ms + _POWER_ON_MS + (k + 1) * _BLOCK_MS,
-                header_epoch + _POWER_ON_MS + (k + 1) * _BLOCK_MS,
+                uptime_ms + _POWER_ON_MS + (k + 1) * block_ms,
+                header_epoch + _POWER_ON_MS + (k + 1) * block_ms,
             )
             for k in range(blocks)
         ]
@@ -137,7 +139,7 @@ class _Recording:
                 ep_b = self.timestamps[block][1]
                 fraction = (MPI_BUFFER_LEN - end % MPI_BUFFER_LEN) % MPI_BUFFER_LEN
                 expected[counter] = _EPOCH + timedelta(
-                    milliseconds=ep_b - fraction / MPI_BUFFER_LEN * _BLOCK_MS
+                    milliseconds=ep_b - fraction / MPI_BUFFER_LEN * self.block_ms
                 )
             counter += 1
             start = end
@@ -151,20 +153,23 @@ _packet_counter = 0
 
 
 def _downlink(
-    recording: _Recording,
+    recording: _Recording | bytes,
     *,
     at: datetime = _DOWNLINKED_AT,
     observation_id: int = 1,
     skip_offsets: frozenset[int] = frozenset(),
 ) -> list[dict[str, Any]]:
-    """BULK_FILE_DOWNLINK rows for the whole file, ~250ms apart."""
+    """BULK_FILE_DOWNLINK rows for the whole file (a recording, or the
+    bytes of several), ~250ms apart.
+    """
     global _packet_counter  # noqa: PLW0603
+    data = recording if isinstance(recording, bytes) else recording.data
     rows: list[dict[str, Any]] = []
-    for i, offset in enumerate(range(0, len(recording.data), _PACKET_DATA_LEN)):
+    for i, offset in enumerate(range(0, len(data), _PACKET_DATA_LEN)):
         if offset in skip_offsets:
             continue
         _packet_counter += 1
-        chunk = recording.data[offset : offset + _PACKET_DATA_LEN]
+        chunk = data[offset : offset + _PACKET_DATA_LEN]
         rows.append(
             {
                 "packet_id": f"pkt{_packet_counter:06d}",
@@ -179,6 +184,17 @@ def _downlink(
             }
         )
     return rows
+
+
+def _in_file(rows: list[dict[str, Any]], file_path: str) -> pl.DataFrame:
+    """Step 11's attribution of every packet in `rows` to `file_path`."""
+    return pl.DataFrame(
+        {
+            "packet_id": [row["packet_id"] for row in rows],
+            "file_path": file_path,
+            "in_file": True,
+        }
+    )
 
 
 def _chunk_offset_containing(file_offset: int) -> int:
@@ -364,6 +380,163 @@ def test_frames_beyond_a_downlink_gap_are_extrapolated() -> None:
     assert third_block["anchor_after_at"].null_count() > 0
     _assert_times_match(result, recording.expected_frames())
     assert all(outcome.startswith("kept") for outcome in outcomes["outcome"])
+
+
+def test_attributed_file_is_joined_across_a_gap_and_passes() -> None:
+    # As above, but step 11 knows both passes downlinked the same file: so
+    # the third block is interpolated between its own two timestamps.
+    recording = _Recording()
+    gap_start, gap_end = _gap_offsets(recording)
+    every_offset = frozenset(range(0, len(recording.data), _PACKET_DATA_LEN))
+    rows = _downlink(
+        recording, skip_offsets=frozenset(o for o in every_offset if o >= gap_start)
+    ) + _downlink(
+        recording,
+        at=_DOWNLINKED_AT + timedelta(hours=2),
+        observation_id=2,
+        skip_offsets=frozenset(o for o in every_offset if o < gap_end),
+    )
+    result, outcomes = compute_mpi_frames_with_outcomes(
+        pl.DataFrame(rows), _in_file(rows, "mpi/a.bin")
+    )
+
+    third_block = result.filter(
+        pl.col("file_offset").is_between(
+            recording.timestamp_offsets[1],
+            recording.timestamp_offsets[2] - _FRAME_LEN,
+        )
+    )
+    assert set(third_block["timing_method"]) == {"interpolated"}
+    assert set(result["file_path"]) == {"mpi/a.bin"}
+    _assert_times_match(result, recording.expected_frames())
+    assert all(outcome.startswith("kept") for outcome in outcomes["outcome"])
+
+
+def test_unattributed_stretch_in_a_files_gap_is_joined_by_frame_counter() -> None:
+    # A stretch of the third block step 11 couldn't place, with gaps too
+    # long to bridge either side of it: only its frame counters tie it to
+    # the file around it.
+    recording = _Recording()
+    gap_start, gap_end = _gap_offsets(recording)
+    stretch_end = gap_end + 10 * _PACKET_DATA_LEN
+    second_gap_end = stretch_end + 10 * _PACKET_DATA_LEN
+    missing = frozenset(range(gap_start, gap_end, _PACKET_DATA_LEN)) | frozenset(
+        range(stretch_end, second_gap_end, _PACKET_DATA_LEN)
+    )
+    rows = _downlink(recording, skip_offsets=missing)
+    attributed = [r for r in rows if not gap_end <= r["bulk_file_offset"] < stretch_end]
+    result = compute_mpi_frames(pl.DataFrame(rows), _in_file(attributed, "mpi/a.bin"))
+
+    stretch = result.filter(
+        pl.col("file_offset").is_between(gap_end, stretch_end - _FRAME_LEN)
+    )
+    assert stretch.height > 0
+    assert set(stretch["file_path"]) == {"mpi/a.bin"}
+    assert set(stretch["timing_method"]) == {"interpolated"}
+    _assert_times_match(result, recording.expected_frames())
+
+
+def test_attributed_files_at_the_same_offsets_stay_apart() -> None:
+    first = _Recording(seed=1)
+    second = _Recording(
+        seed=2, recorded_at=_RECORDED_AT + timedelta(days=3), uptime_ms=12_345_678
+    )
+    first_rows = _downlink(first, skip_offsets=frozenset({195 * 150}))
+    second_rows = _downlink(
+        second,
+        at=_DOWNLINKED_AT + timedelta(hours=2),
+        observation_id=2,
+        skip_offsets=frozenset({195 * 200}),
+    )
+    result = compute_mpi_frames(
+        pl.DataFrame(first_rows + second_rows),
+        pl.concat(
+            [_in_file(first_rows, "mpi/1.bin"), _in_file(second_rows, "mpi/2.bin")]
+        ),
+    )
+
+    for recording, path in ((first, "mpi/1.bin"), (second, "mpi/2.bin")):
+        part = result.filter(pl.col("file_path") == path)
+        assert part.height > 0
+        _assert_times_match(part, recording.expected_frames())
+        own_pixels = recording.pixels_by_counter()
+        for row in part.iter_rows(named=True):
+            assert json.loads(row["pixels"]) == own_pixels[row["frame_counter"]]
+    assert result["file_path"].null_count() == 0
+
+
+def test_content_links_extend_the_one_file_they_reach() -> None:
+    recording = _Recording()
+    rows = _downlink(recording)
+    # Step 11 only placed the first half of the file; and a chunk it put
+    # into two files is no file's.
+    half = len(rows) // 2
+    doubled = {**rows[half], "packet_id": "doubled"}
+    result = compute_mpi_frames(
+        pl.DataFrame([*rows, doubled]),
+        pl.concat(
+            [
+                _in_file(rows[:half], "mpi/a.bin"),
+                _in_file(rows[half : half + 1], "mpi/b.bin"),
+                _in_file([doubled], "mpi/a.bin"),
+            ]
+        ),
+    )
+
+    assert sorted(result["frame_counter"]) == sorted(recording.expected_frames())
+    assert set(result["file_path"]) == {"mpi/a.bin"}
+
+
+def test_content_links_to_two_files_join_neither() -> None:
+    recording = _Recording()
+    rows = _downlink(recording)
+    third = len(rows) // 3
+    result = compute_mpi_frames(
+        pl.DataFrame(rows),
+        pl.concat(
+            [
+                _in_file(rows[:third], "mpi/a.bin"),
+                _in_file(rows[2 * third :], "mpi/b.bin"),
+            ]
+        ),
+    )
+
+    middle = (
+        rows[third]["bulk_file_offset"],
+        rows[2 * third]["bulk_file_offset"] - _FRAME_LEN,
+    )
+    in_middle = pl.col("file_offset").is_between(*middle)
+    assert result.filter(in_middle).height > 0
+    assert result.filter(in_middle)["file_path"].is_null().all()
+    assert result.filter(~in_middle)["file_path"].null_count() == 0
+    _assert_times_match(result, recording.expected_frames())
+
+
+def test_each_recording_in_a_file_has_its_own_block_duration() -> None:
+    # One file, two recordings back to back (the firmware appends), the
+    # second at a much longer integration period. Judged against one
+    # median, either recording's spans would all look off.
+    first = _Recording(blocks=4)
+    second = _Recording(
+        blocks=4,
+        seed=1,
+        recorded_at=_RECORDED_AT + timedelta(hours=1),
+        block_ms=4 * _BLOCK_MS,
+    )
+    rows = _downlink(first.data + second.data)
+    result = compute_mpi_frames(pl.DataFrame(rows), _in_file(rows, "mpi/a.bin"))
+
+    # (The first blocks are extrapolated at a rate measured over both, as
+    # their frames share a frame length and integration period.)
+    interpolated = result.filter(pl.col("timing_method") == "interpolated")
+    second_starts = _RECORDED_AT + timedelta(minutes=30)
+    for recording, part in (
+        (first, interpolated.filter(pl.col("collected_at") < second_starts)),
+        (second, interpolated.filter(pl.col("collected_at") >= second_starts)),
+    ):
+        expected = recording.expected_frames(first_block=False)
+        assert sorted(part["frame_counter"]) == sorted(expected)
+        _assert_times_match(part, expected)
 
 
 def test_stale_first_block_is_dropped() -> None:

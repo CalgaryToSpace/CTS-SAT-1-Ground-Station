@@ -185,6 +185,7 @@ COLUMN_GROUPS: tuple[ColumnGroup, ...] = (
             Column("_downlinked_percent", "Downlinked", numeric=True),
             Column("integration_periods", "Integration Period(s)", numeric=True),
             Column("time_sync_sources", "Time Sync Source(s)", numeric=True),
+            Column("file_paths", "From File(s)"),
             Column("_time_sync_age", "Time Sync Age", numeric=True),
             Column(
                 "_temperature_range",
@@ -223,6 +224,7 @@ _CELL_FORMATTERS: dict[str, Callable[[Any], Any]] = {
     "integration_periods": mpi_collections.integration_periods_text,
     "time_sync_sources": mpi_collections.time_sync_sources_text,
     # Any JSON array, joined.
+    "file_paths": mpi_collections.integration_periods_text,
     "beacon_adcs_estimation_modes": mpi_collections.integration_periods_text,
     "beacon_adcs_control_modes": mpi_collections.integration_periods_text,
     "beacon_oscillator_mhz": mpi_collections.integration_periods_text,

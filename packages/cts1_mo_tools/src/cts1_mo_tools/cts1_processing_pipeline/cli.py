@@ -165,7 +165,8 @@ class Step5Args:
 @dataclass(frozen=True, slots=True)
 class Step6Args:
     """Step 6: extract MPI telemetry frames, with interpolated collection
-    times, from bulk file downlinks in everything_decoded into mpi_frames."""
+    times, from bulk file downlinks in everything_decoded (each file's
+    chunks as bulk_chunk_attributions ties them) into mpi_frames."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,8 +206,9 @@ class Step10Args:
 @dataclass(frozen=True, slots=True)
 class Step11Args:
     """Step 11: tie every bulk downlink chunk to its file (by the downlink
-    headers and the beacons' path hash), and reassemble each file into
-    file_downlink_time_periods and downlinked_files."""
+    headers and the beacons' path hash) into bulk_chunk_attributions, and
+    reassemble each file into file_downlink_time_periods and
+    downlinked_files."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,7 +313,7 @@ Command = (
 
 # The steps that take nothing but `--data-dir` (the parquet-in-parquet-out
 # ones), by their args type, with their step number -- in the order
-# `parquet_steps` runs them.
+# `parquet_steps` runs them (the daemon's: each after the steps it reads).
 _DATA_DIR_ONLY_STEPS: dict[
     type[
         Step2Args
@@ -331,11 +333,11 @@ _DATA_DIR_ONLY_STEPS: dict[
     Step3Args: (3, step_3_decode_packets.run),
     Step4Args: (4, step_4_detect_satellite_events.run),
     Step5Args: (5, step_5_reassemble_tcmd_responses.run),
+    Step10Args: (10, step_10_list_satellite_files.run),
+    Step11Args: (11, step_11_reassemble_downlinked_files.run),
     Step6Args: (6, step_6_extract_mpi_frames.run),
     Step8Args: (8, step_8_summarize_mpi_collections.run),
     Step9Args: (9, step_9_clean_mpi_frames.run),
-    Step10Args: (10, step_10_list_satellite_files.run),
-    Step11Args: (11, step_11_reassemble_downlinked_files.run),
     Step12Args: (12, step_12_detect_tx_outages.run),
 }
 

@@ -21,9 +21,12 @@ threshold the file was analyzed with.
 Every frame collection overlapping an analysis's `earliest`..`latest` is
 merged into it, and the collection is then timed by the analysis -- the
 whole file on board, not just the frames that happened to be downlinked --
-with the file's metadata alongside. An analysis with no frames downlinked
-yet is still a collection. Each collection also gets the integration
-period(s) and board temperature range its frames reported, and where the
+with the file's metadata alongside. But not when both name their files
+(the frames' `file_path` from step 6, and the analysis's `file`) and they
+differ: two recordings a minute apart overlap each other's analysis. An
+analysis with no frames downlinked yet is still a collection. Each
+collection also gets the integration period(s), file(s) and board
+temperature range its frames reported, and where the
 satellite was at its start/end and whether it was sunlit, propagated from
 step 7's TLE history (see `orbit.py`), and what the beacons around it said
 -- ADCS modes, attitude range, any slew, clock and time sync -- from step
@@ -47,6 +50,7 @@ __all__ = [
     "count_downlinked_strong_signal_frames",
     "extract_all_mpi_analyses",
     "extract_mpi_analyses",
+    "frame_collection_extents",
     "frame_collections_in",
     "primary_mpi_analyses",
     "run",
@@ -76,6 +80,9 @@ from cts1_mo_tools.cts1_processing_pipeline.step_6_extract_mpi_frames import (
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_7_fetch_tle_history import (
     pipeline as step_7_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.step_10_list_satellite_files.pipeline import (  # noqa: E501
+    normalize_path,
 )
 from cts1_mo_tools.plural import plural
 
@@ -119,6 +126,10 @@ _FRAME_COLLECTIONS_SCHEMA = {
     # "G" for GNSS over UART or "E" for the EPS's RTC), as a JSON array,
     # e.g. '["E","G"]'.
     "time_sync_sources": pl.String,
+    # Every file on the satellite the frames were downlinked from (step 6's
+    # `file_path`), as a JSON array, e.g. '["mpi/a.bin"]' -- empty when only
+    # their content tied the frames' chunks together.
+    "file_paths": pl.String,
     # When the satellite's clock was last set (synced), as of the first and
     # the last frame received: each frame's `collected_at` minus step 6's
     # `ms_since_time_sync`.
@@ -552,6 +563,7 @@ def _summarize_frame_collections(frames: pl.DataFrame) -> pl.DataFrame:
                     '"{}"', pl.col("time_sync_source").drop_nulls().unique().sort()
                 ).str.join(","),
             ),
+            file_paths=pl.col("file_path").drop_nulls().unique().sort(),
             time_synced_at=pl.col("synced_at").drop_nulls().first(),
             last_time_synced_at=pl.col("synced_at").drop_nulls().last(),
             time_resyncs_during=pl.col("is_resync").sum(),
@@ -559,6 +571,10 @@ def _summarize_frame_collections(frames: pl.DataFrame) -> pl.DataFrame:
             board_temperature_max_c=pl.col("board_temperature_c").max(),
         )
         .with_columns(
+            file_paths=pl.col("file_paths").map_elements(
+                lambda paths: orjson.dumps(paths.to_list()).decode(),
+                return_dtype=pl.String,
+            ),
             frames_expected=pl.col("last_frame_counter")
             - pl.col("first_frame_counter")
             + 1,
@@ -581,15 +597,26 @@ def _summarize_frame_collections(frames: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def _could_be_of(collection: dict[str, Any], analysis: dict[str, Any]) -> bool:
+    """Whether the frame collection's frames could be of the analysis's file:
+    always, unless both name their files.
+    """
+    paths = cast("list[str]", orjson.loads(collection.get("file_paths") or "[]"))
+    file = analysis.get("analysis_file")
+    return not paths or file is None or normalize_path(file) in paths
+
+
 def _matching_analysis(
     collection: dict[str, Any], analyses: list[dict[str, Any]]
 ) -> int | None:
     """The index of the analysis (in `analyses`) whose `earliest`..`latest`
-    the frame collection overlaps, if any -- the most-overlapped one, should
-    several.
+    the frame collection overlaps, if any, and whose file it could be of
+    (`_could_be_of`) -- the most-overlapped one, should several.
     """
     best: tuple[timedelta, int] | None = None
     for i, analysis in enumerate(analyses):
+        if not _could_be_of(collection, analysis):
+            continue
         overlap = min(
             collection["collection_ended_at"],
             analysis["analysis_ended_at"] + _ANALYSIS_MATCH_TOLERANCE,
@@ -611,6 +638,29 @@ def _analysis_key(row: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
+def frame_collection_extents(frames: pl.LazyFrame) -> pl.DataFrame:
+    """One row per frame collection in `frames` (step 6's or step 9's
+    frames): its `collection_started_at`, `collection_ended_at` (its last
+    frame's `collected_at`) and `file_paths` -- what `frame_collections_in`
+    needs to match it to an analysis as `summarize_mpi_collections` did.
+    """
+    has_file_path = "file_path" in frames.collect_schema()
+    collections = frames.group_by("collection_started_at").agg(
+        collection_ended_at=pl.col("collected_at").max(),
+        file_paths=(
+            pl.col("file_path").drop_nulls().unique().sort()
+            if has_file_path
+            else pl.lit([], pl.List(pl.String))
+        ),
+    )
+    return collections.collect().with_columns(
+        file_paths=pl.col("file_paths").map_elements(
+            lambda paths: orjson.dumps(paths.to_list()).decode(),
+            return_dtype=pl.String,
+        )
+    )
+
+
 def frame_collections_in(
     collection: dict[str, Any],
     collections: pl.DataFrame,
@@ -620,8 +670,9 @@ def frame_collections_in(
     `step_6_pipeline.assign_mpi_collections`) that `summarize_mpi_collections`
     merged into `collection` -- one row of its output, `collections` being
     all of them. `frame_collections` needs one row per frame collection,
-    with its `collection_started_at` and `collection_ended_at` (its last
-    frame's `collected_at`).
+    with its `collection_started_at`, `collection_ended_at` (its last
+    frame's `collected_at`) and, if known, `file_paths` -- see
+    `frame_collection_extents`.
     """
     if collection.get("collection_time_source") != "analysis":
         return [collection["collection_started_at"]]
@@ -708,6 +759,9 @@ def _merged_collection(
             sorted(
                 {s for c in collections for s in orjson.loads(c["time_sync_sources"])}
             )
+        ).decode(),
+        "file_paths": orjson.dumps(
+            sorted({p for c in collections for p in orjson.loads(c["file_paths"])})
         ).decode(),
         **_merged_time_syncs(analysis["analysis_started_at"], collections),
         "board_temperature_min_c": min(

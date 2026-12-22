@@ -14,6 +14,8 @@ from cts1_mo_tools.cts1_processing_pipeline.step_8_summarize_mpi_collections.pip
     count_downlinked_strong_signal_frames,
     extract_all_mpi_analyses,
     extract_mpi_analyses,
+    frame_collection_extents,
+    frame_collections_in,
     summarize_mpi_collections,
 )
 
@@ -32,6 +34,7 @@ def _frames(
     *runs: tuple[datetime, list[int]],
     integration_period: int = 260,
     time_sync_source: str = "G",
+    file_path: str | None = None,
 ) -> pl.DataFrame:
     """Frames 31ms apart from each (start time, counters) run, warming up by
     0.5 C per frame from 10 C, with the clock set 1 minute before the run.
@@ -55,6 +58,7 @@ def _frames(
             "integration_period": [integration_period] * len(times),
             "time_sync_source": [time_sync_source] * len(times),
             "ms_since_time_sync": since_sync,
+            "file_path": [file_path] * len(times),
         },
         schema={
             "collected_at": pl.Datetime("us", "UTC"),
@@ -63,6 +67,7 @@ def _frames(
             "integration_period": pl.Int64,
             "time_sync_source": pl.String,
             "ms_since_time_sync": pl.Int64,
+            "file_path": pl.String,
         },
     )
 
@@ -102,6 +107,7 @@ def test_collection_summary_counts_frames_and_largest_gap() -> None:
         "largest_gap_duration_ms": 31,
         "integration_periods": "[260]",
         "time_sync_sources": '["G"]',
+        "file_paths": "[]",
         "time_synced_at": _RECORDED_AT - timedelta(minutes=1),
         "last_time_synced_at": _RECORDED_AT - timedelta(minutes=1),
         "time_resyncs_during": 0,
@@ -425,6 +431,52 @@ def test_counts_downlinked_frames_of_each_strong_signal() -> None:
     assert json.loads(counted["analysis_strong_signal_frames_downlinked"]) == [2, 1, 0]
 
 
+def test_frames_of_a_file_only_merge_into_that_files_analysis() -> None:
+    # Two recordings a minute apart: the second's frames overlap the first's
+    # analysis (give or take the tolerance) more than their own.
+    second_start = _RECORDED_AT + timedelta(seconds=65)
+    first_file, second_file = "mpi_data/a.mpi", "mpi_data/b.mpi"
+    frames = assign_mpi_collections(
+        pl.concat(
+            [
+                _frames((_RECORDED_AT, [0, 1, 2]), file_path=first_file),
+                _frames((second_start, [0, 1, 2]), file_path=second_file),
+            ]
+        )
+    )
+    analyses = extract_mpi_analyses(
+        _tcmd_responses(
+            _analysis_response(
+                earliest=_RECORDED_AT,
+                latest=_RECORDED_AT + timedelta(seconds=60),
+                file=first_file,
+            ),
+            _analysis_response(
+                earliest=second_start,
+                latest=second_start + timedelta(seconds=1),
+                file="/" + second_file,  # as typed: normalized to match
+            ),
+        )
+    )
+    collections = summarize_mpi_collections(frames, analyses)
+
+    by_file = {
+        row["analysis_file"]: row["file_paths"]
+        for row in collections.iter_rows(named=True)
+    }
+    assert by_file == {
+        first_file: f'["{first_file}"]',
+        f"/{second_file}": f'["{second_file}"]',
+    }
+    # The web UI finds each one's frames the same way.
+    extents = frame_collection_extents(frames.lazy())
+    for row in collections.iter_rows(named=True):
+        (start,) = frame_collections_in(row, collections, extents)
+        assert start == (
+            _RECORDED_AT if row["analysis_file"] == first_file else second_start
+        )
+
+
 def test_analysis_merges_frame_temperatures_periods_and_sync_sources() -> None:
     second_start = _RECORDED_AT + timedelta(seconds=30)
     frames = assign_mpi_collections(
@@ -435,6 +487,7 @@ def test_analysis_merges_frame_temperatures_periods_and_sync_sources() -> None:
                     (second_start, [0, 1]),
                     integration_period=200,
                     time_sync_source="E",
+                    file_path="mpi_data/2026-08-09_063310Z.mpi",
                 ),
             ]
         )
@@ -449,6 +502,7 @@ def test_analysis_merges_frame_temperatures_periods_and_sync_sources() -> None:
     (merged,) = summarize_mpi_collections(frames, analyses).rows(named=True)
     assert merged["integration_periods"] == "[200,260]"
     assert merged["time_sync_sources"] == '["E","G"]'
+    assert merged["file_paths"] == '["mpi_data/2026-08-09_063310Z.mpi"]'
     # The second run's clock was set 30s after the first's.
     assert merged["time_resyncs_during"] == 1
     assert merged["ms_since_time_sync_at_start"] == 60_000

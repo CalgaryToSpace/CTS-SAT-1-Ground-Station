@@ -238,11 +238,7 @@ def load_collection_frames(
     if not path.exists():
         return pl.DataFrame()
     lf = pl.scan_parquet(path)
-    frame_collections = (
-        lf.group_by("collection_started_at")
-        .agg(collection_ended_at=pl.col("collected_at").max())
-        .collect()
-    )
+    frame_collections = step_8_pipeline.frame_collection_extents(lf)
     starts = step_8_pipeline.frame_collections_in(
         collection, collections, frame_collections
     )
@@ -552,9 +548,7 @@ def thumbnails(
         .drop(set(CLEANED_MODE_COLUMNS.values()) - shown, strict=False)
         .collect()
     )
-    frame_collections = frames.group_by("collection_started_at").agg(
-        collection_ended_at=pl.col("collected_at").max()
-    )
+    frame_collections = step_8_pipeline.frame_collection_extents(frames.lazy())
     out: list[tuple[bytes | None, ...]] = []
     for row in collections.iter_rows(named=True):
         starts = step_8_pipeline.frame_collections_in(

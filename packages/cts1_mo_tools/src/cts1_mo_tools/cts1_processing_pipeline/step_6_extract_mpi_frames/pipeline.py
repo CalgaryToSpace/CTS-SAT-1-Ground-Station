@@ -24,14 +24,24 @@ The file comes down as `BULK_FILE_DOWNLINK` packets carrying a byte offset
 and up to 195 bytes each -- but nothing saying *which* file. The same
 offsets get downlinked again and again (re-downlinks of one file over many
 passes, and other files entirely), so the core problem is working out
-which chunks belong together. This step does it from the content:
+which chunks belong together:
 
   1. Distinct chunks: packets with the same offset and bytes are the same
      chunk (e.g. one file region downlinked over several passes). Only
      chunks that look like MPI data (a sync word or one of the JSON
      markers) are considered.
-  2. Linking chunks into components (union-find), where every link is
-     evidence the two chunks are contiguous bytes of the same file:
+  2. Files: step 11 works out which file each packet is of, from the
+     downlink headers and the beacons naming the file being downlinked
+     (`bulk_chunk_attributions.parquet`). A chunk whose packets step 11 put
+     into exactly one file (`in_file`) is that file's, and each file's
+     chunks are one component -- laid out by their offsets, so its gaps
+     need no bridging. A chunk step 11 put into two different files is
+     treated as of no file.
+  3. Content linking, for the chunks of no file: they're linked into
+     groups (union-find), where every link is evidence the two chunks are
+     contiguous bytes of the same file. A group linked the same way to
+     chunks of one file (and no other) joins that file's component; the
+     other groups are components of their own. The links:
        - Straddling frame: a chunk and a chunk starting where it ends are
          linked when the MPI frame spanning their boundary passes its
          CRC. The frame counter restarts at 0 on every recording, so a
@@ -55,17 +65,21 @@ which chunks belong together. This step does it from the content:
      two of a component's chunks disagree on is treated as never received.
      Then components separated by a run of never-received chunks too long
      to bridge are joined, each to the next one in its file, by frame
-     counter: when the first CRC-valid frame after the gap has exactly the
-     counter the last one before it predicts (one more per frame length of
-     data in between, allowing for a JSON timestamp every 20480 bytes),
-     with the same frame length and integration period, at most
+     counter -- by the same rule: a component of no file into the one
+     file's it's joined to (each received run of a file's component is a
+     candidate, so a stretch of no file can fill a gap in it), or to other
+     components of no file. A join: when the first CRC-valid frame after
+     the gap has exactly the counter the last one before it predicts (one
+     more per frame length of data in between, allowing for a JSON
+     timestamp every 20480 bytes), with the same frame length and
+     integration period, at most
      `COUNTER_LINK_MAX_GAP_BYTES` on. The counter restarts at 0 on every
      recording, so two recordings with the same settings line up at the
      same offsets -- so a copy of each component must also have been
      received within `SAME_PASS_MAX_SECONDS` of the other: one pass, so
      one downlink, so one file. Components that overlap, or with more than
      one candidate, are left apart.
-  3. Anchors: the JSON timestamps found in each component. Two
+  4. Anchors: the JSON timestamps found in each component. Two
      consecutive timestamps form an anchor span when the data between
      them is exactly 20480 bytes (one block), or up to `_MAX_SPAN_BLOCKS`
      x 20480 plus a plausible JSON length per never-received timestamp in
@@ -77,22 +91,23 @@ which chunks belong together. This step does it from the content:
      share a real time-sync source (not `N`, never synced), and their
      `timestamp_ms` and `uptime_ms` must advance by the same amount (no
      time resync between them).
-  4. Frames: every frame whose last byte falls inside an anchor span, with
+  5. Frames: every frame whose last byte falls inside an anchor span, with
      all its bytes received, is parsed. A span is dropped as a whole if
      any of its frames fails its CRC, or if its frames' counters don't
      advance exactly in step with their positions (one frame per frame
      length -- otherwise the MPI data rate wasn't constant, e.g. data was
      lost onboard). Spans whose per-block duration is more than
-     `BLOCK_DURATION_TOLERANCE` off from the component's median are
+     `BLOCK_DURATION_TOLERANCE` off from the median of their recording
+     (the spans after the same `mpi_start` header in the component) are
      dropped too.
-  5. Timing (`timing_method` "interpolated"): a frame's `collected_at` is
+  6. Timing (`timing_method` "interpolated"): a frame's `collected_at` is
      linearly interpolated between its span's two timestamps, by where its
      last byte falls within the span's MPI data -- i.e. roughly when the
      frame finished arriving at the OBC. The timestamps themselves are
      taken right after each buffer is written to flash, so they (and every
      frame time) lag the true buffer-full time by that write's latency (on
      the order of 100ms, with jitter of a few tens of ms).
-  6. Extrapolation (`timing_method` "extrapolated"): a block next to a
+  7. Extrapolation (`timing_method` "extrapolated"): a block next to a
      synced timestamp but with nothing received on its other side (most
      often where the received data runs out) is timed from that one
      timestamp, at the MPI data rate measured as the median over every
@@ -107,7 +122,8 @@ which chunks belong together. This step does it from the content:
      odd duration, inconsistent frames), as the timestamps are suspect.
 
 The same frame recovered more than once is kept once, preferring
-interpolated over extrapolated, then the narrowest anchor span. Every
+interpolated over extrapolated, then the narrowest anchor span, then one
+from a file's component (its `file_path` set). Every
 distinct CRC-valid frame received but not kept is tallied by why (see
 `compute_mpi_frames_with_outcomes`).
 
@@ -118,7 +134,7 @@ summarizes each collection, alongside the satellite's own analyses of its
 MPI data files.
 
 Like steps 2-5, this step is parquet-in-parquet-out and reprocesses from
-scratch on every run.
+scratch on every run. It reads steps 3 and 11's outputs.
 """
 
 from __future__ import annotations
@@ -167,6 +183,9 @@ from cts1_mo_tools.cts1_processing_pipeline.step_2_deduplicate_packets.pipeline 
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.step_11_reassemble_downlinked_files import (
+    pipeline as step_11_pipeline,
 )
 from cts1_mo_tools.plural import plural
 
@@ -293,6 +312,9 @@ _OUTPUT_SCHEMA = {
     "last_pixel_index": pl.Int64,
     "integration_period": pl.Int64,
     "pixels": pl.String,  # JSON array, e.g. "[2003,2002,...]"
+    # The file on the satellite it was downlinked as part of, by step 11's
+    # attribution; null where only the content linked its chunks.
+    "file_path": pl.String,
     "file_offset": pl.Int64,
     "first_received_at": pl.Datetime("us", "UTC"),
     "last_received_at": pl.Datetime("us", "UTC"),
@@ -375,6 +397,8 @@ class _Sighting:
     # Whether `received_at` is this packet's own time, rather than e.g. its
     # observation's end time -- see `_load_chunks`.
     has_own_time: bool
+    # The file step 11 put this packet's bytes into, if any.
+    file_path: str | None = None
 
 
 @dataclass(slots=True)
@@ -389,9 +413,17 @@ class _Chunk:
     def end(self) -> int:
         return self.offset + len(self.data)
 
+    @property
+    def file_paths(self) -> set[str]:
+        """Every file step 11 put one of this chunk's packets into."""
+        return {s.file_path for s in self.sightings if s.file_path is not None}
 
-def _load_chunks(decoded_packets: pl.DataFrame) -> list[_Chunk]:
-    """Every distinct MPI-looking chunk among the CRC-valid bulk packets.
+
+def _load_chunks(
+    decoded_packets: pl.DataFrame, file_of: dict[str, str]
+) -> list[_Chunk]:
+    """Every distinct MPI-looking chunk among the CRC-valid bulk packets,
+    each packet with the file `file_of` (packet ID -> path) puts it in.
 
     A packet's `received_at` is its own time when it came from a baseline
     decoder, or else (step 2's "estimated", the earliest of its decodes)
@@ -434,6 +466,7 @@ def _load_chunks(decoded_packets: pl.DataFrame) -> list[_Chunk]:
                     source in BASELINE_DECODERS
                     or DEMOD_DECODER in orjson.loads(decoders or "[]")
                 ),
+                file_path=file_of.get(packet_id),
             )
         )
     return list(chunks.values())
@@ -600,16 +633,17 @@ def _overlap_links(
                     yield i, j
 
 
-def _link_chunks(chunks: list[_Chunk]) -> tuple[list[list[int]], Counter[str]]:
-    """Group `chunks` into components that are each (as far as the content
-    and reception times can tell) from one file -- see the module docstring.
-
-    Returns each component's chunk indexes, and a tally of link kinds.
+def _content_links(
+    chunks: list[_Chunk],
+) -> tuple[list[tuple[int, int]], Counter[str]]:
+    """Every pair of `chunks` (indexes) that the content and reception times
+    say are contiguous bytes of one file -- see the module docstring -- and
+    a tally of link kinds.
     """
     by_offset: dict[int, list[int]] = defaultdict(list)
     for i, chunk in enumerate(chunks):
         by_offset[chunk.offset].append(i)
-    uf = _UnionFind(len(chunks))
+    links: list[tuple[int, int]] = []
     tally: Counter[str] = Counter()
 
     for i, chunk in enumerate(chunks):
@@ -617,15 +651,92 @@ def _link_chunks(chunks: list[_Chunk]) -> tuple[list[list[int]], Counter[str]]:
         if kind:
             tally[kind] += 1
         if j is not None:
-            uf.union(i, j)
-    for i, j in _overlap_links(chunks, by_offset):
-        uf.union(i, j)
+            links.append((i, j))
+    for link in _overlap_links(chunks, by_offset):
+        links.append(link)
         tally["overlap"] += 1
+    return links, tally
 
-    components: dict[int, list[int]] = defaultdict(list)
-    for i in range(len(chunks)):
-        components[uf.find(i)].append(i)
-    return list(components.values()), tally
+
+def _attributed_file(chunk: _Chunk, tally: Counter[str]) -> str | None:
+    """The one file step 11 put `chunk`'s packets into, if just one."""
+    paths = chunk.file_paths
+    if len(paths) > 1:
+        tally["chunks_in_two_files"] += 1
+        return None
+    return next(iter(paths), None)
+
+
+def _unattributed_groups(
+    files: list[str | None], links: list[tuple[int, int]]
+) -> tuple[_UnionFind, dict[int, set[str]]]:
+    """The items of no file grouped by the `links` among them, and which
+    files each group (by its root) links to.
+    """
+    uf = _UnionFind(len(files))
+    for i, j in links:
+        if files[i] is None and files[j] is None:
+            uf.union(i, j)
+    linked_files: dict[int, set[str]] = defaultdict(set)
+    for i, j in links:
+        for item, other in ((i, files[j]), (j, files[i])):
+            if files[item] is None and other is not None:
+                linked_files[uf.find(item)].add(other)
+    return uf, linked_files
+
+
+def _merge_into_files(
+    files: list[str | None], links: list[tuple[int, int]], tally: Counter[str]
+) -> list[tuple[str | None, list[int]]]:
+    """Items (indexes, each of the file `files` says or None) grouped by
+    `links` into (file, members) groups with at most one file each: the
+    items of no file linked among themselves, and each such group into the
+    one file it links to, if it links to only one -- see the module
+    docstring. Links between two items of files are ignored. Tallies the
+    items joined to a file, and the groups left apart for linking to two.
+    """
+    uf, linked_files = _unattributed_groups(files, links)
+    by_file: dict[str, list[int]] = defaultdict(list)
+    unattributed: dict[int, list[int]] = defaultdict(list)
+    for i, path in enumerate(files):
+        if path is not None:
+            by_file[path].append(i)
+        else:
+            unattributed[uf.find(i)].append(i)
+    rest: list[tuple[str | None, list[int]]] = []
+    for root, members in unattributed.items():
+        paths = linked_files.get(root, set())
+        if len(paths) == 1:
+            by_file[next(iter(paths))] += members
+            tally["joined_to_file"] += len(members)
+            continue
+        if paths:
+            tally["linked_to_two_files"] += 1
+        rest.append((None, members))
+    return [*sorted(by_file.items()), *rest]
+
+
+def _components(chunks: list[_Chunk], tally: Counter[str]) -> list[_Component]:
+    """`chunks` laid out into components, each (as far as can be told) of
+    one file -- see the module docstring. Tallies how in `tally`.
+
+    One component per file step 11 attributed chunks to, extended by every
+    group of unattributed chunks linked (by content, then by frame counter)
+    to it and no other file; the rest by content and frame counter alone.
+    """
+    files = [_attributed_file(chunk, tally) for chunk in chunks]
+    links, link_tally = _content_links(chunks)
+    tally.update(link_tally)
+    components = [
+        _assemble([chunks[i] for i in members], path)
+        for path, members in _merge_into_files(files, links, tally)
+    ]
+    components = _join_by_counters(components, tally)
+    tally["file_components"] = sum(c.file_path is not None for c in components)
+    tally["file_chunks"] = sum(
+        len(c.chunks) for c in components if c.file_path is not None
+    )
+    return components
 
 
 @dataclass(slots=True)
@@ -638,6 +749,8 @@ class _Component:
     chunks: list[_Chunk]  # Sorted by offset.
     chunk_offsets: list[int]
     conflicting_bytes: int
+    # The file it is, when its chunks are by step 11's attribution.
+    file_path: str | None = None
 
     def has_all(self, start: int, end: int) -> bool:
         """Whether every byte in file offsets [start, end) is present."""
@@ -652,7 +765,7 @@ class _Component:
         return [c for c in self.chunks[first:] if c.offset < end and c.end > start]
 
 
-def _assemble(chunks: list[_Chunk]) -> _Component:
+def _assemble(chunks: list[_Chunk], file_path: str | None = None) -> _Component:
     chunks = sorted(chunks, key=lambda c: c.offset)
     base = chunks[0].offset
     size = max(c.end for c in chunks) - base
@@ -678,6 +791,7 @@ def _assemble(chunks: list[_Chunk]) -> _Component:
         chunks=chunks,
         chunk_offsets=[c.offset for c in chunks],
         conflicting_bytes=sum(contested),
+        file_path=file_path,
     )
 
 
@@ -1020,13 +1134,7 @@ def _timed_spans(
         else:
             pairs.append(spans)
 
-    per_block = [spans[0].duration_ms / spans[0].blocks for spans in pairs]
-    if len(per_block) >= _MIN_SPANS_FOR_MEDIAN:
-        median = statistics.median(per_block)
-        for spans, duration in zip(list(pairs), per_block, strict=True):
-            if abs(duration - median) > BLOCK_DURATION_TOLERANCE * median:
-                outcomes[spans[0].before.start] = _LOST_DURATION
-                pairs.remove(spans)
+    _drop_unusual_durations(pairs, markers, outcomes)
 
     timed: list[tuple[_AnchorSpan, list[_FrameCandidate]]] = []
     for spans in pairs:
@@ -1037,6 +1145,30 @@ def _timed_spans(
             outcomes[spans[0].before.start] = _TIMED
             timed.append(result)
     return timed, outcomes
+
+
+def _drop_unusual_durations(
+    pairs: list[list[_AnchorSpan]], markers: list[_Marker], outcomes: dict[int, str]
+) -> None:
+    """Take every pair of timestamps whose per-block duration is more than
+    `BLOCK_DURATION_TOLERANCE` off its recording's median out of `pairs`,
+    as `_LOST_DURATION` in `outcomes`. Each recording (the spans after one
+    `mpi_start` header) has its own median: one file can hold several, at
+    different integration periods, so data rates.
+    """
+    header_starts = [m.start for m in markers if m.is_header]
+    by_recording: dict[int, list[tuple[list[_AnchorSpan], float]]] = defaultdict(list)
+    for spans in pairs:
+        recording = bisect_right(header_starts, spans[0].before.start)
+        by_recording[recording].append((spans, spans[0].duration_ms / spans[0].blocks))
+    for recording_pairs in by_recording.values():
+        if len(recording_pairs) < _MIN_SPANS_FOR_MEDIAN:
+            continue
+        median = statistics.median(duration for _, duration in recording_pairs)
+        for spans, duration in recording_pairs:
+            if abs(duration - median) > BLOCK_DURATION_TOLERANCE * median:
+                outcomes[spans[0].before.start] = _LOST_DURATION
+                pairs.remove(spans)
 
 
 def _extrapolation_anchors(
@@ -1180,6 +1312,7 @@ def _frame_rows(
                 "anchor_before_at": timing.before_at,
                 "anchor_after_at": timing.after_at,
                 **_parse_frame(c.frame),
+                "file_path": component.file_path,
                 "file_offset": c.first_offset,
                 "first_received_at": min(received, default=None),
                 "last_received_at": max(received, default=None),
@@ -1202,23 +1335,28 @@ def _epoch_ms_to_datetime(epoch_ms: float) -> datetime:
     return _EPOCH + timedelta(milliseconds=epoch_ms)
 
 
-def compute_mpi_frames(decoded_packets: pl.DataFrame) -> pl.DataFrame:
+def compute_mpi_frames(
+    decoded_packets: pl.DataFrame, chunk_attributions: pl.DataFrame | None = None
+) -> pl.DataFrame:
     """Pure computation: `everything_decoded` -> one row per MPI frame
     recovered from bulk file downlinks, with its collection time.
 
     Args:
         decoded_packets: `everything_decoded.parquet`, as written by step 3.
+        chunk_attributions: step 11's `bulk_chunk_attributions.parquet`
+            (`packet_id`, `file_path` and `in_file` are used). None (or
+            empty) to link every chunk by its content alone.
 
     Returns:
         One row per frame, oldest first -- see the module docstring for how
         frames are recovered and timed, and `_OUTPUT_SCHEMA` for the
         columns.
     """
-    return compute_mpi_frames_with_outcomes(decoded_packets)[0]
+    return compute_mpi_frames_with_outcomes(decoded_packets, chunk_attributions)[0]
 
 
 def compute_mpi_frames_with_outcomes(
-    decoded_packets: pl.DataFrame,
+    decoded_packets: pl.DataFrame, chunk_attributions: pl.DataFrame | None = None
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """`compute_mpi_frames`, plus a table of what became of every distinct
     CRC-valid frame received: how many were kept (and how they were
@@ -1226,8 +1364,18 @@ def compute_mpi_frames_with_outcomes(
     """
     if decoded_packets.is_empty():
         return pl.DataFrame(schema=_OUTPUT_SCHEMA), _outcome_table(Counter())
-    rows, _tally, outcomes = _compute_rows(decoded_packets)
+    rows, _tally, outcomes = _compute_rows(
+        decoded_packets, _file_of(chunk_attributions)
+    )
     return _rows_to_df(rows), _outcome_table(outcomes)
+
+
+def _file_of(chunk_attributions: pl.DataFrame | None) -> dict[str, str]:
+    """Packet ID -> the file step 11 put its bytes into."""
+    if chunk_attributions is None or chunk_attributions.is_empty():
+        return {}
+    in_file = chunk_attributions.filter(pl.col("in_file"))
+    return dict(zip(in_file["packet_id"], in_file["file_path"], strict=True))
 
 
 def _rows_to_df(rows: list[dict[str, Any]]) -> pl.DataFrame:
@@ -1345,36 +1493,71 @@ class _EdgeFrame:
 
 @dataclass(slots=True)
 class _Piece:
-    """A component, as a candidate for joining by frame counter."""
+    """A stretch of a component, as a candidate for joining by frame
+    counter: a whole component of no file, or one received run of a file's
+    (see `_pieces`).
+    """
 
     index: int  # Into the list of components.
-    component: _Component
+    start: int  # File offsets, end exclusive.
+    end: int
     first: _EdgeFrame
     last: _EdgeFrame
     received_ats: list[datetime]  # Sorted.
 
-    @property
-    def end(self) -> int:
-        return self.component.base + len(self.component.data)
+
+def _received_runs(component: _Component) -> list[tuple[int, int]]:
+    """Every maximal run of received bytes in `component`, as file offsets
+    [start, end).
+    """
+    runs: list[tuple[int, int]] = []
+    start: int | None = None
+    for pos, have in enumerate(component.have):
+        if have and start is None:
+            start = pos
+        elif not have and start is not None:
+            runs.append((component.base + start, component.base + pos))
+            start = None
+    if start is not None:
+        runs.append((component.base + start, component.base + len(component.have)))
+    return runs
 
 
-def _piece(index: int, component: _Component) -> _Piece | None:
-    frames = list(_iter_received_frames(component, _find_markers(component)))
-    if not frames:
-        return None
-    (first_offset, first, _), (last_offset, last, _) = frames[0], frames[-1]
-    return _Piece(
-        index=index,
-        component=component,
-        first=_EdgeFrame(first_offset, first),
-        last=_EdgeFrame(last_offset, last),
-        received_ats=sorted(
-            s.received_at
-            for chunk in component.chunks
-            for s in chunk.sightings
-            if s.received_at is not None
-        ),
+def _pieces(index: int, component: _Component) -> list[_Piece]:
+    """`component`'s pieces: the whole of it if of no file (as its content
+    linked it, gaps and all), else each received run of it -- so that a
+    piece of no file can be joined into a gap in a file.
+    """
+    end = component.base + len(component.data)
+    ranges = (
+        [(component.base, end)]
+        if component.file_path is None
+        else _received_runs(component)
     )
+    frames = list(_iter_received_frames(component, _find_markers(component)))
+    pieces: list[_Piece] = []
+    for start, stop in ranges:
+        lo = bisect_left(frames, start, key=lambda f: f[0])
+        hi = bisect_left(frames, stop, key=lambda f: f[2])
+        if lo >= hi:
+            continue
+        (first_offset, first, _), (last_offset, last, _) = frames[lo], frames[hi - 1]
+        pieces.append(
+            _Piece(
+                index=index,
+                start=start,
+                end=stop,
+                first=_EdgeFrame(first_offset, first),
+                last=_EdgeFrame(last_offset, last),
+                received_ats=sorted(
+                    s.received_at
+                    for chunk in component.chunks_covering(start, stop)
+                    for s in chunk.sightings
+                    if s.received_at is not None
+                ),
+            )
+        )
+    return pieces
 
 
 def _counters_line_up(before: _EdgeFrame, after: _EdgeFrame) -> bool:
@@ -1417,11 +1600,11 @@ def _counter_links(pieces: list[_Piece]) -> Iterator[tuple[int, int] | None]:
     piece in its file by frame counter, or None for each piece with more
     than one candidate -- see the module docstring.
     """
-    pieces = sorted(pieces, key=lambda p: p.component.base)
-    bases = [p.component.base for p in pieces]
+    pieces = sorted(pieces, key=lambda p: p.start)
+    starts = [p.start for p in pieces]
     for piece in pieces:
         candidates: list[_Piece] = []
-        for other in pieces[bisect_left(bases, piece.end) :]:
+        for other in pieces[bisect_left(starts, piece.end) :]:
             if other.first.offset - piece.last.offset > COUNTER_LINK_MAX_GAP_BYTES:
                 break
             if _counters_line_up(piece.last, other.first) and _received_in_same_pass(
@@ -1433,60 +1616,56 @@ def _counter_links(pieces: list[_Piece]) -> Iterator[tuple[int, int] | None]:
         # Pieces further on that line up too are just later parts of the
         # same file -- but not ones overlapping the nearest.
         nearest = candidates[0]
-        if any(other.component.base < nearest.end for other in candidates[1:]):
+        if any(other.start < nearest.end for other in candidates[1:]):
             yield None
             continue
         yield piece.index, nearest.index
 
 
 def _join_by_counters(
-    groups: list[list[int]],
-    components: list[_Component],
-    chunks: list[_Chunk],
-    tally: Counter[str],
-) -> tuple[list[list[int]], list[_Component]]:
-    """`groups` (each component's chunk indexes) and their `components`,
-    with components separated by a never-received gap joined by frame
-    counter -- see the module docstring. Tallies each link in `tally`.
+    components: list[_Component], tally: Counter[str]
+) -> list[_Component]:
+    """`components`, with those separated by a never-received gap joined by
+    frame counter -- by the same rule as content links: of no file to each
+    other, or into the one file they join -- see the module docstring.
+    Tallies each link in `tally`.
     """
     pieces = [
         piece
         for i, component in enumerate(components)
-        if (piece := _piece(i, component)) is not None
+        for piece in _pieces(i, component)
     ]
-    uf = _UnionFind(len(components))
+    links: list[tuple[int, int]] = []
     for link in _counter_links(pieces):
         if link is None:
             tally["ambiguous_frame_counter"] += 1
-            continue
-        uf.union(*link)
-        tally["frame_counter"] += 1
+        elif link[0] != link[1]:  # Not two runs of one file.
+            links.append(link)
+            tally["frame_counter"] += 1
 
-    joined: dict[int, list[int]] = defaultdict(list)
-    for i in range(len(components)):
-        joined[uf.find(i)].append(i)
-    new_groups: list[list[int]] = []
-    new_components: list[_Component] = []
-    for members in joined.values():
+    joined: list[_Component] = []
+    for path, members in _merge_into_files(
+        [c.file_path for c in components], links, tally
+    ):
         if len(members) == 1:
-            new_groups.append(groups[members[0]])
-            new_components.append(components[members[0]])
-            continue
-        group = [i for member in members for i in groups[member]]
-        new_groups.append(group)
-        new_components.append(_assemble([chunks[i] for i in group]))
-    return new_groups, new_components
+            joined.append(components[members[0]])
+        else:
+            chunks = [chunk for i in members for chunk in components[i].chunks]
+            joined.append(_assemble(chunks, path))
+    return joined
 
 
 def _keep_best(best: dict[bytes, dict[str, Any]], rows: list[dict[str, Any]]) -> None:
     """Add `rows` to `best` (frame bytes -> row), keeping one row per frame:
-    interpolated over extrapolated, then the narrowest span, then earliest.
+    interpolated over extrapolated, then the narrowest span, then one of a
+    file's, then earliest.
     """
 
-    def preference(row: dict[str, Any]) -> tuple[bool, int, datetime]:
+    def preference(row: dict[str, Any]) -> tuple[bool, int, bool, datetime]:
         return (
             row["timing_method"] != _INTERPOLATED,
             row["anchor_span_blocks"] or 0,
+            row["file_path"] is None,
             row["collected_at"],
         )
 
@@ -1516,17 +1695,16 @@ def _measured_ms_per_byte(
 
 
 def _compute_rows(
-    decoded_packets: pl.DataFrame,
+    decoded_packets: pl.DataFrame, file_of: dict[str, str]
 ) -> tuple[list[dict[str, Any]], Counter[str], Counter[str]]:
     """(output rows, link/anchor stats, frames per outcome)."""
-    chunks = _load_chunks(decoded_packets)
+    chunks = _load_chunks(decoded_packets, file_of)
     if not chunks:
         return [], Counter(), Counter()
-    groups, tally = _link_chunks(chunks)
-    components = [_assemble([chunks[i] for i in group]) for group in groups]
-    groups, components = _join_by_counters(groups, components, chunks, tally)
+    tally: Counter[str] = Counter()
+    components = _components(chunks, tally)
     tally["chunks"] = len(chunks)
-    tally["components"] = len(groups)
+    tally["components"] = len(components)
     markers = [_find_markers(component) for component in components]
 
     # Interpolate between pairs of timestamps first: the data rate they
@@ -1605,16 +1783,19 @@ def _write_parquet_atomic(df: pl.DataFrame, path: Path) -> None:
 
 
 def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
-    """Recompute `mpi_frames.parquet` from step 3's output.
+    """Recompute `mpi_frames.parquet` from steps 3 and 11's outputs.
 
-    Reads `everything_decoded.parquet` from `data_dir` (where step 3
-    writes it) and writes the result back into the same directory --
-    parquet-in-parquet-out, no database involved.
+    Reads `everything_decoded.parquet` and `bulk_chunk_attributions.parquet`
+    from `data_dir` (where steps 3 and 11 write them) and writes the result
+    back into the same directory -- parquet-in-parquet-out, no database
+    involved.
     """
     decoded_path = data_dir / step_3_pipeline.OUTPUT_FILENAME
-    if not decoded_path.exists():
-        msg = f"{decoded_path} not found -- run step_3 first."
-        raise FileNotFoundError(msg)
+    attributions_path = data_dir / step_11_pipeline.CHUNK_ATTRIBUTIONS_OUTPUT_FILENAME
+    for path, step in ((decoded_path, "step_3"), (attributions_path, "step_11")):
+        if not path.exists():
+            msg = f"{path} not found -- run {step} first."
+            raise FileNotFoundError(msg)
 
     logger.info(f"Reading {decoded_path}")
     bulk_packets = (
@@ -1633,7 +1814,11 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
         )
         .collect()
     )
-    rows, tally, outcomes = _compute_rows(bulk_packets)
+    logger.info(f"Reading {attributions_path}")
+    chunk_attributions = pl.read_parquet(
+        attributions_path, columns=["packet_id", "file_path", "in_file"]
+    )
+    rows, tally, outcomes = _compute_rows(bulk_packets, _file_of(chunk_attributions))
     result_df = _rows_to_df(rows)
 
     out_path = data_dir / OUTPUT_FILENAME
@@ -1658,5 +1843,7 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
         f"{plural(tally['spans'], 'anchor span')} and {tally['extrapolated_blocks']:,} "
         f"block(s) extrapolated from one timestamp. Quality: "
         f"{result_df.height:,} / {received:,} = {utilized} of the distinct "
-        f"CRC-valid MPI frames received were timed and kept."
+        f"CRC-valid MPI frames received were timed and kept, "
+        f"{result_df['file_path'].is_not_null().sum():,} of them from files "
+        f"step 11 attributed their chunks to."
     )

@@ -89,7 +89,7 @@ if TYPE_CHECKING:
 # What each step is announced as, both in the log ("Starting step 2/5:
 # deduplicate packets.") and in the web UI's status indicator. One table so
 # the two can't drift apart, and so the step count in those messages stays
-# right as steps are added.
+# right as steps are added. In the order the daemon runs them.
 STEP_NAMES = {
     0: "list observations",
     1: "download and demodulate",
@@ -97,12 +97,12 @@ STEP_NAMES = {
     3: "decode packets",
     4: "detect satellite events",
     5: "reassemble telecommand responses",
+    10: "list satellite files",
+    11: "reassemble downlinked files",
     6: "extract MPI frames",
     7: "fetch TLE history",
     8: "summarize MPI collections",
     9: "clean MPI frames",
-    10: "list satellite files",
-    11: "reassemble downlinked files",
     12: "detect TX outages",
     13: "fetch SatNOGS schedule",
     14: "archive geomagnetic forecasts",
@@ -218,14 +218,18 @@ def run_all_steps(  # noqa: PLR0913
     step_3_pipeline.run(data_dir=data_dir, incremental=incremental)
     announce(4)
     step_4_pipeline.run(data_dir=data_dir)
-    # Steps 4, 5 and 6 are independent (all only read step 3's output); they
+    # Steps 4 and 5 are independent (both only read step 3's output); they
     # just run one after the other here to keep the daemon single-threaded.
-    # Step 7 (fetching the TLE history) doesn't depend on any other step;
-    # step 8 reads the output of steps 5-7; step 9 only reads step 6's;
-    # step 10 reads step 5's, step 11 steps 3 and 10's, and step 12 steps 1
+    # Step 10 reads step 5's output, step 11 steps 3 and 10's, step 6 steps
+    # 3 and 11's (so runs after them), step 7 (fetching the TLE history)
+    # none, step 8 steps 3 and 5-7's, step 9 step 6's, and step 12 steps 1
     # and 3's.
     announce(5)
     step_5_pipeline.run(data_dir=data_dir)
+    announce(10)
+    step_10_pipeline.run(data_dir=data_dir)
+    announce(11)
+    step_11_pipeline.run(data_dir=data_dir)
     announce(6)
     step_6_pipeline.run(data_dir=data_dir)
     announce(7)
@@ -234,10 +238,6 @@ def run_all_steps(  # noqa: PLR0913
     step_8_pipeline.run(data_dir=data_dir)
     announce(9)
     step_9_pipeline.run(data_dir=data_dir)
-    announce(10)
-    step_10_pipeline.run(data_dir=data_dir)
-    announce(11)
-    step_11_pipeline.run(data_dir=data_dir)
     announce(12)
     step_12_pipeline.run(data_dir=data_dir)
     # Step 13 (the SatNOGS schedule, for planning downlinks)
