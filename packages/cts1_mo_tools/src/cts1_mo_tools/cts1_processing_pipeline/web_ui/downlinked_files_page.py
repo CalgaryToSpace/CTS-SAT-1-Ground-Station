@@ -496,7 +496,6 @@ def _summary_row(row: dict[str, Any]) -> None:
     facts = [
         ("Size", _size(row["byte_length"])),
         ("File timestamp (UTC)", _when(row.get("file_timestamp")) or "unknown"),
-        ("Kp then", _kp(row.get("kp")) or "unknown"),
         (
             "Received",
             f"{row['received_fraction']:.1%} "
@@ -530,6 +529,47 @@ def _summary_row(row: dict[str, Any]) -> None:
         for label, value in facts:
             ui.label(label).classes("text-grey")
             ui.label(value).classes("break-all")
+
+
+def _at_capture_card(kp: float | None, position: dict[str, Any] | None) -> None:
+    """The space weather and where the satellite was at `file_timestamp`."""
+    with ui.card().props("flat bordered").classes("gap-1"):
+        ui.label("At File Timestamp").classes("font-medium")
+        with ui.grid(columns="auto auto").classes(
+            "gap-x-4 gap-y-1 text-sm items-center"
+        ):
+            ui.label("Kp").classes("text-grey")
+            if kp is None:
+                ui.label("unknown")
+            else:
+                with ui.element():  # keeps the badge its own size in the grid
+                    ui.badge(_kp(kp), color=kp_color(kp)).tooltip(
+                        "Geomagnetic activity then (GFZ)."
+                    )
+            ui.label("Sub-satellite point").classes("text-grey")
+            if position is None:
+                ui.label("unknown (no TLE from before then)")
+                return
+            lat, lon = position["latitude_deg"], position["longitude_deg"]
+            ui.label(f"{lat:.3f}°, {lon:.3f}°").tooltip(
+                "Latitude, longitude (WGS-84), SGP4-propagated."
+            )
+            elevation = position["sun_elevation_deg"]
+            ui.label("Day/night").classes("text-grey")
+            ui.label(
+                f"{downlinked_files.gallery_lighting(elevation)} (Sun "
+                + (
+                    f"{elevation:.1f}° up)"
+                    if elevation >= 0
+                    else f"{-elevation:.1f}° below the horizon)"
+                )
+            ).tooltip(
+                "As the Image Gallery's Day/night filter: where the Sun was in "
+                "the sky at the sub-satellite point."
+            )
+            hours = (position["time"] - position["tle_epoch"]).total_seconds() / 3600
+            ui.label("From TLE").classes("text-grey")
+            ui.label(f"{_when(position['tle_epoch'])} UTC ({hours:.1f} h before)")
 
 
 _CHECKSUM_KIND_LABELS = {"sha256": "SHA-256", "crc16": "CRC16"}
@@ -812,6 +852,7 @@ def _file_viewer(
     downlinks: pl.DataFrame,
     file_key: str,
     mpi_collection_starts: list[datetime],
+    position: dict[str, Any] | None,
 ) -> None:
     if file is None:
         ui.label(f"No downlinked file {file_key!r} -- it may be from an older run.")
@@ -825,7 +866,13 @@ def _file_viewer(
             ).props(
                 f'type=a href="{downlinked_files.file_download_url(row["file_key"])}"'
             )
-        _summary_row(row)
+        # Side by side when there's room; the card wraps below when not.
+        with ui.row().classes("w-full items-start gap-4"):
+            # About one SHA-256 line wide, so values never break mid-word.
+            with ui.column().classes("flex-1 min-w-[min(44rem,100%)] gap-2"):
+                _summary_row(row)
+            if row.get("file_timestamp") is not None:
+                _at_capture_card(row.get("kp"), position)
         _range_checksums_section(file)
         if mpi_collection_starts:
             with ui.row().classes("items-center gap-2"):
@@ -864,6 +911,7 @@ class _ViewerData:
     file: downlinked_files.DownlinkedFile | None
     downlinks: pl.DataFrame
     mpi_collection_starts: list[datetime]
+    position: dict[str, Any] | None  # `downlinked_files.capture_position`
 
 
 def _load_list_data(data_dir: Path) -> _ListData:
@@ -884,6 +932,9 @@ def _load_viewer_data(data_dir: Path, file_key: str) -> _ViewerData:
         )
         if file is not None and file.row["file_path"]
         else [],
+        position=downlinked_files.capture_position(data_dir, timestamp)
+        if file is not None and (timestamp := file.row.get("file_timestamp"))
+        else None,
     )
 
 
@@ -898,7 +949,11 @@ def build_satellite_files_page(data_dir: Path, *, file_key: str | None = None) -
             else:
                 assert isinstance(data, _ViewerData)
                 _file_viewer(
-                    data.file, data.downlinks, file_key, data.mpi_collection_starts
+                    data.file,
+                    data.downlinks,
+                    file_key,
+                    data.mpi_collection_starts,
+                    data.position,
                 )
             return
         list_data = data if isinstance(data, _ListData) else None

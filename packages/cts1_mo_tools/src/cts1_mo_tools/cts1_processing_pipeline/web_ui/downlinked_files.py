@@ -22,11 +22,13 @@ __all__ = [
     "GALLERY_SORTS",
     "DownlinkedFile",
     "capture_metadata_sections",
+    "capture_position",
     "download_filename",
     "enhance_night_image",
     "file_download_url",
     "file_preview_url",
     "filter_gallery_images",
+    "gallery_lighting",
     "join_downlink_ranges",
     "load_downlinked_file",
     "load_downlinked_files",
@@ -140,6 +142,38 @@ def _is_fully_captured(media_type: str, image: bytes | None) -> bool:
         return False
     scan = image.find(b"\xff\xda")
     return scan >= 0 and image.find(b"\xff\xd9", scan) >= 0
+
+
+def capture_position(data_dir: Path, time: datetime) -> dict[str, Any] | None:
+    """`orbit.ephemeris`' row for `time` (sub-satellite point, and the TLE
+    it was propagated from), plus `sun_elevation_deg` there (as
+    `sun_elevations_deg`); None with no TLE history or none before it."""
+    path = data_dir / source_step_1_pipeline.OUTPUT_FILENAME
+    if not path.exists():
+        return None
+    row = orbit.ephemeris(pl.read_parquet(path), [time]).row(0, named=True)
+    if row["tle_epoch"] is None:
+        return None
+    row["sun_elevation_deg"] = float(
+        orbit.ground_sun_elevation_deg(
+            [time], row["latitude_deg"], row["longitude_deg"]
+        )[0]
+    )
+    return row
+
+
+def gallery_lighting(sun_elevation_deg: float | None) -> str:
+    """Which `GALLERY_LIGHTING` filter (other than "All") an image with this
+    `sun_elevation_deg` falls in: "Day", "Night" or "Unknown"."""
+    one = pl.DataFrame(
+        {"sun_elevation_deg": [sun_elevation_deg]},
+        schema={"sun_elevation_deg": pl.Float64},
+    )
+    return next(
+        name
+        for name, keep in GALLERY_LIGHTING.items()
+        if name != "All" and one.select(keep.fill_null(value=False)).item()
+    )
 
 
 def sun_elevations_deg(data_dir: Path, times: list[datetime | None]) -> pl.Series:

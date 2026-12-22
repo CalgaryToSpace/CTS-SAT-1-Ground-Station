@@ -6,11 +6,16 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
+from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
+    pipeline as source_step_1_pipeline,
+)
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import downlinked_files
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.downlinked_files_page import kp_color
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
+
+from .test_orbit import GNSS_FIX_AT, TLE_HISTORY
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -286,3 +291,31 @@ def test_kp_color_scale() -> None:
     assert colors[2] == "amber-9"  # 4+: active
     assert colors[3] == colors[4] == "orange-9"  # 5- is storm level (G1)
     assert colors[5:] == ["purple-10"] * 3  # Hp-scale overshoot clamps
+
+
+def test_capture_position(tmp_path: Path) -> None:
+    assert downlinked_files.capture_position(tmp_path, GNSS_FIX_AT) is None  # no TLEs
+    TLE_HISTORY.write_parquet(tmp_path / source_step_1_pipeline.OUTPUT_FILENAME)
+
+    position = downlinked_files.capture_position(tmp_path, GNSS_FIX_AT)
+    assert position is not None
+    # Within ~1 km of where the satellite's own GNSS said it was.
+    assert abs(position["latitude_deg"] - 9.422838) < 0.02
+    assert abs(position["longitude_deg"] - 133.620262) < 0.02
+    # The same elevation the gallery's Day/night filter goes by.
+    (gallery_elevation,) = downlinked_files.sun_elevations_deg(tmp_path, [GNSS_FIX_AT])
+    assert position["sun_elevation_deg"] == pytest.approx(gallery_elevation)
+    assert downlinked_files.gallery_lighting(position["sun_elevation_deg"]) == "Day"
+    # Before the first TLE: nothing to propagate from.
+    assert (
+        downlinked_files.capture_position(tmp_path, datetime(2026, 1, 1, tzinfo=UTC))
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("elevation", "expected"),
+    [(12.5, "Day"), (0.0, "Day"), (-0.1, "Night"), (None, "Unknown")],
+)
+def test_gallery_lighting(elevation: float | None, expected: str) -> None:
+    assert downlinked_files.gallery_lighting(elevation) == expected
