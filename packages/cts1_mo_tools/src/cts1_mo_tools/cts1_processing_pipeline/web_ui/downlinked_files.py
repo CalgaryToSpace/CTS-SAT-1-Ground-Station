@@ -91,6 +91,7 @@ PARTIAL_FILENAME_SUFFIX = "_partial"
 GALLERY_SORTS = {
     "Last downlinked": ("last_downlinked_at", "file_path"),
     "File timestamp": ("file_timestamp", "_name_key", "file_path"),
+    "Kp": ("kp", "file_timestamp", "file_path"),
     "File name": ("_name_key", "file_path"),
     "File path": ("_path_key", "file_path"),
 }
@@ -119,10 +120,13 @@ def load_downlinked_files(data_dir: Path) -> pl.DataFrame:
     if not path.exists():
         return pl.DataFrame()
     files = pl.scan_parquet(path).drop(_BULKY_COLUMNS).collect()
-    if "file_timestamp" not in files.columns:  # until step 7 next runs after a deploy
+    # Until step 7 next runs after a deploy.
+    if "file_timestamp" not in files.columns:
         files = files.with_columns(
             file_timestamp=pl.lit(None, pl.Datetime("us", "UTC"))
         )
+    if "kp" not in files.columns:
+        files = files.with_columns(kp=pl.lit(None, pl.Float64))
     return files
 
 

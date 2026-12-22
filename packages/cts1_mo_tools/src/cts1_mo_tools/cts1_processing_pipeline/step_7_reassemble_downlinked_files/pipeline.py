@@ -101,10 +101,11 @@ with `in_file` marking the chunks whose bytes went into their file: step 8
 rebuilds MPI data files from them.
 A file's `file_timestamp` is the capture time in its own bytes, else the one
 step 6 has from the satellite's responses (see `file_metadata`). A camera
-image's embedded metadata JSON is kept as `file_metadata`.
+image's embedded metadata JSON is kept as `file_metadata`, and the Kp
+observed then (source step 3's `kp_history.parquet`, if there yet) as `kp`.
 
-Only CRC-valid packets are used. Reads steps 3, 5 (via 6) and 6's
-outputs; parquet-in-parquet-out, recomputed from scratch on every run.
+Only CRC-valid packets are used. Reads steps 3, 5 (via 6) and 6's, and
+source step 3's, outputs; parquet-in-parquet-out, recomputed from scratch on every run.
 """
 
 from __future__ import annotations
@@ -136,6 +137,7 @@ __all__ = [
     "rescue_nearby_chunks",
     "run",
     "summarize_downlinks",
+    "with_kp",
 ]
 
 import hashlib
@@ -166,6 +168,9 @@ from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import (
     RangeChecksum,
     detect_image,
     reassemble_bulk_chunks,
+)
+from cts1_mo_tools.cts1_processing_pipeline.source_step_3_archive_geomag_forecasts import (  # noqa: E501
+    pipeline as source_step_3_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.step_2_deduplicate_packets import (
     sat_clock,
@@ -1565,6 +1570,26 @@ def _with_sent_at(packets: pl.DataFrame, offsets: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def with_kp(files: pl.DataFrame, kp_history: pl.DataFrame) -> pl.DataFrame:
+    """`files` plus `kp`: the Kp of the 3-hour interval its `file_timestamp`
+    falls in (source step 3's `kp_history`: `time` is each interval's
+    start); null with no timestamp or no Kp for it yet."""
+    kp = kp_history.select("time", kp="value").sort("time")
+    return (
+        files.with_row_index("_row")
+        .sort("file_timestamp", nulls_last=True)
+        .join_asof(
+            kp,
+            left_on="file_timestamp",
+            right_on="time",
+            strategy="backward",
+            tolerance=timedelta(hours=3) - timedelta(microseconds=1),
+        )
+        .sort("_row")
+        .drop("_row", "time")
+    )
+
+
 def _write_parquet_atomic(df: pl.DataFrame, path: Path) -> None:
     """Write `df` to `path` via a temp file + rename, so a crash mid-write
     can't leave a truncated/corrupt parquet file at `path`.
@@ -1671,6 +1696,15 @@ def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
     attributed = rescue_nearby_chunks(attributed, files)
     downlinks = summarize_downlinks(attributed)
     downlinked = reassemble_downlinked_files(attributed, files)
+    kp_path = data_dir / source_step_3_pipeline.KP_HISTORY_FILENAME
+    downlinked = with_kp(
+        downlinked,
+        pl.read_parquet(kp_path)
+        if kp_path.exists()
+        else pl.DataFrame(
+            schema={"time": pl.Datetime("us", "UTC"), "value": pl.Float64}
+        ),
+    )
 
     _write_parquet_atomic(
         chunk_attributions(attributed), data_dir / CHUNK_ATTRIBUTIONS_OUTPUT_FILENAME

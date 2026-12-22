@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import polars as pl
 import pytest
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import downlinked_files
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.downlinked_files_page import kp_color
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -65,6 +66,21 @@ def test_gallery_sorts(
     assert "".join(ordered["file_key"]) == expected
 
 
+def test_gallery_sorts_by_kp_undated_last() -> None:
+    images = pl.DataFrame(
+        {
+            "file_path": ["a.jpg", "b.jpg", "c.jpg"],
+            "file_timestamp": [datetime(2026, 11, d, tzinfo=UTC) for d in (1, 2, 3)],
+            "kp": [2.0, None, 6.333],
+        }
+    )
+    for descending, expected in ((True, "cab"), (False, "acb")):
+        ordered = downlinked_files.sort_gallery_images(
+            images, "Kp", descending=descending
+        )
+        assert "".join(p[0] for p in ordered["file_path"]) == expected
+
+
 def test_gallery_reads_files_written_before_file_timestamp(tmp_path: Path) -> None:
     pl.DataFrame(
         {
@@ -83,6 +99,7 @@ def test_gallery_reads_files_written_before_file_timestamp(tmp_path: Path) -> No
     )
 
     assert ordered["file_timestamp"].to_list() == [None]
+    assert ordered["kp"].to_list() == [None]
 
 
 def test_capture_metadata_sections() -> None:
@@ -234,3 +251,11 @@ def test_gallery_time_range() -> None:
     assert keys(start=start) == ["middle", "late"]
     assert keys(end=start) == ["early", "middle"]
     assert keys(start=start, end=end) == ["middle", "late"]
+
+
+def test_kp_color_scale() -> None:
+    colors = [kp_color(kp) for kp in (0, 0.333, 4.333, 4.667, 5, 9, 9.333, 12)]
+    assert colors[:2] == ["green-9", "green-9"]
+    assert colors[2] == "amber-9"  # 4+: active
+    assert colors[3] == colors[4] == "orange-9"  # 5- is storm level (G1)
+    assert colors[5:] == ["purple-10"] * 3  # Hp-scale overshoot clamps

@@ -20,6 +20,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_7_reassemble_downlinked_files.p
     reject_inconsistent_downlinks,
     rescue_nearby_chunks,
     summarize_downlinks,
+    with_kp,
 )
 
 _BASE = datetime(2026, 11, 10, tzinfo=UTC)
@@ -741,3 +742,29 @@ def test_chunk_past_its_files_size_is_unattributed() -> None:
     assert by_offset[0] == Attribution.BEACON
     assert by_offset[2 * _CHUNK] == Attribution.UNATTRIBUTED  # ends at 585 > 400
     assert _file(downlinked, "c/a")["byte_length"] == 400
+
+
+def test_with_kp_joins_the_interval_each_file_falls_in() -> None:
+    kp = pl.DataFrame(
+        {
+            "time": [_BASE, _BASE + timedelta(hours=3)],
+            "value": [1.0, 5.333],
+        }
+    )
+    files = pl.DataFrame(
+        {
+            "file_key": ["late", "undated", "first", "second", "unknown_yet"],
+            "file_timestamp": [
+                _BASE + timedelta(hours=5, minutes=59),
+                None,
+                _BASE + timedelta(hours=2, minutes=59),
+                _BASE + timedelta(hours=3),
+                _BASE + timedelta(hours=6),  # no Kp for 06:00 yet
+            ],
+        },
+        schema_overrides={"file_timestamp": pl.Datetime("us", "UTC")},
+    )
+    out = with_kp(files, kp)
+    assert out["file_key"].to_list() == files["file_key"].to_list()  # order kept
+    assert out["kp"].to_list() == [5.333, None, 1.0, 5.333, None]
+    assert out.columns == ["file_key", "file_timestamp", "kp"]

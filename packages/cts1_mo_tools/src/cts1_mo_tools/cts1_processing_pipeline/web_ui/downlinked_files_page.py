@@ -72,6 +72,20 @@ GALLERY_THUMBNAIL_HEIGHT_PX = 160
 # Tiles shown at first and added per "Load more", so a page load stays well
 # under the previews' rate limit.
 GALLERY_PAGE_SIZE = 50
+# Kp badge colour by whole Kp, 0-9: greens while quiet, through amber
+# (active, 4), into orange-red at storm levels (NOAA G1-G5 at 5-9).
+_KP_COLORS = (
+    "green-9",
+    "green-7",
+    "light-green-8",
+    "lime-9",
+    "amber-9",
+    "orange-9",
+    "deep-orange-9",
+    "red-9",
+    "pink-10",
+    "purple-10",
+)
 
 _STATUS_COLORS = {
     "Verified": "positive",
@@ -118,6 +132,16 @@ def file_page_url(file_key: str) -> str:
 
 def _when(value: datetime | None) -> str:
     return "" if value is None else f"{value:%Y-%m-%d %H:%M:%S}"
+
+
+def _kp(value: float | None) -> str:
+    return "" if value is None else f"{value:.2f}"
+
+
+def kp_color(kp: float) -> str:
+    """`_KP_COLORS`' colour for `kp`, rounded: "5-" (4.67) is storm level, as
+    NOAA counts it."""
+    return _KP_COLORS[min(max(round(kp), 0), len(_KP_COLORS) - 1)]
 
 
 def _size(value: int | None) -> str:
@@ -238,7 +262,9 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
                 .head(limit)
                 .to_dicts()
             ):
-                _gallery_tile(row, enhance=enhance)
+                _gallery_tile(
+                    row, enhance=enhance, show_kp=lighting == "Night" or order == "Kp"
+                )
         with ui.row().classes("w-full items-center justify-between"):
             ui.label(
                 f"Showing {min(limit, len(shown)):,} of {len(shown):,} matching "
@@ -260,7 +286,7 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
                         ).props("flat")
 
 
-def _gallery_tile(row: dict[str, Any], *, enhance: bool) -> None:
+def _gallery_tile(row: dict[str, Any], *, enhance: bool, show_kp: bool) -> None:
     status = downlinked_files.status_text(row)
     with (
         ui.link(target=file_page_url(row["file_key"])).classes(
@@ -282,6 +308,10 @@ def _gallery_tile(row: dict[str, Any], *, enhance: bool) -> None:
                 ui.label(f"{row['received_fraction']:.0%}").classes(
                     "text-caption text-grey"
                 )
+                if show_kp and (kp := row.get("kp")) is not None:
+                    ui.badge(f"Kp {_kp(kp)}", color=kp_color(kp)).tooltip(
+                        "Geomagnetic activity when captured (GFZ)."
+                    )
 
 
 # -- Files table ---------------------------------------------------------------
@@ -465,6 +495,7 @@ def _summary_row(row: dict[str, Any]) -> None:
     facts = [
         ("Size", _size(row["byte_length"])),
         ("File timestamp (UTC)", _when(row.get("file_timestamp")) or "unknown"),
+        ("Kp then", _kp(row.get("kp")) or "unknown"),
         (
             "Received",
             f"{row['received_fraction']:.1%} "

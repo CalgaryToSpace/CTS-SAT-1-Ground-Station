@@ -58,6 +58,7 @@ flowchart TD
     everything_decoded --> step7["Step 7\\nReassemble Downlinked Files"]
     satellite_files --> step7
     satellite_file_mentions --> step7
+    kp_history --> step7
     step7 --> bulk_chunk_attributions[("bulk_chunk_attributions")]
     step7 --> file_downlink_time_periods[("file_downlink_time_periods")]
     step7 --> downlinked_files[("downlinked_files")]
@@ -81,9 +82,10 @@ flowchart TD
     step11 --> tx_outages[("tx_outages")]
     satnogs --> source2["Source step 2\\nFetch SatNOGS Schedule"]
     source2 --> satnogs_schedule[("satnogs_schedule")]
-    gfz[("GFZ Potsdam\\nKp/Hpo Forecasts")]
+    gfz[("GFZ Potsdam\\nKp/Hpo Forecasts,\\nKp History")]
     gfz --> source3["Source step 3\\nArchive Geomagnetic Forecasts"]
     source3 --> geomag_forecasts[("geomag_forecasts")]
+    source3 --> kp_history[("kp_history")]
     %% Invisible links holding source step 1 (which only step 10 reads) up top
     %% with step 0 -- the layout otherwise pulls it down, right next to step 10.
     huggingface ~~~ step0
@@ -102,7 +104,7 @@ flowchart TD
     class mpi_collections,mpi_analyses,mpi_frames_cleaned output
     class satellite_files,satellite_file_mentions,bulk_chunk_attributions output
     class file_downlink_time_periods,downlinked_files,tx_outages output
-    class satnogs_schedule,geomag_forecasts output
+    class satnogs_schedule,geomag_forecasts,kp_history output
 """
 
 RANGE_INPUT_MASK = "####-##-## ##:##:##"
