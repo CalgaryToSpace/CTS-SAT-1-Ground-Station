@@ -284,7 +284,7 @@ def _staleness_cell(value: datetime | None, *, flag: bool) -> dict[str, str]:
 
 
 def _table_freshness_table(
-    tables: list[status_data.TableFreshness], runtimes: dict[int, timedelta]
+    tables: list[status_data.TableFreshness], runtimes: dict[str, timedelta]
 ) -> None:
     with ui.card().classes("w-full"):
         ui.label("Table Freshness").classes("text-lg font-bold")
@@ -324,8 +324,7 @@ def _table_freshness_table(
         ]
         rows = []
         for t in tables:
-            # TABLE_SPECS labels steps "Step N -- Name".
-            runtime = runtimes.get(int(t.step.split()[1]))
+            runtime = runtimes.get(daemon_signals.step_id(t.step))
             row = {
                 "step": t.step,
                 "last_runtime": duration_str(runtime) if runtime is not None else "",
@@ -583,7 +582,7 @@ class _PageData:
 
     counts: status_data.PipelineCounts
     tables: list[status_data.TableFreshness]
-    step_runtimes: dict[int, timedelta]
+    step_runtimes: dict[str, timedelta]
     completeness: status_data.PacketCompletenessSummary
     decoder_stats: list[status_data.DecoderToolStats]
     recent: pl.DataFrame

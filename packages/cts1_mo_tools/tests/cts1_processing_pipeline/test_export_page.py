@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from cts1_mo_tools.cts1_processing_pipeline import daemon
+from cts1_mo_tools.cts1_processing_pipeline import daemon, daemon_signals
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.export_page import (
     PIPELINE_FLOWCHART,
     duckdb_bootstrap_sql,
@@ -19,7 +19,9 @@ def test_flowchart_has_every_table() -> None:
 
 def test_flowchart_has_every_step() -> None:
     missing = [
-        n for n in daemon.STEP_NAMES if f'"Step {n}\\n' not in PIPELINE_FLOWCHART
+        step
+        for step in daemon.STEP_NAMES
+        if f'"{daemon_signals.step_label(step)}\\n' not in PIPELINE_FLOWCHART
     ]
     assert not missing
 

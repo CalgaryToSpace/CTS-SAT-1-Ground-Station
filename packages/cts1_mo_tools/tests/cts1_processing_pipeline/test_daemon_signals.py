@@ -442,15 +442,17 @@ def test_every_step_announces_itself(
             logger.remove(sink_id)
 
     log = "\n".join(messages)
-    for number, name in daemon.STEP_NAMES.items():
-        assert f"Starting step {number}/{daemon.LAST_STEP}: {name} -- backfill." in log
-        assert f"backfill: step {number} ({name})" in details
+    count = len(daemon.STEP_NAMES)
+    for position, (step, name) in enumerate(daemon.STEP_NAMES.items(), start=1):
+        label = daemon_signals.step_label(step)
+        assert f"Starting {label} ({position}/{count}): {name} -- backfill." in log
+        assert f"backfill: {label.lower()} ({name})" in details
 
-    assert f"Finished steps 0-{daemon.LAST_STEP} -- backfill." in log
+    assert f"Finished all {count} steps -- backfill." in log
     # In order, and once each.
-    starts = [m for m in messages if m.startswith("Starting step ")]
-    assert [m.split("/")[0] for m in starts] == [
-        f"Starting step {n}" for n in daemon.STEP_NAMES
+    starts = [m for m in messages if m.startswith("Starting ")]
+    assert [m.split(" (")[0] for m in starts] == [
+        f"Starting {daemon_signals.step_label(step)}" for step in daemon.STEP_NAMES
     ]
     # And each finished step's runtime is recorded for the Pipeline Status page.
     assert set(daemon_signals.read_step_runtimes(tmp_path)) == set(daemon.STEP_NAMES)
@@ -458,10 +460,17 @@ def test_every_step_announces_itself(
 
 def test_step_runtimes_round_trip_and_keep_other_steps(tmp_path: Path) -> None:
     assert daemon_signals.read_step_runtimes(tmp_path) == {}
-    daemon_signals.record_step_runtime(tmp_path, 0, timedelta(seconds=1.5))
-    daemon_signals.record_step_runtime(tmp_path, 3, timedelta(seconds=90))
-    daemon_signals.record_step_runtime(tmp_path, 0, timedelta(seconds=2))
+    daemon_signals.record_step_runtime(tmp_path, "step_0", timedelta(seconds=1.5))
+    daemon_signals.record_step_runtime(tmp_path, "step_3", timedelta(seconds=90))
+    daemon_signals.record_step_runtime(tmp_path, "step_0", timedelta(seconds=2))
     assert daemon_signals.read_step_runtimes(tmp_path) == {
-        0: timedelta(seconds=2),
-        3: timedelta(seconds=90),
+        "step_0": timedelta(seconds=2),
+        "step_3": timedelta(seconds=90),
     }
+
+
+def test_step_labels_and_ids_round_trip() -> None:
+    for step in ("step_6", "source_step_1"):
+        label = daemon_signals.step_label(step)
+        assert daemon_signals.step_id(f"{label} -- Some Name") == step
+    assert daemon_signals.step_label("source_step_1") == "Source step 1"

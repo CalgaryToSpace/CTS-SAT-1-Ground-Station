@@ -55,7 +55,7 @@ from tyro.conf import OmitSubcommandPrefixes
 
 from cts1_mo_tools.satkit_data import ensure_iers_tables
 
-from . import daemon, idle_backfill
+from . import daemon, daemon_signals, idle_backfill
 from .step_0_list_observations import pipeline as step_0_list_observations
 from .step_1_download_and_demodulate import pipeline as step_1_download_and_demodulate
 from .step_2_deduplicate_packets import pipeline as step_2_deduplicate_packets
@@ -244,8 +244,8 @@ class ParquetStepsArgs:
 
 @dataclass(frozen=True, slots=True)
 class DaemonArgs:
-    """Daemon: run steps 0-13 continuously -- an initial backfill of
-    `--start`, then a full steps 0-13 rerun every `--interval` minutes."""
+    """Daemon: run every step continuously -- an initial backfill of
+    `--start`, then a full rerun every `--interval` minutes."""
 
     norad_id: Annotated[str, tyro.conf.Positional] = "69015"
     """NORAD catalog ID of the satellite (default: 69015, CTS-SAT-1)."""
@@ -312,7 +312,7 @@ Command = (
 
 
 # The steps that take nothing but `--data-dir` (the parquet-in-parquet-out
-# ones), by their args type, with their step number -- in the order
+# ones), by their args type, with their step ID -- in the order
 # `parquet_steps` runs them (the daemon's: each after the steps it reads).
 _DATA_DIR_ONLY_STEPS: dict[
     type[
@@ -327,25 +327,26 @@ _DATA_DIR_ONLY_STEPS: dict[
         | Step11Args
         | Step12Args
     ],
-    tuple[int, Callable[..., None]],
+    tuple[str, Callable[..., None]],
 ] = {
-    Step2Args: (2, step_2_deduplicate_packets.run),
-    Step3Args: (3, step_3_decode_packets.run),
-    Step4Args: (4, step_4_detect_satellite_events.run),
-    Step5Args: (5, step_5_reassemble_tcmd_responses.run),
-    Step10Args: (10, step_10_list_satellite_files.run),
-    Step11Args: (11, step_11_reassemble_downlinked_files.run),
-    Step6Args: (6, step_6_extract_mpi_frames.run),
-    Step8Args: (8, step_8_summarize_mpi_collections.run),
-    Step9Args: (9, step_9_clean_mpi_frames.run),
-    Step12Args: (12, step_12_detect_tx_outages.run),
+    Step2Args: ("step_2", step_2_deduplicate_packets.run),
+    Step3Args: ("step_3", step_3_decode_packets.run),
+    Step4Args: ("step_4", step_4_detect_satellite_events.run),
+    Step5Args: ("step_5", step_5_reassemble_tcmd_responses.run),
+    Step10Args: ("step_10", step_10_list_satellite_files.run),
+    Step11Args: ("step_11", step_11_reassemble_downlinked_files.run),
+    Step6Args: ("step_6", step_6_extract_mpi_frames.run),
+    Step8Args: ("step_8", step_8_summarize_mpi_collections.run),
+    Step9Args: ("step_9", step_9_clean_mpi_frames.run),
+    Step12Args: ("step_12", step_12_detect_tx_outages.run),
 }
 
 
 def _run_parquet_steps(data_dir: Path) -> None:
     """Run every step in `_DATA_DIR_ONLY_STEPS`, in order."""
-    for number, run in _DATA_DIR_ONLY_STEPS.values():
-        logger.info(f"Starting step {number}: {daemon.STEP_NAMES[number]}.")
+    for step, run in _DATA_DIR_ONLY_STEPS.values():
+        label = daemon_signals.step_label(step)
+        logger.info(f"Starting {label}: {daemon.STEP_NAMES[step]}.")
         run(data_dir=data_dir)
     logger.info("Finished the parquet-in-parquet-out steps.")
 

@@ -1,4 +1,4 @@
-"""Daemon: run steps 0-13 continuously.
+"""Daemon: run every pipeline step continuously.
 
 Runs steps 0 through 6 once as a backfill of `start` (a duration like "24
 hours" or an ISO 8601 date/datetime -- same syntax as step 0/1's own
@@ -86,28 +86,28 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from pathlib import Path
 
-# What each step is announced as, both in the log ("Starting step 2/5:
-# deduplicate packets.") and in the web UI's status indicator. One table so
-# the two can't drift apart, and so the step count in those messages stays
-# right as steps are added. In the order the daemon runs them.
+# What each step is announced as, by its ID (see `daemon_signals.step_label`),
+# both in the log ("Starting Step 2 (3/15): deduplicate packets.") and in the
+# web UI's status indicator. One table so the two can't drift apart, and so
+# the step count in those messages stays right as steps are added. In the
+# order the daemon runs them.
 STEP_NAMES = {
-    0: "list observations",
-    1: "download and demodulate",
-    2: "deduplicate packets",
-    3: "decode packets",
-    4: "detect satellite events",
-    5: "reassemble telecommand responses",
-    10: "list satellite files",
-    11: "reassemble downlinked files",
-    6: "extract MPI frames",
-    7: "fetch TLE history",
-    8: "summarize MPI collections",
-    9: "clean MPI frames",
-    12: "detect TX outages",
-    13: "fetch SatNOGS schedule",
-    14: "archive geomagnetic forecasts",
+    "step_0": "list observations",
+    "step_1": "download and demodulate",
+    "step_2": "deduplicate packets",
+    "step_3": "decode packets",
+    "step_4": "detect satellite events",
+    "step_5": "reassemble telecommand responses",
+    "step_10": "list satellite files",
+    "step_11": "reassemble downlinked files",
+    "step_6": "extract MPI frames",
+    "step_7": "fetch TLE history",
+    "step_8": "summarize MPI collections",
+    "step_9": "clean MPI frames",
+    "step_12": "detect TX outages",
+    "step_13": "fetch SatNOGS schedule",
+    "step_14": "archive geomagnetic forecasts",
 }
-LAST_STEP = max(STEP_NAMES)
 
 # How often the sleep between requeries wakes up to check for a trigger
 # request from the web UI. Matched to the status heartbeat so one poll loop
@@ -162,7 +162,7 @@ def run_all_steps(  # noqa: PLR0913
     run_label: str,
     incremental: bool = False,
 ) -> None:
-    """Run steps 0-13 once, publishing which step is in flight as it goes.
+    """Run every step once, publishing which step is in flight as it goes.
 
     `incremental` makes steps 2 and 3 only reprocess what changed since
     their last run (see `partitions`), rather than everything.
@@ -177,28 +177,30 @@ def run_all_steps(  # noqa: PLR0913
 
     # The step in flight and when it started, so `announce` can record how
     # long the previous one took. A step that raises is never recorded.
-    current: list[tuple[int, float]] = []
+    current: list[tuple[str, float]] = []
 
     def finish_current_step() -> None:
         if current:
-            number, started = current.pop()
+            step, started = current.pop()
             daemon_signals.record_step_runtime(
-                data_dir, number, timedelta(seconds=time.monotonic() - started)
+                data_dir, step, timedelta(seconds=time.monotonic() - started)
             )
 
-    def announce(number: int) -> None:
-        """Log and publish that step `number` is starting."""
+    def announce(step: str) -> None:
+        """Log and publish that step `step` (its ID) is starting."""
         finish_current_step()
-        current.append((number, time.monotonic()))
-        name = STEP_NAMES[number]
-        logger.info(f"Starting step {number}/{LAST_STEP}: {name} -- {run_label}.")
+        current.append((step, time.monotonic()))
+        name = STEP_NAMES[step]
+        label = daemon_signals.step_label(step)
+        position = f"{list(STEP_NAMES).index(step) + 1}/{len(STEP_NAMES)}"
+        logger.info(f"Starting {label} ({position}): {name} -- {run_label}.")
         reporter.set(
-            DaemonState.PROCESSING, detail=f"{run_label}: step {number} ({name})"
+            DaemonState.PROCESSING, detail=f"{run_label}: {label.lower()} ({name})"
         )
 
-    announce(0)
+    announce("step_0")
     step_0_pipeline.run(norad_id=norad_id, data_dir=data_dir, start=start)
-    announce(1)
+    announce("step_1")
     step_1_pipeline.run(
         norad_id=norad_id,
         data_dir=data_dir,
@@ -212,11 +214,11 @@ def run_all_steps(  # noqa: PLR0913
             done, total, "observations"
         ),
     )
-    announce(2)
+    announce("step_2")
     step_2_pipeline.run(data_dir=data_dir, incremental=incremental)
-    announce(3)
+    announce("step_3")
     step_3_pipeline.run(data_dir=data_dir, incremental=incremental)
-    announce(4)
+    announce("step_4")
     step_4_pipeline.run(data_dir=data_dir)
     # Steps 4 and 5 are independent (both only read step 3's output); they
     # just run one after the other here to keep the daemon single-threaded.
@@ -224,32 +226,32 @@ def run_all_steps(  # noqa: PLR0913
     # 3 and 11's (so runs after them), step 7 (fetching the TLE history)
     # none, step 8 steps 3 and 5-7's, step 9 step 6's, and step 12 steps 1
     # and 3's.
-    announce(5)
+    announce("step_5")
     step_5_pipeline.run(data_dir=data_dir)
-    announce(10)
+    announce("step_10")
     step_10_pipeline.run(data_dir=data_dir)
-    announce(11)
+    announce("step_11")
     step_11_pipeline.run(data_dir=data_dir)
-    announce(6)
+    announce("step_6")
     step_6_pipeline.run(data_dir=data_dir)
-    announce(7)
+    announce("step_7")
     step_7_pipeline.run(norad_id=norad_id, data_dir=data_dir)
-    announce(8)
+    announce("step_8")
     step_8_pipeline.run(data_dir=data_dir)
-    announce(9)
+    announce("step_9")
     step_9_pipeline.run(data_dir=data_dir)
-    announce(12)
+    announce("step_12")
     step_12_pipeline.run(data_dir=data_dir)
     # Step 13 (the SatNOGS schedule, for planning downlinks)
     # doesn't depend on any other step either.
-    announce(13)
+    announce("step_13")
     step_13_pipeline.run(norad_id=norad_id, data_dir=data_dir)
     # Step 14 (GFZ's Kp/Hpo forecasts, for the Space Weather page) neither.
-    announce(14)
+    announce("step_14")
     step_14_pipeline.run(data_dir=data_dir)
     finish_current_step()
 
-    logger.info(f"Finished steps 0-{LAST_STEP} -- {run_label}.")
+    logger.info(f"Finished all {len(STEP_NAMES)} steps -- {run_label}.")
 
 
 def sleep_until_next_run(
@@ -320,7 +322,7 @@ def run(  # noqa: PLR0913
     tools: tuple[str, ...] | None = None,
     idle_backfill: bool = False,
 ) -> None:
-    """Run steps 0-13 forever: one backfill of `start`, then a rerun every
+    """Run every step forever: one backfill of `start`, then a rerun every
     `interval` minutes covering the same span (plus whatever's new).
 
     Args:
