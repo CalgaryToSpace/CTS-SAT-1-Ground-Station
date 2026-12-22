@@ -1019,7 +1019,8 @@ def with_info(rows: list[list[str]], info: list[list[str]]) -> list[list[str]]:
 
 def to_xlsx(rows: list[list[str]], info: list[list[str]] | None = None) -> bytes:
     """An .xlsx of `rows` (the first one a bold header), in a monospaced font,
-    under `info`'s key-value rows (keys bold) and a blank row, if any."""
+    under `info`'s key-value rows (keys bold, values merged across the table's
+    columns) and a blank row, if any."""
     return to_xlsx_sheets({"Plan": (rows, info or [])})
 
 
@@ -1046,10 +1047,24 @@ def _fill_sheet(sheet: Any, rows: list[list[str]], info: list[list[str]]) -> Non
             cell.font = Font(name="Consolas", bold=bold)
             if r <= len(info):  # Multi-line notes, on their lines.
                 cell.alignment = Alignment(wrap_text=True, vertical="top")
-    for i, column in enumerate(zip(*rows, strict=True), start=1):
-        width = min(max(len(v) for v in column) + 2, 100)
+    widths = [
+        min(max(len(v) for v in column) + 2, 100) for column in zip(*rows, strict=True)
+    ]
+    for i, width in enumerate(widths, start=1):
         sheet.column_dimensions[get_column_letter(i)].width = width
-    sheet.freeze_panes = f"A{header_row + 1}"
+    # Each info value across the table's width, so long notes wrap wide.
+    last = len(widths)
+    for r, (_, *value) in enumerate(info, start=1):
+        if last <= 2 or not value:  # noqa: PLR2004 -- key + one value column
+            continue
+        sheet.merge_cells(start_row=r, start_column=2, end_row=r, end_column=last)
+        # Excel doesn't fit a merged cell's row height to its text: set it.
+        chars = sum(widths[1:])
+        lines = sum(
+            max(1, math.ceil(len(line) / chars)) for line in value[0].splitlines()
+        )
+        if lines > 1:
+            sheet.row_dimensions[r].height = 15 * lines
 
 
 # ---------------------------------------------------------------------

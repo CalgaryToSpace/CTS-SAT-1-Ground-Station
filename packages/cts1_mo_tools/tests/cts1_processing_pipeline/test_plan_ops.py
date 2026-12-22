@@ -951,7 +951,10 @@ def test_table_exports() -> None:
     assert sheet["A4"].value == "Uplink pass"
     assert sheet["A4"].font.bold
     assert sheet["F5"].value == "CTS1+a(x;y)"
-    assert sheet.freeze_panes == "A5"
+    assert sheet.freeze_panes is None
+    # Info values span the table's columns; a 2-line note gets 2 lines' height.
+    assert {str(m) for m in sheet.merged_cells.ranges} == {"B1:J1", "B2:J2"}
+    assert sheet.row_dimensions[2].height == 30
 
     book = openpyxl.load_workbook(
         io.BytesIO(
@@ -961,7 +964,7 @@ def test_table_exports() -> None:
     assert book.sheetnames == ["Later", "2026-12-13 0616Z"]
     assert book["Later"]["F2"].value == "CTS1+a(x;y)"
     assert book["2026-12-13 0616Z"]["F5"].value == "CTS1+a(x;y)"
-    assert book["2026-12-13 0616Z"].freeze_panes == "A5"
+    assert book["2026-12-13 0616Z"].freeze_panes is None
 
 
 def test_load_incomplete_files(tmp_path: Path) -> None:
