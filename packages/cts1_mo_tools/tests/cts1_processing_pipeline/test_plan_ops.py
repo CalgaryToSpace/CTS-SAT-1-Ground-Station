@@ -954,7 +954,7 @@ def test_table_exports() -> None:
     assert sheet.freeze_panes is None
     # Info values span the table's columns; a 2-line note gets 2 lines' height.
     assert {str(m) for m in sheet.merged_cells.ranges} == {"B1:J1", "B2:J2"}
-    assert sheet.row_dimensions[2].height == 30
+    assert sheet.row_dimensions[2].height == 30  # pyright: ignore[reportUnknownMemberType]
 
     book = openpyxl.load_workbook(
         io.BytesIO(
@@ -990,6 +990,32 @@ def test_load_incomplete_files(tmp_path: Path) -> None:
     ).write_parquet(tmp_path / "downlinked_files.parquet")
     files = plan_ops.load_incomplete_files(tmp_path)
     assert files["file_path"].to_list() == ["a", "never", "c/x.jpg", "c/y.img"]
+
+
+def test_load_deletable_files(tmp_path: Path) -> None:
+    assert plan_ops.load_deletable_files(tmp_path, []).is_empty()
+    pl.DataFrame(
+        {
+            "file_path": [
+                *("c/ok.jpg", "c/a_ok.jpg", "c/bad_sha.jpg", "c/no_sha.jpg"),
+                *("c/partial.jpg", "c/gone.jpg", "c/planned.jpg", None),
+            ],
+            "file_size": [10, 20, 10, 10, 10, 10, 10, 10],
+            "last_downlinked_at": [AOS] * 8,
+            "is_complete": [True, True, True, True, False, True, True, True],
+            "sha256_verified": [True, True, False, None, None, True, True, True],
+            "listing_status": [
+                *(None, "listed", "listed", "listed", "listed"),
+                *("not_in_latest_listing", "listed", "listed"),
+            ],
+        }
+    ).write_parquet(tmp_path / "downlinked_files.parquet")
+    planned = [{"telecommand": "CTS1+fs_delete_file(c/planned.jpg)"}]
+    files = plan_ops.load_deletable_files(tmp_path, planned)
+    assert files["file_path"].to_list() == ["c/a_ok.jpg", "c/ok.jpg"]
+    (row,) = plan_ops.delete_file_rows(["c/ok.jpg"])
+    assert row["telecommand"] == "CTS1+fs_delete_file(c/ok.jpg)"
+    assert not plan_ops.invalid_fields(plan_ops.FIELD_DEFAULTS | row, None)
 
 
 def test_load_planned_files(tmp_path: Path) -> None:

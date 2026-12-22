@@ -1336,6 +1336,57 @@ def downlink_targets(
     return targets
 
 
+DELETE_FILE_COMMAND: Final = "CTS1+fs_delete_file({path})"
+
+
+def load_deletable_files(
+    data_dir: Path, commands: Iterable[dict[str, Any]]
+) -> pl.DataFrame:
+    """Step 11's files that are safe to delete from the satellite: every byte
+    downlinked and reassembled, and matching the satellite's SHA-256 -- but
+    ones most likely deleted already, or with an fs_delete_file in the plan
+    (`commands`); by path. Columns: file_path, file_size, last_downlinked_at.
+    """
+    path = data_dir / step_11_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
+    columns = ["file_path", "file_size", "last_downlinked_at"]
+    if not path.exists():
+        return pl.DataFrame(schema={k: _INCOMPLETE_FILES_SCHEMA[k] for k in columns})
+    planned = {
+        c["telecommand"].removeprefix("CTS1+fs_delete_file(").removesuffix(")")
+        for c in commands
+        if str(c["telecommand"] or "").startswith("CTS1+fs_delete_file(")
+    }
+    return (
+        pl.read_parquet(
+            path, columns=[*columns, "is_complete", "sha256_verified", "listing_status"]
+        )
+        .filter(
+            pl.col("file_path").is_not_null(),
+            pl.col("is_complete"),  # A null (unknown) drops the file too.
+            pl.col("sha256_verified"),
+            pl.col("listing_status").ne_missing(
+                step_10_pipeline.ListingStatus.NOT_IN_LATEST_LISTING
+            ),
+            ~pl.col("file_path").is_in(list(planned)),
+        )
+        .select(columns)
+        .sort("file_path")
+    )
+
+
+def delete_file_rows(paths: Iterable[str]) -> list[dict[str, Any]]:
+    """A Single row deleting each of `paths` (as `load_deletable_files`
+    gives them), run as soon as uplinked."""
+    return [
+        {
+            "mode": "Single",
+            "telecommand": DELETE_FILE_COMMAND.format(path=p),
+            "notes": f"Delete {p}: downlinked whole, SHA-256 verified",
+        }
+        for p in paths
+    ]
+
+
 LIST_DIRECTORY_COMMAND: Final = "CTS1+fs_list_directory_json({path},{offset},{count})"
 DEFAULT_LISTING_PAGE: Final = 25
 """Entries per listing: more can overflow the response buffer."""

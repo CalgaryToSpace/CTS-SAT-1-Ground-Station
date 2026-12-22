@@ -1884,6 +1884,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             region_photo_tab = ui.tab("Photos of Aurora/STEVE")
             place_photo_tab = ui.tab("Photo of a place")
             list_dirs_tab = ui.tab("List directories")
+            delete_tab = ui.tab("Delete downlinked files")
         with ui.tab_panels(tabs, value=recipe_tab).classes("w-full") as panels:
             with ui.tab_panel(recipe_tab):
                 ui.label(
@@ -2079,6 +2080,31 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 ).classes("w-full")
                 dirs_table.props("dense virtual-scroll").style("height: 20rem")
                 dirs_info = ui.label().classes("text-sm text-gray-600")
+            with ui.tab_panel(delete_tab):
+                ui.label(
+                    "Deletes each ticked file from the satellite, as soon as "
+                    "uplinked: files downlinked whole, reassembled and matching "
+                    "the satellite's SHA-256, still on it (by the latest "
+                    "listing) and not already being deleted in the plan."
+                ).classes("text-sm")
+                delete_paths = ui.input(
+                    "Paths containing (blank = all)", value="camera/"
+                ).classes("w-full")
+                delete_table = ui.table(
+                    columns=[
+                        {"name": k, "label": label, "field": k, "sortable": True}
+                        for k, label in (
+                            ("path", "File"),
+                            ("size", "Size (B)"),
+                            ("downlinked", "Last downlinked (UTC)"),
+                        )
+                    ],
+                    column_defaults={"align": "left"},
+                    rows=[],
+                    row_key="path",
+                    selection="multiple",
+                ).classes("w-full")
+                delete_table.props("dense virtual-scroll").style("height: 20rem")
             with ui.tab_panel(region_photo_tab):
                 ui.label(
                     "On each nighttime crossing of the regions (as the MPI ops "
@@ -2325,6 +2351,11 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     shift_sec=plan_ops.offset_seconds(shift.value or ""),
                     tle_params=_tle_params,
                 )
+            if _on(delete_tab):
+                ticked = {r["path"] for r in delete_table.selected}
+                return plan_ops.delete_file_rows(
+                    r["path"] for r in delete_table.rows if r["path"] in ticked
+                )
             if _on(list_dirs_tab):
                 ticked = {r["path"] for r in dirs_table.selected}
                 return plan_ops.list_directory_rows(
@@ -2480,6 +2511,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 )
             if _on(list_dirs_tab):
                 return f"🪄 List directories: {plural(len(rows), 'listing')}"
+            if _on(delete_tab):
+                return f"🪄 Delete downlinked files: {plural(len(rows), 'file')}"
             if _on(all_tab):
                 files_ = len({r["telecommand"] for r in rows})
                 where = f" in {all_paths.value}" if all_paths.value else ""
@@ -2623,6 +2656,29 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             dirs_table.selected = [r for r in dirs_table.rows if r["path"] in ticked]
             dirs_table.update()
 
+        deletable = plan_ops.load_deletable_files(data_dir, commands)
+
+        def _refresh_deletable() -> None:
+            """A row per deletable file under the filter, all ticked: a file
+            shown again by a filter change is ticked again too."""
+            delete_table.rows = [
+                {
+                    "path": r["file_path"],
+                    "size": f"{r['file_size']:,}" if r["file_size"] is not None else "",
+                    "downlinked": plan_ops.format_time(r["last_downlinked_at"])
+                    if r["last_downlinked_at"]
+                    else "",
+                }
+                for r in deletable.iter_rows(named=True)
+                if (delete_paths.value or "") in r["file_path"]
+            ]
+            delete_table.selected = list(delete_table.rows)
+            delete_table.update()
+
+        _refresh_deletable()
+        delete_paths.on_value_change(_refresh_deletable)
+        delete_paths.on_value_change(_count)
+        delete_table.on_select(_count)
         _refresh_dirs()
         dirs_table.selected = list(dirs_table.rows)  # All ticked at first.
         dirs_table.update()
