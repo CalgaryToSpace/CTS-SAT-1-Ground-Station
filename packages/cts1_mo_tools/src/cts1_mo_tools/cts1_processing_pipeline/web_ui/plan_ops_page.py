@@ -1140,10 +1140,29 @@ def _build_planner(  # noqa: C901, PLR0915
             [k in _unused_fields(c["mode"] or "") for k in plan_ops.TABLE_COLUMNS]
             for c in shown
         ]
+        # As the sheet shows them (none with Validate off): fields that won't
+        # build an agenda, and each row's Check warning (as a last column).
+        bad = [[False] * len(table[0])] + [
+            [k in c["bad"].split(",") for k in plan_ops.TABLE_COLUMNS] for c in shown
+        ]
+        if any(c["check"] for c in shown):
+            table = [[*table[0], "Check"]] + [
+                [*row, c["check"]] for row, c in zip(table[1:], shown, strict=True)
+            ]
+            unused = [[*row, False] for row in unused]
+            bad = [[*row, False] for row in bad]
         if len({row[0] for row in table[1:]}) <= 1:  # Its "Uplink pass" column.
             table = [row[1:] for row in table]
             unused = [row[1:] for row in unused]
-        args = orjson.dumps([table, unused, _info(), title, filename]).decode()
+            bad = [row[1:] for row in bad]
+        flagged = [False] + [bool(c["check"]) for c in shown]
+        aos = _selected_aos()
+        counts = plan_ops.agenda_counts_str(
+            shown, plan_ops.parse_stored_time(aos) if aos else None
+        )
+        args = orjson.dumps(
+            [table, unused, _info(), title, filename, bad, flagged, counts]
+        ).decode()
         error = await ui.run_javascript(f"return await planPng(...{args});")
         if error:
             ui.notify(f"Couldn't make the image ({error}).", type="negative")
