@@ -10,7 +10,10 @@ from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history impo
     pipeline as source_step_1_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import downlinked_files
-from cts1_mo_tools.cts1_processing_pipeline.web_ui.downlinked_files_page import kp_color
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.downlinked_files_page import (
+    back_target,
+    kp_color,
+)
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -319,3 +322,17 @@ def test_capture_position(tmp_path: Path) -> None:
 )
 def test_gallery_lighting(elevation: float | None, expected: str) -> None:
     assert downlinked_files.gallery_lighting(elevation) == expected
+
+
+@pytest.mark.parametrize(
+    ("referer", "expected"),
+    [
+        ("http://127.0.0.1:8089/image-gallery", "/image-gallery"),
+        ("https://gs.example/image-gallery?x=1", "/image-gallery"),
+        ("http://127.0.0.1:8089/satellite-files", "/satellite-files"),
+        ("http://127.0.0.1:8089/image-map", "/satellite-files"),
+        (None, "/satellite-files"),  # opened directly, or no Referer sent
+    ],
+)
+def test_back_target(referer: str | None, expected: str) -> None:
+    assert back_target(referer)[0] == expected

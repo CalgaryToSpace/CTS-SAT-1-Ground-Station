@@ -67,8 +67,11 @@ def test_run_appends_only_changed_runs(
     def fetch(index: str) -> pl.DataFrame:
         return _forecast(medians[index])
 
+    def no_kp_refresh(data_dir: Path) -> None:
+        del data_dir  # offline: this test is about the forecast archive
+
     monkeypatch.setattr(source_step_3_pipeline, "fetch_forecast", fetch)
-    monkeypatch.setattr(source_step_3_pipeline, "refresh_kp_history", lambda _: None)
+    monkeypatch.setattr(source_step_3_pipeline, "refresh_kp_history", no_kp_refresh)
     source_step_3_pipeline.run(data_dir=tmp_path)
     source_step_3_pipeline.run(data_dir=tmp_path)
     path = tmp_path / source_step_3_pipeline.OUTPUT_FILENAME

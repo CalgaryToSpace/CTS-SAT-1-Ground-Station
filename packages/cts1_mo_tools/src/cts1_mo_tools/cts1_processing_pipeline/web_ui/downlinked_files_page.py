@@ -25,7 +25,7 @@ import inspect
 from dataclasses import dataclass
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import orjson
 from nicegui import run, ui
@@ -938,8 +938,20 @@ def _load_viewer_data(data_dir: Path, file_key: str) -> _ViewerData:
     )
 
 
-def build_satellite_files_page(data_dir: Path, *, file_key: str | None = None) -> None:
-    """The page -- the list of files, or with `file_key` that file's viewer."""
+def back_target(referer: str | None) -> tuple[str, str]:
+    """A file viewer's back button's (href, tooltip): the Image Gallery if
+    that's where it was opened from (by the request's `Referer`), else the
+    list of files."""
+    if referer and urlparse(referer).path == IMAGE_GALLERY_PATH:
+        return IMAGE_GALLERY_PATH, "Image Gallery"
+    return SATELLITE_FILES_PATH, "All files"
+
+
+def build_satellite_files_page(
+    data_dir: Path, *, file_key: str | None = None, referer: str | None = None
+) -> None:
+    """The page -- the list of files, or with `file_key` that file's viewer
+    (see `back_target` for `referer`)."""
 
     @ui.refreshable
     def content(data: _ListData | _ViewerData | None) -> None:
@@ -975,9 +987,10 @@ def build_satellite_files_page(data_dir: Path, *, file_key: str | None = None) -
         with ui.row().classes("w-full items-center justify-between"):
             with ui.row().classes("items-center gap-2"):
                 if file_key is not None:
+                    href, tooltip = back_target(referer)
                     ui.button(icon="arrow_back").props(
-                        f'flat round type=a href="{SATELLITE_FILES_PATH}"'
-                    ).tooltip("All files")
+                        f'flat round type=a href="{href}"'
+                    ).tooltip(tooltip)
                 ui.label("Satellite Files").classes("text-2xl font-bold")
             ui.button("Refresh", icon="refresh", on_click=_reload)
         content(None)
