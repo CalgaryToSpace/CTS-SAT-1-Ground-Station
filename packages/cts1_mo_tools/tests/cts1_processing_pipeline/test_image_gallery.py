@@ -126,10 +126,37 @@ def test_capture_metadata_sections() -> None:
     }
 
 
+def test_capture_metadata_sections_v3() -> None:
+    # A real v3 header (2026-12-20_174806Z.jpg): "ok" is gone, "css" is new.
+    sections = downlinked_files.capture_metadata_sections(
+        '{"blob":"camera_capture_v3","lighting":"d","epoch_ms":1797788886494,'
+        '"sync_src":"G","sec_since_sync":429,"pre_capture_ms":157,"adcs":'
+        '{"ctrl_mode":5,"est_mode":6,"rpy_deg":[-0.08,-29.74,0.03],"css":'
+        '{"zenith":4,"nadir":100,"normal":19,"anti_normal":4,"mpi":[4,4],'
+        '"antenna":[91,94]}},"cam_telemetry":{"sentences":730,"fw":"7.0"}}'
+    )
+
+    adcs = dict(sections["ADCS"])
+    assert adcs["Attitude (roll, pitch, yaw)"] == "-0.08, -29.74, 0.03 deg"
+    assert adcs["Sun sensors (raw)"] == (
+        "zenith 4, nadir 100, normal 19, anti-normal 4, mpi 4/4, antenna 91/94"
+    )
+    assert "ADCS" not in adcs  # not "no response"
+
+
 @pytest.mark.parametrize(
     ("adcs", "expected"),
     [
         ('{"ok":false,"err":4}', [("ADCS", "no response (error 4)")]),
+        (
+            '{"ctrl_mode":5,"est_mode":6,"rpy_deg":[1,2,3],"css_err":7}',
+            [
+                ("Control mode", "5 - XYZ-Wheel control"),
+                ("Estimation mode", "6 - MEMS gyro EKF"),
+                ("Attitude (roll, pitch, yaw)", "1, 2, 3 deg"),
+                ("Sun sensors (raw)", "error 7"),
+            ],
+        ),
         (
             '{"ok":true,"ctrl_mode":15,"est_mode":99,"att_err":3,"target":{"err":5}}',
             [

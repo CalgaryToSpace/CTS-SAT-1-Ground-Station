@@ -31,7 +31,7 @@ from cts1_mo_tools.cts1_decode_satnogs_packets import MAX_VALID_EPOCH_MS
 # An unset clock counts from 1970 (OBC) or 1980 (the ADCS's MS-DOS dates).
 _MIN_PLAUSIBLE = datetime(2020, 1, 1, tzinfo=UTC)
 
-# `camera_capture_v2`'s metadata JSON is the first line of a .img and the EXIF
+# `camera_capture_v2`/`_v3`'s metadata JSON is the first line of a .img and the EXIF
 # description of a .jpg. Matched by itself, as either may be partly downlinked.
 _EPOCH_MS_RE = re.compile(rb'"epoch_ms":(\d{13})[,}]')
 _CAMERA_METADATA_START = b'{"blob":"camera_capture'

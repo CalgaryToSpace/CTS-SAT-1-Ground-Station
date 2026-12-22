@@ -42,6 +42,7 @@ from .export_page import RANGE_INPUT_MASK, RANGE_INPUT_PLACEHOLDER, _parse_range
 from .file_reassembler_page import coverage_map
 from .layout import page_shell
 from .mpi_strip_view import collection_key, vis_page_url
+from .pretty_json import pretty_json
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -597,7 +598,7 @@ def _capture_metadata_card(metadata: str) -> None:
     with ui.card().classes("w-full"):
         ui.label("Capture Metadata").classes("text-lg font-bold")
         ui.label(
-            "Embedded in the file by camera_capture_v2, right before the "
+            "Embedded in the file by camera_capture_v2/v3, right before the "
             "capture: by the OBC's clock, and the ADCS's state then."
         ).classes("text-caption text-grey")
         with ui.row().classes("w-full gap-12"):
@@ -613,12 +614,9 @@ def _capture_metadata_card(metadata: str) -> None:
                             ui.label(label).classes("text-grey")
                             ui.label(value).classes("break-all")
         with ui.expansion("Raw JSON").classes("w-full"):
-            ui.code(
-                orjson.dumps(
-                    orjson.loads(metadata), option=orjson.OPT_INDENT_2
-                ).decode(),
-                language="json",
-            ).classes("w-full")
+            ui.code(pretty_json(orjson.loads(metadata)), language="json").classes(
+                "w-full"
+            )
 
 
 def _preview_section(file: downlinked_files.DownlinkedFile) -> None:

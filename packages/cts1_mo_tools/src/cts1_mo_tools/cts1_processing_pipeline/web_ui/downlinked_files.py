@@ -366,8 +366,21 @@ def _numbers(values: object, unit: str) -> str:
     return ", ".join(str(v) for v in items) + f" {unit}"
 
 
+def _css_text(css: dict[str, Any]) -> str:
+    return ", ".join(
+        f"{face.replace('_', '-')} "
+        + (
+            "/".join(map(str, cast("list[object]", value)))
+            if isinstance(value, list)
+            else str(value)
+        )
+        for face, value in css.items()
+    )
+
+
 def _adcs_rows(adcs: dict[str, Any]) -> list[tuple[str, str]]:
-    if adcs.get("ok") is not True:
+    # v2 always has "ok"; v3 only has it (as false) when the ADCS didn't answer.
+    if adcs.get("ok") is False:
         return [("ADCS", f"no response (error {adcs.get('err')})")]
     rows = [
         ("Control mode", _mode(ADCS_CONTROL_MODE_MAP, adcs.get("ctrl_mode"))),
@@ -391,6 +404,11 @@ def _adcs_rows(adcs: dict[str, Any]) -> list[tuple[str, str]]:
                 f"{target.get('alt_m')} m",
             )
         )
+    # v3 only: the raw Coarse Sun Sensors (0-255), by face.
+    if "css_err" in adcs:
+        rows.append(("Sun sensors (raw)", f"error {adcs['css_err']}"))
+    elif isinstance(css := adcs.get("css"), dict):
+        rows.append(("Sun sensors (raw)", _css_text(cast("dict[str, Any]", css))))
     return rows
 
 
