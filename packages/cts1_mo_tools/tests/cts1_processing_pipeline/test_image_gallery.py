@@ -347,6 +347,47 @@ def test_back_target(referer: str | None, expected: str) -> None:
     assert back_target(referer)[0] == expected
 
 
+def test_gallery_image_opens_in_dialog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    images = pl.DataFrame(
+        {
+            "file_key": ["a b"],
+            "file_path": ["a.jpg"],
+            "file_timestamp": [datetime(2026, 11, 22, tzinfo=UTC)],
+            "last_downlinked_at": [datetime(2026, 11, 22, tzinfo=UTC)],
+            "received_fraction": [1.0],
+        }
+    )
+
+    def load(_data_dir: Path) -> pl.DataFrame:
+        return images
+
+    monkeypatch.setattr(downlinked_files, "load_gallery_images", load)
+
+    async def check() -> None:
+        async with user_simulation(lambda: build_image_gallery_page(tmp_path)) as user:
+            await user.open("/")
+            await user.should_see("a.jpg")
+            await user.should_not_see("File details")
+            user.find(ui.link).trigger("click")
+            await user.should_see("File details")
+            (button,) = user.find("File details").elements
+            assert button.props["href"] == downlinked_files_page.file_page_url("a b")
+
+            # The dialog's own switch changes its image, not the gallery's.
+            tile, image = sorted(user.find(ui.image).elements, key=lambda i: i.id)
+            switch = max(user.find(ui.switch).elements, key=lambda s: s.id)
+            for enhance in (True, False):
+                switch.set_value(enhance)
+                assert image.source == downlinked_files.file_preview_url(
+                    "a b", enhance=enhance
+                )
+                assert tile.source == downlinked_files.file_preview_url("a b")
+
+    asyncio.run(check())
+
+
 def test_gallery_load_more_keeps_drawn_tiles(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

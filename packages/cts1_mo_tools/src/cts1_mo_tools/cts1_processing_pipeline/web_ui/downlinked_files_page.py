@@ -321,11 +321,62 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
         footer()
 
 
+def _open_gallery_image(row: dict[str, Any], *, enhance: bool) -> None:
+    """Show a gallery image as large as fits the screen, in a dialog deleted
+    on close."""
+    # The text goes beside the image, so the image gets the full height -- or
+    # below it on a narrow screen.
+    with (
+        ui.dialog().props("maximized") as dialog,
+        ui.card().classes("w-full h-full p-2 no-wrap sm:flex-row"),
+    ):
+        image = (
+            ui.image(
+                downlinked_files.file_preview_url(row["file_key"], enhance=enhance)
+            )
+            .props('fit="contain"')
+            .classes("grow min-w-0 min-h-0 self-stretch")
+        )
+        with ui.column().classes("w-full sm:w-60 shrink-0 gap-2"):
+            ui.button(icon="close", on_click=dialog.close).props(
+                'flat round dense aria-label="Close"'
+            ).classes("self-end").tooltip("Close")
+            ui.label(row["file_path"]).classes("text-lg font-medium break-all")
+            if timestamp := row["file_timestamp"]:
+                ui.label(f"{_when(timestamp)} UTC").classes("text-caption")
+            ui.switch(
+                "Enhance contrast",
+                value=enhance,
+                on_change=lambda e: image.set_source(
+                    downlinked_files.file_preview_url(
+                        row["file_key"], enhance=bool(e.value)
+                    )
+                ),
+            ).tooltip(_ENHANCE_TOOLTIP)
+            ui.button("File details", icon="description").props(
+                f'type=a href="{file_page_url(row["file_key"])}"'
+            )
+    dialog.on("hide", dialog.delete)
+    dialog.open()
+
+
+# Ctrl-click and the like still open the file's page in a new tab.
+_TILE_CLICK_JS_HANDLER = """(e) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    emit();
+}"""
+
+
 def _gallery_tile(row: dict[str, Any], *, enhance: bool, show_kp: bool) -> None:
     status = downlinked_files.status_text(row)
     with (
-        ui.link(target=file_page_url(row["file_key"])).classes(
-            "no-underline text-inherit"
+        ui.link(target=file_page_url(row["file_key"]))
+        .classes("no-underline text-inherit")
+        .on(
+            "click",
+            lambda: _open_gallery_image(row, enhance=enhance),
+            js_handler=_TILE_CLICK_JS_HANDLER,
         ),
         ui.card().tight().classes("w-full h-full hover:shadow-lg"),
     ):
@@ -1043,7 +1094,8 @@ def build_satellite_files_page(
 
 
 def build_image_gallery_page(data_dir: Path) -> None:
-    """Every image among the reassembled files, linking to each one's viewer."""
+    """Every image among the reassembled files, each opening full screen, with a
+    button to its viewer."""
 
     @ui.refreshable
     def content(images: pl.DataFrame | None) -> None:
