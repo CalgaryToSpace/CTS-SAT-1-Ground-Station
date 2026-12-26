@@ -1030,15 +1030,13 @@ def build_satellite_files_page(
             content.refresh(data)
 
     with page_shell():
-        with ui.row().classes("w-full items-center justify-between"):
-            with ui.row().classes("items-center gap-2"):
-                if file_key is not None:
-                    href, tooltip = back_target(referer)
-                    ui.button(icon="arrow_back").props(
-                        f'flat round type=a href="{href}"'
-                    ).tooltip(tooltip)
-                ui.label("Satellite Files").classes("text-2xl font-bold")
-            ui.button("Refresh", icon="refresh", on_click=_reload)
+        with ui.row().classes("items-center gap-2"):
+            if file_key is not None:
+                href, tooltip = back_target(referer)
+                ui.button(icon="arrow_back").props(
+                    f'flat round type=a href="{href}"'
+                ).tooltip(tooltip)
+            ui.label("Satellite Files").classes("text-2xl font-bold")
         content(None)
 
     ui.timer(0, _reload, once=True)
