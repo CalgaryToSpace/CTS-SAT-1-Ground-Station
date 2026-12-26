@@ -30,6 +30,7 @@ from urllib.parse import urlencode, urlparse
 import orjson
 from nicegui import run, ui
 
+from cts1_mo_tools.cts1_processing_pipeline import orbit
 from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import (
     ByteStatus,
     checksum_matches,
@@ -531,8 +532,10 @@ def _summary_row(row: dict[str, Any]) -> None:
             ui.label(value).classes("break-all")
 
 
-def _at_capture_card(kp: float | None, position: dict[str, Any] | None) -> None:
-    """The space weather and where the satellite was at `file_timestamp`."""
+def _at_capture_card(
+    file_timestamp: datetime, kp: float | None, position: dict[str, Any] | None
+) -> None:
+    """The space weather, Moon and where the satellite was at `file_timestamp`."""
     with ui.card().props("flat bordered").classes("gap-1"):
         ui.label("At File Timestamp").classes("font-medium")
         with ui.grid(columns="auto auto").classes(
@@ -546,6 +549,12 @@ def _at_capture_card(kp: float | None, position: dict[str, Any] | None) -> None:
                     ui.badge(_kp(kp), color=kp_color(kp)).tooltip(
                         "Geomagnetic activity then (GFZ)."
                     )
+            phase, lit = orbit.moon_phase(file_timestamp)
+            ui.label("Moon").classes("text-grey")
+            ui.label(f"{phase}, {lit:.0%} lit").tooltip(
+                "The share of the Moon's disc that was sunlit -- wherever the "
+                "Moon was, so it may have been below the horizon."
+            )
             ui.label("Sub-satellite point").classes("text-grey")
             if position is None:
                 ui.label("unknown (no TLE from before then)")
@@ -871,8 +880,8 @@ def _file_viewer(
             # About one SHA-256 line wide, so values never break mid-word.
             with ui.column().classes("flex-1 min-w-[min(44rem,100%)] gap-2"):
                 _summary_row(row)
-            if row.get("file_timestamp") is not None:
-                _at_capture_card(row.get("kp"), position)
+            if (file_timestamp := row.get("file_timestamp")) is not None:
+                _at_capture_card(file_timestamp, row.get("kp"), position)
         _range_checksums_section(file)
         if mpi_collection_starts:
             with ui.row().classes("items-center gap-2"):
