@@ -74,6 +74,9 @@ GALLERY_THUMBNAIL_HEIGHT_PX = 160
 # Tiles shown at first and added per "Load more", so a page load stays well
 # under the previews' rate limit.
 GALLERY_PAGE_SIZE = 50
+# Least time between loads triggered by scrolling: `GALLERY_PAGE_SIZE` images per
+# this long is the 10 requests/s that `nginx/nginx.conf` allows.
+GALLERY_AUTO_LOAD_INTERVAL_SEC = 5.0
 # Kp badge colour by whole Kp, 0-9: greens while quiet, through amber
 # (active, 4), into orange-red at storm levels (NOAA G1-G5 at 5-9).
 _KP_COLORS = (
@@ -254,45 +257,126 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
         shown = downlinked_files.filter_gallery_images(
             images, lighting, complete_only=complete_only, **captured
         )
-        with ui.element("div").classes(
+        rows = downlinked_files.sort_gallery_images(shown, order, descending=descending)
+        grid = ui.element("div").classes(
             "w-full grid gap-3 grid-cols-[repeat(auto-fill,minmax(180px,1fr))]"
-        ):
-            for row in (
-                downlinked_files.sort_gallery_images(
-                    shown, order, descending=descending
-                )
-                .head(limit)
-                .to_dicts()
-            ):
-                _gallery_tile(
-                    row, enhance=enhance, show_kp=lighting == "Night" or order == "Kp"
-                )
-        with ui.row().classes("w-full items-center justify-between"):
-            ui.label(
-                f"Showing {min(limit, len(shown)):,} of {len(shown):,} matching "
-                f"({plural(len(images), 'image')} in all)."
-            ).classes("text-caption text-grey")
-            if (remaining := len(shown) - limit) > 0:
-                with ui.row().classes("gap-2"):
-                    ui.button(
-                        f"Load {min(GALLERY_PAGE_SIZE, remaining)} more",
-                        icon="expand_more",
-                        on_click=lambda: on_load_more(GALLERY_PAGE_SIZE),
-                    ).props("flat")
-                    if remaining > GALLERY_PAGE_SIZE:
-                        # Images still load lazily, as they're scrolled to.
+        )
+
+        def _add_tiles(start: int, count: int) -> None:
+            with grid:
+                for row in rows.slice(start, count).to_dicts():
+                    _gallery_tile(
+                        row,
+                        enhance=enhance,
+                        show_kp=lighting == "Night" or order == "Kp",
+                    )
+
+        # Appends, so the tiles already there aren't redrawn.
+        def _load_more(count: int) -> None:
+            nonlocal limit
+            _add_tiles(limit, count)
+            limit += count
+            on_load_more(count)
+            footer.refresh()
+
+        def _add_scroll_trigger() -> None:
+            # Fires while still a bit below the screen, to load ahead.
+            ui.element("q-intersection").props('margin="0px 0px 600px 0px"').classes(
+                "w-px h-px"
+            ).mark("gallery-scroll-trigger").on(
+                "visibility",
+                lambda e: _load_more(GALLERY_PAGE_SIZE) if e.args else None,
+            )
+
+        # Each refresh makes a new scroll trigger, which fires again if it's
+        # still on screen (e.g. the images don't fill it yet).
+        @ui.refreshable
+        def footer() -> None:
+            with ui.row().classes("w-full items-center justify-between"):
+                ui.label(
+                    f"Showing {min(limit, len(shown)):,} of {len(shown):,} matching "
+                    f"({plural(len(images), 'image')} in all)."
+                ).classes("text-caption text-grey")
+                if (remaining := len(shown) - limit) > 0:
+                    with ui.row().classes("gap-2"):
+                        ui.timer(
+                            GALLERY_AUTO_LOAD_INTERVAL_SEC,
+                            _add_scroll_trigger,
+                            once=True,
+                        )
                         ui.button(
-                            f"Load all {remaining} more",
-                            icon="unfold_more",
-                            on_click=lambda: on_load_more(remaining),
+                            f"Load {min(GALLERY_PAGE_SIZE, remaining)} more",
+                            icon="expand_more",
+                            on_click=lambda: _load_more(GALLERY_PAGE_SIZE),
                         ).props("flat")
+                        if remaining > GALLERY_PAGE_SIZE:
+                            # Images still load lazily, as they're scrolled to.
+                            ui.button(
+                                f"Load all {remaining} more",
+                                icon="unfold_more",
+                                on_click=lambda: _load_more(remaining),
+                            ).props("flat")
+
+        _add_tiles(0, limit)
+        footer()
+
+
+def _open_gallery_image(row: dict[str, Any], *, enhance: bool) -> None:
+    """Show a gallery image as large as fits the screen, in a dialog deleted
+    on close."""
+    # The text goes beside the image, so the image gets the full height -- or
+    # below it on a narrow screen.
+    with (
+        ui.dialog().props("maximized") as dialog,
+        ui.card().classes("w-full h-full p-2 no-wrap sm:flex-row"),
+    ):
+        image = (
+            ui.image(
+                downlinked_files.file_preview_url(row["file_key"], enhance=enhance)
+            )
+            .props('fit="contain"')
+            .classes("grow min-w-0 min-h-0 self-stretch")
+        )
+        with ui.column().classes("w-full sm:w-60 shrink-0 gap-2"):
+            ui.button(icon="close", on_click=dialog.close).props(
+                'flat round dense aria-label="Close"'
+            ).classes("self-end").tooltip("Close")
+            ui.label(row["file_path"]).classes("text-lg font-medium break-all")
+            if timestamp := row["file_timestamp"]:
+                ui.label(f"{_when(timestamp)} UTC").classes("text-caption")
+            ui.switch(
+                "Enhance contrast",
+                value=enhance,
+                on_change=lambda e: image.set_source(
+                    downlinked_files.file_preview_url(
+                        row["file_key"], enhance=bool(e.value)
+                    )
+                ),
+            ).tooltip(_ENHANCE_TOOLTIP)
+            ui.button("File details", icon="description").props(
+                f'type=a href="{file_page_url(row["file_key"])}"'
+            )
+    dialog.on("hide", dialog.delete)
+    dialog.open()
+
+
+# Ctrl-click and the like still open the file's page in a new tab.
+_TILE_CLICK_JS_HANDLER = """(e) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    emit();
+}"""
 
 
 def _gallery_tile(row: dict[str, Any], *, enhance: bool, show_kp: bool) -> None:
     status = downlinked_files.status_text(row)
     with (
-        ui.link(target=file_page_url(row["file_key"])).classes(
-            "no-underline text-inherit"
+        ui.link(target=file_page_url(row["file_key"]))
+        .classes("no-underline text-inherit")
+        .on(
+            "click",
+            lambda: _open_gallery_image(row, enhance=enhance),
+            js_handler=_TILE_CLICK_JS_HANDLER,
         ),
         ui.card().tight().classes("w-full h-full hover:shadow-lg"),
     ):
@@ -997,22 +1081,21 @@ def build_satellite_files_page(
             content.refresh(data)
 
     with page_shell():
-        with ui.row().classes("w-full items-center justify-between"):
-            with ui.row().classes("items-center gap-2"):
-                if file_key is not None:
-                    href, tooltip = back_target(referer)
-                    ui.button(icon="arrow_back").props(
-                        f'flat round type=a href="{href}"'
-                    ).tooltip(tooltip)
-                ui.label("Satellite Files").classes("text-2xl font-bold")
-            ui.button("Refresh", icon="refresh", on_click=_reload)
+        with ui.row().classes("items-center gap-2"):
+            if file_key is not None:
+                href, tooltip = back_target(referer)
+                ui.button(icon="arrow_back").props(
+                    f'flat round type=a href="{href}"'
+                ).tooltip(tooltip)
+            ui.label("Satellite Files").classes("text-2xl font-bold")
         content(None)
 
     ui.timer(0, _reload, once=True)
 
 
 def build_image_gallery_page(data_dir: Path) -> None:
-    """Every image among the reassembled files, linking to each one's viewer."""
+    """Every image among the reassembled files, each opening full screen, with a
+    button to its viewer."""
 
     @ui.refreshable
     def content(images: pl.DataFrame | None) -> None:
@@ -1031,8 +1114,8 @@ def build_image_gallery_page(data_dir: Path) -> None:
     limit = {"n": GALLERY_PAGE_SIZE}
 
     def _load_more(count: int) -> None:
+        # Kept for when "Refresh" rebuilds the card.
         limit["n"] += count
-        content.refresh()
 
     def _refilter() -> None:
         limit["n"] = GALLERY_PAGE_SIZE
