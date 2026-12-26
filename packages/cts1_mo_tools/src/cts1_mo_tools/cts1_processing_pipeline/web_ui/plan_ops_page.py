@@ -1062,6 +1062,16 @@ def _build_planner(  # noqa: C901, PLR0915
 
                 def _write() -> None:
                     store.add([r | {"uplink_aos": aos} for r in rows], who)
+                    if aos:  # "Uplink later" has no notes.
+                        old = store.list_pass_notes().get(aos, {}).get("notes", "")
+                        note = (
+                            f"Imported {plural(len(rows), 'row')} from {e.file.name}"
+                            f" ({who}, {datetime.now(UTC):%Y-%m-%d %H:%M}Z). Its"
+                            " @tssent values were discarded."
+                        )
+                        store.set_pass_note(
+                            aos, "notes", f"{old.rstrip()}\n{note}".lstrip(), who
+                        )
                     ui.notify(f"Imported {plural(len(rows), 'row')}.", type="positive")
 
                 _try(_write)
