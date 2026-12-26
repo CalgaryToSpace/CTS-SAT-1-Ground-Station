@@ -15,7 +15,11 @@ window.planPng = async (rows, unused, info, title, filename, bad, flagged, count
   const PAD = 6;
   const MARGIN = 12;
   const LINE = 20;
-  const SCALE = 2; // Sharp on high-DPI screens and when zoomed in chat.
+  // Sharp on high-DPI screens and when zoomed in chat; less so for 100+ rows, as
+  // encoding and copying take time per pixel.
+  const SCALE = rows.length > 100 ? 1.5 : 2;
+  // Let the page show its "working" notification before drawing blocks it.
+  await new Promise((resolve) => setTimeout(resolve, 50));
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
   const font = (bold) => `${bold ? "bold " : ""}15px ${FACE}`;

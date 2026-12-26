@@ -46,6 +46,8 @@ if TYPE_CHECKING:
 
 
 _PNG_JS: Final = (Path(__file__).parent / "plan_png.js").read_text()
+_PNG_TIMEOUT_SEC: Final = 60
+"""NiceGUI's default, 1 s, is too short for a big agenda's image."""
 _TRAINING_KEY = "plan_ops_training"
 _ALL = "all"
 _LATER = "later"
@@ -1163,7 +1165,15 @@ def _build_planner(  # noqa: C901, PLR0915
         args = orjson.dumps(
             [table, unused, _info(), title, filename, bad, flagged, counts]
         ).decode()
-        error = await ui.run_javascript(f"return await planPng(...{args});")
+        working = ui.notification("Making the image…", spinner=True, timeout=None)
+        try:
+            error = await ui.run_javascript(
+                f"return await planPng(...{args});", timeout=_PNG_TIMEOUT_SEC
+            )
+        except TimeoutError:
+            error = f"no answer from the browser in {_PNG_TIMEOUT_SEC} s"
+        finally:
+            working.dismiss()
         if error:
             ui.notify(f"Couldn't make the image ({error}).", type="negative")
         elif not filename:
