@@ -263,6 +263,48 @@ def test_build_pass_agenda() -> None:
         build_pass_agenda(commands, AOS)
 
 
+def test_parse_agenda() -> None:
+    at = "2026-10-26 00:50:00"
+    ms = int(parse_stored_time(at).timestamp() * 1000)
+    late = f"CTS1+b(x,1)@tssent=2000@tsexec={ms}@resp_fname=out.txt!"
+    text = f"""# A comment
+{FIRST_TCMD.rstrip("!")}@tssent=1!
+{late}  # inline comment
+CTS1+c()@tssent=1500!
+{late}
+CTS1+a()@tssent=1000!
+CTS1+d()!
+CTS1+d()!
+{late}
+"""
+    rows = plan_ops.parse_agenda(text)
+    fields = ("tsexec_start", "telecommand", "resp_fname", "repeat", "random")
+    assert [tuple(r[f] for f in fields) for r in rows] == [
+        ("0", "CTS1+d()", "", "1", "0"),  # No tssent: each copy runs.
+        ("0", "CTS1+d()", "", "1", "0"),
+        ("0", "CTS1+a()", "", "1", "0"),  # In tssent order.
+        ("0", "CTS1+c()", "", "1", "0"),
+        (at, "CTS1+b(x,1)", "out.txt", "1", "2"),
+    ]
+    # Exported (with new tssents), it's the same commands again.
+    assert plan_ops.parse_agenda(build_pass_agenda(rows, AOS)) == rows
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "hello",
+        "CTS1+a()",
+        "CTS1+a()@tsexce=1000!",  # Mustn't import as "run at once".
+        "CTS1+a()@tsexec=soon!",
+        "CTS1+a()@tsexec=9999999999999999999!",
+    ],
+)
+def test_parse_agenda_rejects_unreadable_lines(line: str) -> None:
+    with pytest.raises(ValueError, match="Line 2: "):
+        plan_ops.parse_agenda(f"CTS1+ok()!\n{line}\n")
+
+
 def test_downlink_ranges() -> None:
     size, chunk = 100_000, 30_000
     # Small gaps close together share one chunk.

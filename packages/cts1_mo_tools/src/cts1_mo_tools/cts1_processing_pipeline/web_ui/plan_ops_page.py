@@ -42,7 +42,7 @@ from .plan_sheet import PlanSheet
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from nicegui.events import GenericEventArguments
+    from nicegui.events import GenericEventArguments, UploadEventArguments
 
 
 _PNG_JS: Final = (Path(__file__).parent / "plan_png.js").read_text()
@@ -315,6 +315,8 @@ def _min_peak_tip(value: float | None) -> str:
     return f"Listing passes peaking above {value or 0:.0f}° (and passes with commands)"
 
 
+_MAX_AGENDA_BYTES: Final = 5_000_000
+
 _KEEP_SELECTION = "(e) => e.stopPropagation()"
 """For a `mousedown` outside the sheet: don't let it reach the document, where
 Jspreadsheet would clear the sheet's selection (that the toolbar acts on)."""
@@ -483,7 +485,9 @@ def _build_planner(  # noqa: C901, PLR0915
         # Not auto-close, so the Move/Copy items can open their submenus.
         with (
             _tool(
-                "More", "more_horiz", "Move/copy rows, save a recipe, clear the agenda"
+                "More",
+                "more_horiz",
+                "Move/copy rows, save a recipe, import or clear the agenda",
             ),
             ui.menu() as more_menu,
         ):
@@ -516,6 +520,8 @@ def _build_planner(  # noqa: C901, PLR0915
                 "Timed from their pass's LOS, to add with Auto-populate"
             )
             ui.separator()
+            import_agenda = ui.menu_item("Import agenda…")
+            import_agenda.tooltip("Add the commands in an agenda .txt made elsewhere")
             clear_agenda = ui.menu_item("Clear agenda…").classes("text-negative")
             clear_agenda.tooltip("Delete all this pass's rows and its notes")
         ui.space()
@@ -771,6 +777,7 @@ def _build_planner(  # noqa: C901, PLR0915
             move_item,
             autopop,
             build_tcmd,
+            import_agenda,
         ):
             tool.set_enabled(view_lock is None)
         clear_agenda.set_enabled(view_lock is None and _selected_aos() is not None)
@@ -1032,6 +1039,65 @@ def _build_planner(  # noqa: C901, PLR0915
             _try(lambda: store.delete(ids, who))
 
     delete.on_click(_delete)
+
+    def _import_agenda() -> None:
+        aos = _selected_aos()  # As the dialog says, whatever's picked later.
+
+        async def _add(e: UploadEventArguments) -> None:
+            try:
+                rows = plan_ops.parse_agenda((await e.file.read()).decode("utf-8-sig"))
+            except ValueError as exc:
+                upload.reset()
+                ui.notify(
+                    f"Nothing imported from {e.file.name}.\n{exc}",
+                    type="negative",
+                    multi_line=True,
+                    classes="whitespace-pre-line",
+                )
+                return
+            dialog.close()
+            if not rows:
+                ui.notify(f"No commands in {e.file.name}.", type="warning")
+            elif (who := _who()) is not None:
+
+                def _write() -> None:
+                    store.add([r | {"uplink_aos": aos} for r in rows], who)
+                    if aos:  # "Uplink later" has no notes.
+                        old = store.list_pass_notes().get(aos, {}).get("notes", "")
+                        note = (
+                            f"Imported {plural(len(rows), 'row')} from {e.file.name}"
+                            f" ({who}, {datetime.now(UTC):%Y-%m-%d %H:%M}Z). Its"
+                            " @tssent values were discarded."
+                        )
+                        store.set_pass_note(
+                            aos, "notes", f"{old.rstrip()}\n{note}".lstrip(), who
+                        )
+                    ui.notify(f"Imported {plural(len(rows), 'row')}.", type="positive")
+
+                _try(_write)
+
+        with ui.dialog() as dialog, ui.card().classes("max-w-lg"):
+            to = f"the {aos[:16]}Z agenda" if aos else '"Uplink later"'
+            ui.label(f"Import an agenda into {to}").classes("text-lg font-bold")
+            ui.label(
+                "Adds a row per command, after any already there. Its @tssent"
+                " values and comments aren't kept: exporting makes new @tssents."
+            )
+            upload = ui.upload(
+                label="Pick or drop an agenda .txt",
+                auto_upload=True,
+                max_file_size=_MAX_AGENDA_BYTES,
+                on_upload=_add,
+                on_rejected=lambda: ui.notify(
+                    "Pick one .txt file, up to 5 MB.", type="negative"
+                ),
+            )
+            upload.props("accept=.txt").classes("w-full")
+            ui.button("Cancel", on_click=dialog.close).props("flat")
+        dialog.on("hide", dialog.delete)
+        dialog.open()
+
+    import_agenda.on_click(_import_agenda)
 
     async def _clear_agenda() -> None:
         if (aos := _selected_aos()) is None or (who := _who()) is None:

@@ -44,6 +44,7 @@ __all__ = [
     "load_users",
     "missing_chunk_targets",
     "note_editable",
+    "parse_agenda",
     "parse_pass_url_time",
     "parse_places",
     "pass_info_rows",
@@ -115,13 +116,19 @@ from cts1_mo_tools.cts1_satnogs_interval import (
     window_countries,
 )
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import (
+    FIRST_TCMD,
     build_agenda,
     build_summary_comment,
     format_command,
     parse_interval,
     substitute,
 )
-from cts1_mo_tools.cts1_validate_agenda import Issue, validate_telecommand
+from cts1_mo_tools.cts1_validate_agenda import (
+    TAGS,
+    Issue,
+    strip_comment,
+    validate_telecommand,
+)
 from cts1_mo_tools.plural import plural
 from cts1_mo_tools.time_str import duration_str
 
@@ -893,6 +900,64 @@ def build_pass_agenda(commands: list[dict[str, Any]], pass_aos: datetime) -> str
         return ""
     agenda = build_agenda(pass_aos, rows)
     return build_summary_comment(rows) + "\n\n" + "\n".join(agenda) + "\n"
+
+
+# Strict about tags: a mistyped @tsexec= mustn't import as "run at once".
+_AGENDA_LINE = re.compile(
+    rf"((?:CTS1|SSO)\+\w+\([^)!]*\))((?:@(?:{'|'.join(TAGS)})=[^@!]*)*)!"
+)
+
+
+def parse_agenda(text: str) -> list[dict[str, str]]:
+    """An agenda file's commands (made by any tool) as Single rows, in time
+    order. Copies of a line (same `@tssent`, so it runs once) are one row,
+    sent as many times; the `@tssent`s and the first command that
+    `build_agenda` adds are left out, as the export makes its own.
+
+    Raises:
+        ValueError: If any line can't be read, naming each.
+    """
+    rows: dict[tuple[str, int], tuple[int, dict[str, str]]] = {}
+    copies: Counter[tuple[str, int]] = Counter()
+    bad: list[str] = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        if not (line := strip_comment(raw)):
+            continue
+        if not (m := _AGENDA_LINE.fullmatch(line)):
+            bad.append(f"Line {n}: not a telecommand: {line[:80]}")
+            continue
+        # Reversed: the satellite uses the first of a repeated tag.
+        tags = dict(t.split("=", 1) for t in reversed(m[2].split("@")[1:]))
+        if f"{m[1]}!" == FIRST_TCMD and "tsexec" not in tags:
+            continue
+        try:
+            tssent = int(tags.get("tssent", "0"))
+            tsexec = int(tags.get("tsexec", "0"))
+            start = (
+                format_time(datetime.fromtimestamp(tsexec / 1000, UTC))
+                if tsexec
+                else "0"
+            )
+        except (ValueError, OverflowError, OSError):
+            bad.append(f"Line {n}: unreadable @tssent or @tsexec: {line[:80]}")
+            continue
+        key = (line, 0 if tssent else n)  # With no tssent, each copy runs.
+        copies[key] += 1
+        rows[key] = (
+            tssent,
+            FIELD_DEFAULTS
+            | {
+                "tsexec_start": start,
+                "telecommand": m[1],
+                "resp_fname": tags.get("resp_fname", ""),
+                "random": str(copies[key] - 1),
+            },
+        )
+    if bad:
+        more = [f"... and {len(bad) - 5} more"] if len(bad) > 5 else []  # noqa: PLR2004
+        raise ValueError("\n".join(bad[:5] + more))
+    ordered = sorted(rows.values(), key=lambda r: (r[1]["tsexec_start"], r[0]))
+    return [row for _, row in ordered]
 
 
 class AgendaCounts(NamedTuple):
