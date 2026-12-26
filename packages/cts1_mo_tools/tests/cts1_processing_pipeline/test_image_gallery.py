@@ -10,7 +10,10 @@ import pytest
 from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
     pipeline as source_step_1_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.web_ui import downlinked_files
+from cts1_mo_tools.cts1_processing_pipeline.web_ui import (
+    downlinked_files,
+    downlinked_files_page,
+)
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.downlinked_files_page import (
     back_target,
     build_image_gallery_page,
@@ -364,6 +367,7 @@ def test_gallery_load_more_keeps_drawn_tiles(
         return images
 
     monkeypatch.setattr(downlinked_files, "load_gallery_images", load)
+    monkeypatch.setattr(downlinked_files_page, "GALLERY_AUTO_LOAD_INTERVAL_SEC", 0.01)
 
     async def check() -> None:
         async with user_simulation(lambda: build_image_gallery_page(tmp_path)) as user:
@@ -380,8 +384,14 @@ def test_gallery_load_more_keeps_drawn_tiles(
             second = tiles()
             assert len(second) == 100
             assert second[:50] == first
-            user.find("Load 20 more").click()
+
+            # Scrolled to the bottom: only coming into view loads more.
+            await user.should_see(marker="gallery-scroll-trigger")
+            user.find(marker="gallery-scroll-trigger").trigger("visibility", args=False)
+            await user.should_see("Showing 100 of 120")
+            user.find(marker="gallery-scroll-trigger").trigger("visibility", args=True)
             await user.should_see("Showing 120 of 120")
+            await user.should_not_see(marker="gallery-scroll-trigger")
             assert tiles()[:100] == second
             assert [tile.source for tile in tiles()] == [
                 downlinked_files.file_preview_url(key, enhance=False)

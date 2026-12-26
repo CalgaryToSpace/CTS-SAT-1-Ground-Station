@@ -74,6 +74,9 @@ GALLERY_THUMBNAIL_HEIGHT_PX = 160
 # Tiles shown at first and added per "Load more", so a page load stays well
 # under the previews' rate limit.
 GALLERY_PAGE_SIZE = 50
+# Least time between loads triggered by scrolling: `GALLERY_PAGE_SIZE` images per
+# this long is the 10 requests/s that `nginx/nginx.conf` allows.
+GALLERY_AUTO_LOAD_INTERVAL_SEC = 5.0
 # Kp badge colour by whole Kp, 0-9: greens while quiet, through amber
 # (active, 4), into orange-red at storm levels (NOAA G1-G5 at 5-9).
 _KP_COLORS = (
@@ -276,6 +279,17 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
             on_load_more(count)
             footer.refresh()
 
+        def _add_scroll_trigger() -> None:
+            # Fires while still a bit below the screen, to load ahead.
+            ui.element("q-intersection").props('margin="0px 0px 600px 0px"').classes(
+                "w-px h-px"
+            ).mark("gallery-scroll-trigger").on(
+                "visibility",
+                lambda e: _load_more(GALLERY_PAGE_SIZE) if e.args else None,
+            )
+
+        # Each refresh makes a new scroll trigger, which fires again if it's
+        # still on screen (e.g. the images don't fill it yet).
         @ui.refreshable
         def footer() -> None:
             with ui.row().classes("w-full items-center justify-between"):
@@ -285,6 +299,11 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
                 ).classes("text-caption text-grey")
                 if (remaining := len(shown) - limit) > 0:
                     with ui.row().classes("gap-2"):
+                        ui.timer(
+                            GALLERY_AUTO_LOAD_INTERVAL_SEC,
+                            _add_scroll_trigger,
+                            once=True,
+                        )
                         ui.button(
                             f"Load {min(GALLERY_PAGE_SIZE, remaining)} more",
                             icon="expand_more",
