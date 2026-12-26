@@ -52,6 +52,7 @@ __all__ = [
     "pass_notes_comment",
     "pass_url",
     "place_photo_rows",
+    "region_photo_moon_note",
     "region_photo_rows",
     "repeats_needed",
     "reset_training_plan",
@@ -2267,6 +2268,33 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
         rows = _add_make_directory_rows(rows, timing.min_gap_sec)
     _check_tracking_rows(rows, timing.min_gap_sec)
     return rows
+
+
+def region_photo_moon_note(rows: list[dict[str, Any]]) -> str:
+    """Whether moonlight might hide faint aurora in `region_photo_rows`' photos:
+    how many the Moon's up for, seen from the ground each is over (from its
+    notes), and how lit it is halfway through them. "" with no photos."""
+    photos = [
+        (parse_stored_time(r["tsexec_start"]), float(at[1]), float(at[2]))
+        for r in rows
+        if r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIXES)
+        and (at := re.search(r"below \((-?[\d.]+), (-?[\d.]+)\)", r["notes"]))
+    ]
+    if not photos:
+        return ""
+    elevations = [orbit.ground_moon_elevation_deg(*p) for p in photos]
+    up = sum(e > 0 for e in elevations)
+    if not up:
+        return "🌑 Dark: the Moon is below the horizon for every photo."
+    phase, lit = orbit.moon_phase(photos[len(photos) // 2][0])
+    note = (
+        f"{phase.split()[0]} Moonlit: the Moon is up for {up} of "
+        f"{plural(len(photos), 'photo')} ({lit:.0%} lit, up to "
+        f"{max(elevations):.0f}° high)."
+    )
+    if lit >= 0.5:  # noqa: PLR2004 -- a half Moon's only ~1/10 as bright as a full one
+        note += " Faint aurora may be hard to see over snow or cloud."
+    return note
 
 
 def parse_places(

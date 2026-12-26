@@ -2,6 +2,7 @@
 geomagnetic indices Kp (3-hourly), Hp30 and Hp60 (half-hourly, hourly), all
 from GFZ Potsdam (CC BY 4.0): history from `kp.gfz.de`'s JSON API, forecasts
 from GFZ's SWIFT-driven forecast products, both fetched when the page loads.
+Above them, the Moon's phase now and over the coming days (computed here).
 Below them, how good past forecasts were: source step 3's archive of every
 forecast run, scored against what was then observed.
 """
@@ -31,6 +32,7 @@ from cachetools import TTLCache, cached
 from loguru import logger
 from nicegui import run, ui
 
+from cts1_mo_tools.cts1_processing_pipeline import orbit
 from cts1_mo_tools.cts1_processing_pipeline.source_step_3_archive_geomag_forecasts import (  # noqa: E501
     pipeline as source_step_3_pipeline,
 )
@@ -41,6 +43,7 @@ SPACE_WEATHER_PATH: Final = "/space-weather"
 
 INDICES: Final = source_step_3_pipeline.INDICES
 HISTORY_DAYS: Final = 7
+MOON_DAYS: Final = 7  # Moon phases shown ahead.
 _FORECAST_INFO_URL: Final = "https://spaceweather.gfz.de/products-data/observatory-based-geomagnetic-forecasts/forecasting-global-kp-and-hpo-indices"
 # Shown above each index's chart.
 _INDEX_EXPLANATIONS: Final = {
@@ -311,6 +314,24 @@ def _index_charts(data: dict[str, _Loaded]) -> None:
         ui.echart(index_chart_option(index, history, forecast)).classes("w-full h-80")
 
 
+def _moon_section() -> None:
+    """The Moon's phase now, and at this time on each of the coming days."""
+    now = datetime.now(UTC)
+    phase, lit = orbit.moon_phase(now)
+    ui.label("Moon").classes("text-lg font-bold")
+    ui.label(f"Now: {phase}, {lit:.0%} lit").classes("font-medium").tooltip(
+        "The share of its disc that's sunlit. Moonlight falls off faster than "
+        "that: a half Moon is only about a tenth as bright as a full one."
+    )
+    with ui.row().classes("gap-x-4 gap-y-2"):
+        for days in range(1, MOON_DAYS + 1):
+            day = now + timedelta(days=days)
+            phase, lit = orbit.moon_phase(day)
+            with ui.column().classes("items-center gap-0 text-caption"):
+                ui.label(f"{day:%a %b %d}").classes("text-grey")
+                ui.label(f"{phase.split()[0]} {lit:.0%}").tooltip(phase)
+
+
 def _skill_section(skill: _Skill | None) -> None:
     ui.label("Forecast Skill").classes("text-lg font-bold mt-4")
     if skill is None or skill.scores.is_empty():
@@ -389,9 +410,11 @@ def build_space_weather_page(data_dir: Path) -> None:
 
     with page_shell():
         ui.label("Space Weather").classes("text-2xl font-bold")
+        _moon_section()
+        ui.label("Geomagnetic Activity").classes("text-lg font-bold mt-4")
         with ui.row().classes("text-caption gap-1 items-baseline"):
             ui.label(
-                f"Geomagnetic activity, last {HISTORY_DAYS} days and GFZ's"
+                f"The last {HISTORY_DAYS} days and GFZ's"
                 " ensemble forecast (dashed median, shaded min-max). Shaded from"
                 " 5 up: storm level (G1+). Data:"
             )
