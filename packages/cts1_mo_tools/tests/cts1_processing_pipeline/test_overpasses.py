@@ -153,7 +153,12 @@ def test_timeline_option() -> None:
     assert timeline_option(rows, aos, 2, [])["yAxis"]["data"] == ["1", "2", "3", "4"]
     assert timeline_option(rows, aos, 0, [])["yAxis"]["data"] == ["3", "4"]
     assert len(timeline_option(rows, aos, 25, [])["yAxis"]["data"]) == 5  # All.
-    # Reboots only within the passes' time.
+    # The axis reaches "now", however long after (or before) the passes.
+    for now in (aos + timedelta(days=30), aos - timedelta(days=30)):
+        axis = timeline_option([row], now, 1, [])["xAxis"]
+        assert axis["min"] <= int(now.timestamp() * 1000) <= axis["max"]
+        assert axis["min"] <= row["aos_ms"] <= axis["max"]
+    # Reboots only within the time shown.
     ms = row["aos_ms"]
     reboot_lines = timeline_option([row], aos, 1, [[ms + 1, "in"], [ms - 1, "out"]])[
         "series"

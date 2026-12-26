@@ -232,7 +232,7 @@ def timeline_option(
     on top) -- the last `past` past passes and every one not yet past -- its
     uplink window, interval spans and single runs, with a tooltip of the
     commands; and a vertical line at each of `reboots`' in that time. The
-    time axis fits just the passes.
+    time axis fits the passes and `now`.
     """
     rows = sorted(rows, key=lambda r: r["aos_ms"])
     done = [r for r in rows if r["status"] == "Past"]
@@ -246,11 +246,14 @@ def timeline_option(
             data["Interval"].append({"value": [start, end, y], "tip": tip})
         for t, tip in r["singles"]:
             data["Single"].append({"value": [t, t, y], "tip": tip})
-    times = [t for name in data for d in data[name] for t in d["value"][:2]]
+    times = [
+        _ms(now),
+        *(t for name in data for d in data[name] for t in d["value"][:2]),
+    ]
     shown_reboots = [
         {"xAxis": t, "tip": tip}
         for t, tip in reboot_times
-        if times and min(times) <= t <= max(times)
+        if min(times) <= t <= max(times)
     ]
     style = {
         "Uplink window": ("#43a047", _JS_RECT % 0.8),
@@ -265,7 +268,8 @@ def timeline_option(
         "grid": {"left": 150, "right": 30, "top": 30, "bottom": 30},
         "legend": {"top": 0},
         "tooltip": {"trigger": "item", ":formatter": "p => p.data.tip"},
-        "xAxis": {"type": "time"},
+        # Set, as ECharts fits only the data, not `markLine`s like "now".
+        "xAxis": {"type": "time", "min": min(times), "max": max(times)},
         "yAxis": {
             "type": "category",
             "data": [r["aos"] for r in rows],

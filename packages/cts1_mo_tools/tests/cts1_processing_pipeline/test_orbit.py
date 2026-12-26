@@ -1,7 +1,8 @@
 from datetime import UTC, datetime, timedelta
 
 import polars as pl
-from cts1_mo_tools.cts1_processing_pipeline.orbit import ephemeris
+import pytest
+from cts1_mo_tools.cts1_processing_pipeline.orbit import ephemeris, moon_phase
 from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history.pipeline import (  # noqa: E501
     TLE_HISTORY_SCHEMA,
 )
@@ -49,6 +50,19 @@ def test_propagates_from_the_tle_right_before_each_time() -> None:
     assert abs(at_fix["latitude_deg"] - _GNSS_FIX_LAT_LON[0]) < 0.02
     assert abs(at_fix["longitude_deg"] - _GNSS_FIX_LAT_LON[1]) < 0.02
     assert at_fix["sun_fraction"] == 1.0  # Mid-morning, local time.
+
+
+def test_moon_phase() -> None:
+    # December 2026's published phase times (UTC).
+    for at, name, lit in (
+        (datetime(2026, 12, 9, 0, 52, tzinfo=UTC), "New moon", 0),
+        (datetime(2026, 12, 17, 5, 42, tzinfo=UTC), "First quarter", 0.5),
+        (datetime(2026, 12, 24, 1, 28, tzinfo=UTC), "Full moon", 1),
+        (datetime(2026, 12, 30, 18, 59, tzinfo=UTC), "Last quarter", 0.5),
+    ):
+        phase, fraction = moon_phase(at)
+        assert phase.endswith(name)
+        assert fraction == pytest.approx(lit, abs=0.01)
 
 
 def test_times_keep_their_order_and_need_an_earlier_tle() -> None:

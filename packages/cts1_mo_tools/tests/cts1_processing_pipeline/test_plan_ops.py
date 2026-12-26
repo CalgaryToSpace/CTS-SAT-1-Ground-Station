@@ -419,6 +419,17 @@ def test_downlink_all_rows() -> None:
     )
 
 
+def test_downlink_file_counts() -> None:
+    targets = [("a;0;0", 9), ("b;0;9", 9), ("b;9;9", 9), ("c;0;0", 9)]
+    rows = [
+        {"telecommand": plan_ops.BULK_DOWNLINK_COMMAND.format(target=t)}
+        for t in ("a;0;0", "b;9;9")
+    ]
+    # "b" only partly, "c" not at all.
+    assert plan_ops.downlink_file_counts(rows, targets) == (3, 2, 1)
+    assert plan_ops.downlink_file_counts([], []) == (0, 0, 0)
+
+
 def test_downlink_all_rows_waits_for_files_to_be_made() -> None:
     def at(minutes: float) -> datetime:
         return AOS + timedelta(minutes=minutes)
@@ -1374,6 +1385,29 @@ def test_list_directory_rows(tmp_path: Path) -> None:
     assert all(r["mode"] == "Interval" and "tsexec_start" not in r for r in rows)
     with pytest.raises(ValueError, match="positive"):
         plan_ops.list_directory_rows(entries, page=0)
+
+
+def test_load_directory_entries_has_never_listed_folders(tmp_path: Path) -> None:
+    pl.DataFrame({"directory": ["camera"], "listing_status": ["listed"]}).write_parquet(
+        tmp_path / "satellite_files.parquet"
+    )
+    at = datetime(2026, 12, 26, tzinfo=UTC)
+    pl.DataFrame(
+        {
+            "first_received_at": [at],
+            "tcmd_sent_at": [at],
+            "is_complete": [True],
+            "tcmd_response_text": [
+                '{"/camera/./":null,"/camera/../":null,"/camera/a.img":1,'
+                '"/camera/2026-12-26/":null}'
+            ],
+        }
+    ).write_parquet(tmp_path / "reassembled_tcmd_responses.parquet")
+    assert plan_ops.load_directory_entries(tmp_path) == {
+        "": 3,
+        "camera": 4,
+        "camera/2026-12-26": 2,
+    }
 
 
 def test_pass_url_round_trips() -> None:

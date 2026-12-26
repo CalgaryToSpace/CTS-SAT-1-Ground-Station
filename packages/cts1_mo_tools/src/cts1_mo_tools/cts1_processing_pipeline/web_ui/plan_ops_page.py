@@ -46,6 +46,8 @@ if TYPE_CHECKING:
 
 
 _PNG_JS: Final = (Path(__file__).parent / "plan_png.js").read_text()
+_PNG_TIMEOUT_SEC: Final = 60
+"""NiceGUI's default, 1 s, is too short for a big agenda's image."""
 _TRAINING_KEY = "plan_ops_training"
 _ALL = "all"
 _LATER = "later"
@@ -1163,7 +1165,15 @@ def _build_planner(  # noqa: C901, PLR0915
         args = orjson.dumps(
             [table, unused, _info(), title, filename, bad, flagged, counts]
         ).decode()
-        error = await ui.run_javascript(f"return await planPng(...{args});")
+        working = ui.notification("Making the image…", spinner=True, timeout=None)
+        try:
+            error = await ui.run_javascript(
+                f"return await planPng(...{args});", timeout=_PNG_TIMEOUT_SEC
+            )
+        except TimeoutError:
+            error = f"no answer from the browser in {_PNG_TIMEOUT_SEC} s"
+        finally:
+            working.dismiss()
         if error:
             ui.notify(f"Couldn't make the image ({error}).", type="negative")
         elif not filename:
@@ -2244,7 +2254,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     "is by the Sun's elevation at the place (up = d, to -6° "
                     "= m, else n)."
                 ).classes("text-xs text-grey-7")
-        count = ui.label().classes("text-sm")
+        with ui.row().classes("items-center gap-2"):
+            count_spinner = ui.spinner()
+            count = ui.label().classes("text-sm")
 
         def _on(tab: ui.tab) -> bool:
             return panels.value in {tab, tab.props["name"]}
@@ -2338,6 +2350,30 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 }
             return scores
 
+        def _missing_files() -> pl.DataFrame:
+            """The missing files Downlink all's Files checkboxes pick."""
+            picked = (
+                (files, all_seen),
+                (week_files, all_week),
+                (agenda_files, all_agenda),
+            )
+            return pl.concat(
+                [f for f, on in picked if on.value] or [files.clear()]
+            ).unique("file_path", keep="first", maintain_order=True)
+
+        def _all_targets() -> list[tuple[str, int]]:
+            """What Downlink all tries to fit: the missing files' targets, but
+            ones its path and size inputs leave out."""
+            return [
+                (target, length)
+                for target, length in plan_ops.downlink_targets(
+                    _missing_files(),
+                    int(all_chunk_bytes.value or 0),
+                    int(min_image_bytes.value or 0),
+                )
+                if (all_paths.value or "") in target.split(";", 1)[0]
+            ]
+
         async def _build() -> list[dict[str, Any]]:  # noqa: C901, PLR0911, PLR0912 -- one per tab
             """The rows Populate adds, for the current tab and inputs."""
             if _on(recipe_tab):
@@ -2364,29 +2400,11 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 )
             start, end = _time_range(range_from.value or "", range_to.value or "")
             if _on(all_tab):
-                return plan_ops.downlink_all_rows(
+                rows = await run.io_bound(
+                    plan_ops.downlink_all_rows,
                     plan_ops.load_satnogs_schedule(data_dir),
                     await _scores(),
-                    [
-                        (target, length)
-                        for target, length in plan_ops.downlink_targets(
-                            pl.concat(
-                                [
-                                    f
-                                    for f, on in (
-                                        (files, all_seen),
-                                        (week_files, all_week),
-                                        (agenda_files, all_agenda),
-                                    )
-                                    if on.value
-                                ]
-                                or [files.clear()]
-                            ).unique("file_path", keep="first", maintain_order=True),
-                            int(all_chunk_bytes.value or 0),
-                            int(min_image_bytes.value or 0),
-                        )
-                        if (all_paths.value or "") in target.split(";", 1)[0]
-                    ],
+                    _all_targets(),
                     start,
                     end,
                     min_stations=int(min_stations.value or 1),
@@ -2396,6 +2414,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     made_at=plan_ops.file_made_times(commands),
                     overhead_sec=int(all_overhead.value or 0),
                 )
+                return rows or []  # None: shutting down.
             if _on(windows_tab):
                 ticked = {r["start"] for r in windows_table.selected}
                 return plan_ops.satnogs_window_rows(
@@ -2539,6 +2558,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             if mine != generation:
                 return
             count.text = "Counting rows..."
+            count_spinner.set_visibility(True)
             try:
                 rows = await _build()
                 text = f"Populate will add {plural(len(rows), 'row')}"
@@ -2566,10 +2586,20 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     except ValueError:
                         text += " (the agenda has an error)"
                 text += "."
+                if _on(all_tab):
+                    matching, sent, whole = plan_ops.downlink_file_counts(
+                        rows, _all_targets()
+                    )
+                    text += (
+                        f" Downlinks {sent} of {plural(matching, 'matching file')}"
+                        + (f" ({sent - whole} only partly)" if sent > whole else "")
+                        + f"; {plural(_missing_files().height, 'missing file')} in all."
+                    )
             except Exception as exc:  # noqa: BLE001 -- show any failure to the operator
                 text = f"Can't populate: {exc}"
             if mine == generation:
                 count.text = text
+                count_spinner.set_visibility(False)
 
         async def _populate() -> None:
             if (user := who()) is None:

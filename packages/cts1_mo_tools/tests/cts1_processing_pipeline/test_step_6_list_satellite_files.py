@@ -6,6 +6,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_6_list_satellite_files.pipeline
     ListingStatus,
     MentionSource,
     extract_file_mentions,
+    listed_directories,
     normalize_path,
     path_sha256_prefix,
     summarize_satellite_files,
@@ -72,6 +73,18 @@ def test_listing_entries_become_files_and_dirs_are_skipped() -> None:
     assert mentions["file_size"].to_list() == [10, 20]
     assert set(mentions["listing_directory"]) == {"camera"}
     assert mentions["raw_path"].to_list() == ["/camera/a.img", "/camera/b.run"]
+
+
+def test_listed_directories_skips_deleted_ones() -> None:
+    assert listed_directories(
+        _responses(
+            '{"/c/./":null,"/c/../":null,"/c/a":1,"/c/new/":null,"/c/old/":null,'
+            '"/c/z/":null}',
+            '{"/c/./":null,"/c/../":null,"/c/a":1,"/c/new/":null,"/c/z/":null}',
+            '{"action":"get_file_map_v1","file":"blobs/x.blob","size":1}',
+        )
+    ) == ["c/new", "c/z"]
+    assert listed_directories(_responses("LittleFS Error: -1")) == []
 
 
 def test_root_listing_directory_is_empty_string() -> None:

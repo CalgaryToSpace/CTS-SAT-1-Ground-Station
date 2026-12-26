@@ -9,8 +9,15 @@ history gets nulls.
 
 from __future__ import annotations
 
-__all__ = ["EPHEMERIS_SCHEMA", "ephemeris", "ground_sun_elevation_deg", "satkit_tle"]
+__all__ = [
+    "EPHEMERIS_SCHEMA",
+    "ephemeris",
+    "ground_sun_elevation_deg",
+    "moon_phase",
+    "satkit_tle",
+]
 
+import math
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -33,6 +40,26 @@ EPHEMERIS_SCHEMA = {
     # 1 in full sunlight, in between in its penumbra.
     "sun_fraction": pl.Float64,
 }
+
+
+_MOON_PHASES = (
+    "🌑 New moon",
+    "🌒 Waxing crescent",
+    "🌓 First quarter",
+    "🌔 Waxing gibbous",
+    "🌕 Full moon",
+    "🌖 Waning gibbous",
+    "🌗 Last quarter",
+    "🌘 Waning crescent",
+)
+
+
+def moon_phase(time: datetime) -> tuple[str, float]:
+    """The Moon's phase at `time` (the nearest of `_MOON_PHASES`), and the
+    fraction of its disc that's lit."""
+    t = sk.time.from_datetime(time)
+    eighth = round(sk.moon.phase(t) / (math.tau / 8)) % 8
+    return _MOON_PHASES[eighth], sk.moon.illumination(t)
 
 
 def satkit_tle(row: dict[str, Any]) -> sk.TLE:
