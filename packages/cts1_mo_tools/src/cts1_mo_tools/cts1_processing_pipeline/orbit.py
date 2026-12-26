@@ -12,6 +12,7 @@ from __future__ import annotations
 __all__ = [
     "EPHEMERIS_SCHEMA",
     "ephemeris",
+    "ground_moon_elevation_deg",
     "ground_sun_elevation_deg",
     "moon_phase",
     "satkit_tle",
@@ -60,6 +61,17 @@ def moon_phase(time: datetime) -> tuple[str, float]:
     t = sk.time.from_datetime(time)
     eighth = round(sk.moon.phase(t) / (math.tau / 8)) % 8
     return _MOON_PHASES[eighth], sk.moon.illumination(t)
+
+
+def ground_moon_elevation_deg(time: datetime, lat_deg: float, lon_deg: float) -> float:
+    """The Moon's elevation seen from the ground at (lat, lon) at `time`."""
+    t = sk.time.from_datetime(time)
+    ground = sk.itrfcoord(latitude_deg=lat_deg, longitude_deg=lon_deg)
+    moon_itrf = sk.frametransform.qgcrf2itrf_approx(t) * sk.moon.pos_gcrf(t)
+    # From the ground, not Earth's centre: the Moon's near enough to differ by 1 deg.
+    to_moon = moon_itrf - ground.vector
+    up = pointing.up_vector(lat_deg, lon_deg)
+    return math.degrees(math.asin(np.dot(up, to_moon) / np.linalg.norm(to_moon)))
 
 
 def satkit_tle(row: dict[str, Any]) -> sk.TLE:

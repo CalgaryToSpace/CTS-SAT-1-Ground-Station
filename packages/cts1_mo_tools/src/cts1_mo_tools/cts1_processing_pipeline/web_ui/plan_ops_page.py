@@ -2322,7 +2322,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 ).classes("text-xs text-grey-7")
         with ui.row().classes("items-center gap-2"):
             count_spinner = ui.spinner()
-            count = ui.label().classes("text-sm")
+            count = ui.label().classes("text-sm whitespace-pre-line")
 
         def _on(tab: ui.tab) -> bool:
             return panels.value in {tab, tab.props["name"]}
@@ -2601,7 +2601,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             if _on(all_tab):
                 files_ = len({r["telecommand"] for r in rows})
                 where = f" in {all_paths.value}" if all_paths.value else ""
-                return f"🪄 Downlink all: {plural(files_, 'missing file chunk')}{where}"
+                return f"🪄 Downlink {plural(files_, 'missing file chunk')}{where}"
             if _on(windows_tab):
                 return ""  # Its rows have no telecommand yet.
             pics = sum(
@@ -2652,6 +2652,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     except ValueError:
                         text += " (the agenda has an error)"
                 text += "."
+                if _on(region_photo_tab):
+                    text += f"\n{plan_ops.region_photo_moon_note(rows)}"
                 if _on(all_tab):
                     matching, sent, whole = plan_ops.downlink_file_counts(
                         rows, _all_targets()
@@ -2659,7 +2661,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     text += (
                         f" Downlinks {sent} of {plural(matching, 'matching file')}"
                         + (f" ({sent - whole} only partly)" if sent > whole else "")
-                        + f"; {plural(_missing_files().height, 'missing file')} in all."
+                        + "."
                     )
             except Exception as exc:  # noqa: BLE001 -- show any failure to the operator
                 text = f"Can't populate: {exc}"

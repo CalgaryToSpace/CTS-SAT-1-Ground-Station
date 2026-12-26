@@ -30,6 +30,7 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import (
     parse_places,
     parse_stored_time,
     place_photo_rows,
+    region_photo_moon_note,
     region_photo_rows,
     repeats_needed,
     satnogs_downlink_rows,
@@ -746,6 +747,39 @@ def test_region_photo_rows() -> None:
         region_photo_rows(
             TLE.to_satkit(), start, start + timedelta(hours=12), capture_blob="nope"
         )
+
+
+def test_region_photo_moon_note() -> None:
+    assert region_photo_moon_note([]) == ""
+
+    def photo(lat: float, lon: float) -> dict[str, str]:
+        return {
+            "telecommand": f"{mpi_ops.camera_capture_prefix('camera_capture_v3')}a;n)",
+            "tsexec_start": format_time(datetime(2026, 12, 24, 1, 28, tzinfo=UTC)),
+            "notes": f"Photo of Aurora at 110 km below ({lat:.2f}, {lon:.2f})",
+        }
+
+    # A full Moon, so up where the Sun's down, and not where it's up.
+    night, day = photo(60, -20), photo(-60, 160)
+    note = region_photo_moon_note([night, day])
+    assert note.startswith("🌕 Moonlit: the Moon is up for 1 of 2 photos (100% lit, ")
+    assert "Faint aurora may be hard to see" in note
+    assert region_photo_moon_note([day]).startswith("🌑 Dark: ")
+    # Up in the afternoon, but a thin crescent: too dim to warn about.
+    crescent = photo(0, 0) | {
+        "tsexec_start": format_time(datetime(2026, 12, 12, 15, tzinfo=UTC))
+    }
+    note = region_photo_moon_note([crescent])
+    assert "Moonlit" in note
+    assert "Faint aurora" not in note
+    # Every planned photo's notes say where it's over.
+    rows = region_photo_rows(
+        TLE.to_satkit(), TLE_EPOCH, TLE_EPOCH + timedelta(hours=12)
+    )
+    where = [re.search(r"below \(", c["notes"]) for c in captures(rows)]
+    assert where
+    assert all(where)
+    assert "the Moon is" in region_photo_moon_note(rows)
 
 
 def captures(rows: list[dict[str, str]]) -> list[dict[str, str]]:
