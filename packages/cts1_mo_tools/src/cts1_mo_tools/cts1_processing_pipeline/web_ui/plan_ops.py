@@ -30,6 +30,7 @@ __all__ = [
     "check_command",
     "check_login",
     "downlink_all_rows",
+    "downlink_file_counts",
     "downlink_targets",
     "file_made_times",
     "invalid_fields",
@@ -1777,9 +1778,14 @@ def downlink_all_rows(  # noqa: PLR0913
             if inside := next((b for a, b in busy if a <= t < b), None):
                 t = inside  # noqa: PLW2901 -- past a downlink already placed.
                 continue
-            next_busy = min((a for a, _ in busy if a > t), default=None)
             listening = listening_at(t)
-            for target, length in queue if len(listening) >= min_stations else []:
+            enough = len(listening) >= min_stations
+            # The latest a downlink from `t` can end: at all, and heard throughout.
+            done_by = min(
+                [end, *(a - timedelta(seconds=gap_sec) for a, _ in busy if a > t)]
+            )
+            heard_until = t + timedelta(seconds=heard_sec(t)) if enough else t
+            for target, length in queue if enough else []:
                 if made_at.get(target.split(";", 1)[0], t) > t:
                     continue  # Not made yet.
                 interval = downlink_interval_sec(length, overhead_sec)
@@ -1797,15 +1803,7 @@ def downlink_all_rows(  # noqa: PLR0913
                     )
                 )
                 done = t + timedelta(seconds=repeats * interval)
-                staying = sum(1 for _, a, b in schedule if a <= t and done <= b)
-                if (
-                    done <= end
-                    and (
-                        next_busy is None
-                        or done + timedelta(seconds=gap_sec) <= next_busy
-                    )
-                    and (too_long or staying >= min_stations)
-                ):
+                if done <= done_by and (too_long or done <= heard_until):
                     break
             else:  # Nothing fits here: on to the next best stretch.
                 break
@@ -1824,6 +1822,21 @@ def downlink_all_rows(  # noqa: PLR0913
             busy.append((t, done + timedelta(seconds=gap_sec)))
             t = done + timedelta(seconds=gap_sec)  # noqa: PLW2901
     return sorted(rows, key=lambda r: r["tsexec_start"])
+
+
+def downlink_file_counts(
+    rows: list[dict[str, Any]], targets: list[tuple[str, int]]
+) -> tuple[int, int, int]:
+    """Of `downlink_all_rows`' `targets` and the `rows` it gave for them, how
+    many files: in `targets`, with any target in `rows`, and with them all.
+    """
+    sent = {r["telecommand"] for r in rows}
+    files: dict[str, list[bool]] = {}
+    for target, _ in targets:
+        files.setdefault(target.split(";", 1)[0], []).append(
+            BULK_DOWNLINK_COMMAND.format(target=target) in sent
+        )
+    return len(files), sum(map(any, files.values())), sum(map(all, files.values()))
 
 
 def _camera_mode(sun_elevation_deg: float) -> str:

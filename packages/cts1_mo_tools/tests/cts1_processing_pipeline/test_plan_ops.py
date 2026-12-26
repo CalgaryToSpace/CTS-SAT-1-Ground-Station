@@ -419,6 +419,17 @@ def test_downlink_all_rows() -> None:
     )
 
 
+def test_downlink_file_counts() -> None:
+    targets = [("a;0;0", 9), ("b;0;9", 9), ("b;9;9", 9), ("c;0;0", 9)]
+    rows = [
+        {"telecommand": plan_ops.BULK_DOWNLINK_COMMAND.format(target=t)}
+        for t in ("a;0;0", "b;9;9")
+    ]
+    # "b" only partly, "c" not at all.
+    assert plan_ops.downlink_file_counts(rows, targets) == (3, 2, 1)
+    assert plan_ops.downlink_file_counts([], []) == (0, 0, 0)
+
+
 def test_downlink_all_rows_waits_for_files_to_be_made() -> None:
     def at(minutes: float) -> datetime:
         return AOS + timedelta(minutes=minutes)
