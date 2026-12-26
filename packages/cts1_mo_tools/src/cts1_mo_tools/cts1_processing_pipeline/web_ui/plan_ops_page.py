@@ -2601,7 +2601,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             if _on(all_tab):
                 files_ = len({r["telecommand"] for r in rows})
                 where = f" in {all_paths.value}" if all_paths.value else ""
-                return f"🪄 Downlink all: {plural(files_, 'missing file chunk')}{where}"
+                return f"🪄 Downlink {plural(files_, 'missing file chunk')}{where}"
             if _on(windows_tab):
                 return ""  # Its rows have no telecommand yet.
             pics = sum(
@@ -2659,7 +2659,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     text += (
                         f" Downlinks {sent} of {plural(matching, 'matching file')}"
                         + (f" ({sent - whole} only partly)" if sent > whole else "")
-                        + f"; {plural(_missing_files().height, 'missing file')} in all."
+                        + "."
                     )
             except Exception as exc:  # noqa: BLE001 -- show any failure to the operator
                 text = f"Can't populate: {exc}"
