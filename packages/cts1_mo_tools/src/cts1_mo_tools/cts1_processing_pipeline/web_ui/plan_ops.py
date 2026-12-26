@@ -99,6 +99,9 @@ from cts1_mo_tools.cts1_processing_pipeline.source_step_2_fetch_satnogs_schedule
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
+from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses import (
+    pipeline as step_5_pipeline,
+)
 from cts1_mo_tools.cts1_processing_pipeline.step_6_list_satellite_files import (
     pipeline as step_6_pipeline,
 )
@@ -1396,7 +1399,8 @@ LISTING_SPACING_SEC: Final = 10
 def load_directory_entries(data_dir: Path) -> dict[str, int]:
     """How many entries listing each known satellite directory ("" = root)
     gives: its files (but ones most likely deleted), subdirectories, and the
-    `./` and `../` entries; from step 6's files, by path.
+    `./` and `../` entries; from step 6's files and the subdirectories in
+    step 5's listing responses, by path.
     """
     path = data_dir / step_6_pipeline.OUTPUT_FILENAME
     if not path.exists():
@@ -1408,8 +1412,24 @@ def load_directory_entries(data_dir: Path) -> dict[str, int]:
         )
     )
     counts = dict(files.group_by("directory").len().iter_rows())
+    responses_path = data_dir / step_5_pipeline.OUTPUT_FILENAME
+    listed = (
+        step_6_pipeline.listed_directories(
+            pl.read_parquet(
+                responses_path,
+                columns=[
+                    "first_received_at",
+                    "tcmd_sent_at",
+                    "is_complete",
+                    "tcmd_response_text",
+                ],
+            )
+        )
+        if responses_path.exists()
+        else []
+    )
     dirs = {""}
-    for d in counts:
+    for d in [*counts, *listed]:
         while d:
             dirs.add(d)
             d = d.rpartition("/")[0]  # noqa: PLW2901 -- walk up to the root

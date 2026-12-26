@@ -1376,6 +1376,29 @@ def test_list_directory_rows(tmp_path: Path) -> None:
         plan_ops.list_directory_rows(entries, page=0)
 
 
+def test_load_directory_entries_has_never_listed_folders(tmp_path: Path) -> None:
+    pl.DataFrame({"directory": ["camera"], "listing_status": ["listed"]}).write_parquet(
+        tmp_path / "satellite_files.parquet"
+    )
+    at = datetime(2026, 12, 26, tzinfo=UTC)
+    pl.DataFrame(
+        {
+            "first_received_at": [at],
+            "tcmd_sent_at": [at],
+            "is_complete": [True],
+            "tcmd_response_text": [
+                '{"/camera/./":null,"/camera/../":null,"/camera/a.img":1,'
+                '"/camera/2026-12-26/":null}'
+            ],
+        }
+    ).write_parquet(tmp_path / "reassembled_tcmd_responses.parquet")
+    assert plan_ops.load_directory_entries(tmp_path) == {
+        "": 3,
+        "camera": 4,
+        "camera/2026-12-26": 2,
+    }
+
+
 def test_pass_url_round_trips() -> None:
     assert plan_ops.pass_url("2026-12-10 16:30:00") == "/plan?aos=2026-12-10T16-30-00Z"
     aos = datetime(2026, 12, 10, 16, 30, tzinfo=UTC)

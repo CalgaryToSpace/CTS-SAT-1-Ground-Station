@@ -79,6 +79,7 @@ __all__ = [
     "ListingStatus",
     "MentionSource",
     "extract_file_mentions",
+    "listed_directories",
     "normalize_path",
     "path_sha256_prefix",
     "run",
@@ -316,9 +317,15 @@ def _listing_directory(keys: list[str]) -> str | None:
 
 
 def _listing_mentions(
-    text: str, *, response_complete: bool, base: dict[str, Any]
+    text: str,
+    *,
+    response_complete: bool,
+    base: dict[str, Any],
+    include_directories: bool = False,
 ) -> list[dict[str, Any]]:
-    """One mention per file in a directory listing response."""
+    """One mention per file (and subdirectory, if `include_directories`) in a
+    directory listing response.
+    """
     entries = [(m.group(1), m.group(2)) for m in _LISTING_ENTRY_RE.finditer(text)]
     keys = [key for key, _ in entries]
     # The range of names this listing covers (see the module docstring),
@@ -341,7 +348,9 @@ def _listing_mentions(
 
     mentions: list[dict[str, Any]] = []
     for key, raw_size in entries:
-        if key.endswith("/"):  # ".", ".." or a subdirectory
+        if key.endswith((_LISTED_DIR_SUFFIX, _PARENT_DIR_SUFFIX)):
+            continue
+        if key.endswith("/") and not include_directories:
             continue
         path = normalize_path(key)
         if path is None:
@@ -400,10 +409,14 @@ def _action_mention(text: str, base: dict[str, Any]) -> dict[str, Any] | None:
     )
 
 
-def extract_file_mentions(tcmd_responses: pl.DataFrame) -> pl.DataFrame:
+def extract_file_mentions(
+    tcmd_responses: pl.DataFrame, *, include_directories: bool = False
+) -> pl.DataFrame:
     """Every file named in `tcmd_responses` (step 5's
     `reassembled_tcmd_responses.parquet`), one row per (response, file),
     oldest first -- see the module docstring for which responses count.
+    `include_directories` adds the subdirectories in listings, their
+    `raw_path` ending in `/`.
     """
     rows: list[dict[str, Any]] = []
     if not tcmd_responses.is_empty():
@@ -423,7 +436,12 @@ def extract_file_mentions(tcmd_responses: pl.DataFrame) -> pl.DataFrame:
             }
             if _LISTING_START_RE.match(text):
                 rows.extend(
-                    _listing_mentions(text, response_complete=bool(complete), base=base)
+                    _listing_mentions(
+                        text,
+                        response_complete=bool(complete),
+                        base=base,
+                        include_directories=include_directories,
+                    )
                 )
             elif '"action"' in text and '"file"' in text:
                 mention = _action_mention(text, base)
@@ -566,6 +584,30 @@ def summarize_satellite_files(mentions: pl.DataFrame) -> pl.DataFrame:
         )
     return pl.DataFrame(rows, schema=_FILES_SCHEMA).sort(
         "last_seen_at", "file_path", descending=[True, False], nulls_last=True
+    )
+
+
+def listed_directories(tcmd_responses: pl.DataFrame) -> list[str]:
+    """Every subdirectory named in a listing in `tcmd_responses` (as
+    `extract_file_mentions` takes), but ones most likely deleted since --
+    including those never listed themselves, so with no known files.
+    """
+    mentions = extract_file_mentions(
+        # Only listings name directories; the rest are slower to parse.
+        tcmd_responses.filter(
+            pl.col("tcmd_response_text").str.contains(f"^{_LISTING_START_RE.pattern}")
+        ),
+        include_directories=True,
+    )
+    directories = mentions.filter(pl.col("raw_path").str.ends_with("/"))["file_path"]
+    return (
+        summarize_satellite_files(mentions)
+        .filter(
+            pl.col("file_path").is_in(directories.unique().to_list())
+            & (pl.col("listing_status") != ListingStatus.NOT_IN_LATEST_LISTING.value)
+        )["file_path"]
+        .sort()
+        .to_list()
     )
 
 
