@@ -535,7 +535,7 @@ def _summary_row(row: dict[str, Any]) -> None:
 def _at_capture_card(
     file_timestamp: datetime, kp: float | None, position: dict[str, Any] | None
 ) -> None:
-    """The space weather, Moon and where the satellite was at `file_timestamp`."""
+    """The space weather, satellite position, Sun and Moon at `file_timestamp`."""
     with ui.card().props("flat bordered").classes("gap-1"):
         ui.label("At File Timestamp").classes("font-medium")
         with ui.grid(columns="auto auto").classes(
@@ -549,36 +549,40 @@ def _at_capture_card(
                     ui.badge(_kp(kp), color=kp_color(kp)).tooltip(
                         "Geomagnetic activity then (GFZ)."
                     )
-            phase, lit = orbit.moon_phase(file_timestamp)
-            ui.label("Moon").classes("text-grey")
-            ui.label(f"{phase}, {lit:.0%} lit").tooltip(
-                "The share of the Moon's disc that was sunlit -- wherever the "
-                "Moon was, so it may have been below the horizon."
-            )
             ui.label("Sub-satellite point").classes("text-grey")
             if position is None:
                 ui.label("unknown (no TLE from before then)")
-                return
-            lat, lon = position["latitude_deg"], position["longitude_deg"]
-            ui.label(f"{lat:.3f}°, {lon:.3f}°").tooltip(
-                "Latitude, longitude (WGS-84), SGP4-propagated."
-            )
-            elevation = position["sun_elevation_deg"]
-            ui.label("Day/night").classes("text-grey")
-            ui.label(
-                f"{downlinked_files.gallery_lighting(elevation)} (Sun "
-                + (
-                    f"{elevation:.1f}° up)"
-                    if elevation >= 0
-                    else f"{-elevation:.1f}° below the horizon)"
+            else:
+                lat, lon = position["latitude_deg"], position["longitude_deg"]
+                ui.label(f"{lat:.3f}°, {lon:.3f}°").tooltip(
+                    "Latitude, longitude (WGS-84), SGP4-propagated."
                 )
-            ).tooltip(
-                "As the Image Gallery's Day/night filter: where the Sun was in "
-                "the sky at the sub-satellite point."
+                age = position["time"] - position["tle_epoch"]
+                ui.label("From TLE").classes("text-grey")
+                ui.label(
+                    f"{_when(position['tle_epoch'])} UTC "
+                    f"({age.total_seconds() / 3600:.1f} h before)"
+                )
+                sun, moon = (
+                    position["sun_elevation_deg"],
+                    position["moon_elevation_deg"],
+                )
+                ui.label("Sun elevation").classes("text-grey")
+                ui.label(
+                    f"{sun:.1f}° ({downlinked_files.gallery_lighting(sun)})"
+                ).tooltip(
+                    "Above (+) or below (-) the horizon at the sub-satellite "
+                    "point. Day/Night is as the Image Gallery's filter."
+                )
+                ui.label("Moon elevation").classes("text-grey")
+                ui.label(f"{moon:.1f}° ({'Up' if moon >= 0 else 'Down'})").tooltip(
+                    "Above (+) or below (-) the horizon at the sub-satellite point."
+                )
+            phase, lit = orbit.moon_phase(file_timestamp)
+            ui.label("Moon phase").classes("text-grey")
+            ui.label(f"{phase}, {lit:.0%} lit").tooltip(
+                "The share of the Moon's disc that was sunlit."
             )
-            hours = (position["time"] - position["tle_epoch"]).total_seconds() / 3600
-            ui.label("From TLE").classes("text-grey")
-            ui.label(f"{_when(position['tle_epoch'])} UTC ({hours:.1f} h before)")
 
 
 _CHECKSUM_KIND_LABELS = {"sha256": "SHA-256", "crc16": "CRC16"}

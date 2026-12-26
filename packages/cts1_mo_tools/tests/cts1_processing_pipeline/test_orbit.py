@@ -2,7 +2,12 @@ from datetime import UTC, datetime, timedelta
 
 import polars as pl
 import pytest
-from cts1_mo_tools.cts1_processing_pipeline.orbit import ephemeris, moon_phase
+from cts1_mo_tools.cts1_processing_pipeline.orbit import (
+    ephemeris,
+    ground_moon_elevation_deg,
+    ground_sun_elevation_deg,
+    moon_phase,
+)
 from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history.pipeline import (  # noqa: E501
     TLE_HISTORY_SCHEMA,
 )
@@ -63,6 +68,15 @@ def test_moon_phase() -> None:
         phase, fraction = moon_phase(at)
         assert phase.endswith(name)
         assert fraction == pytest.approx(lit, abs=0.01)
+
+
+def test_moon_elevation_matches_the_sun_in_an_eclipse() -> None:
+    # Greatest eclipse of 2026-08-12's total solar eclipse: Sun 26 deg up.
+    at, lat, lon = datetime(2026, 8, 12, 17, 46, tzinfo=UTC), 65.2, -25.2
+    moon = ground_moon_elevation_deg(at, lat, lon)
+    assert moon == pytest.approx(26, abs=0.5)
+    assert moon == pytest.approx(ground_sun_elevation_deg([at], lat, lon)[0], abs=0.4)
+    assert ground_moon_elevation_deg(at, -lat, lon + 180) < 0  # Other side of Earth.
 
 
 def test_times_keep_their_order_and_need_an_earlier_tle() -> None:

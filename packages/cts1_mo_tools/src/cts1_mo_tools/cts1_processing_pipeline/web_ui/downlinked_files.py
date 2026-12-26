@@ -146,8 +146,9 @@ def _is_fully_captured(media_type: str, image: bytes | None) -> bool:
 
 def capture_position(data_dir: Path, time: datetime) -> dict[str, Any] | None:
     """`orbit.ephemeris`' row for `time` (sub-satellite point, and the TLE
-    it was propagated from), plus `sun_elevation_deg` there (as
-    `sun_elevations_deg`); None with no TLE history or none before it."""
+    it was propagated from), plus `sun_elevation_deg` (as
+    `sun_elevations_deg`) and `moon_elevation_deg` there; None with
+    no TLE history or none before it."""
     path = data_dir / source_step_1_pipeline.OUTPUT_FILENAME
     if not path.exists():
         return None
@@ -158,6 +159,9 @@ def capture_position(data_dir: Path, time: datetime) -> dict[str, Any] | None:
         orbit.ground_sun_elevation_deg(
             [time], row["latitude_deg"], row["longitude_deg"]
         )[0]
+    )
+    row["moon_elevation_deg"] = orbit.ground_moon_elevation_deg(
+        time, row["latitude_deg"], row["longitude_deg"]
     )
     return row
 
