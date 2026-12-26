@@ -2,7 +2,7 @@
 // canvas in the browser, whose monospace font and emoji fallback the server
 // (with no fonts) lacks. Laid out as the Excel download: title (amber), info
 // rows, two to a line (keys shaded), then the table (header shaded); `counts`
-// (the agenda's rows, actions, exec and uplink TCMDs) at the top right.
+// (`agenda_counts_str`: "3 rows · 4 exec TCMDs") as a table right of the info.
 //
 // `planPng(rows, unused, info, title, filename, bad, flagged, counts)`:
 // downloads as `filename`, or copies to the clipboard if it's empty.
@@ -30,6 +30,12 @@ window.planPng = async (rows, unused, info, title, filename, bad, flagged, count
   for (let i = 0; i < info.length; i += 2) {
     pairs.push([...info[i], ...(info[i + 1] || ["", ""])]);
   }
+  // "3 rows" -> ["Rows", "3"].
+  const countRows = (counts ? counts.split(" · ") : []).map((s) => {
+    const [n, ...words] = s.split(" ");
+    const label = words.join(" ");
+    return [label.charAt(0).toUpperCase() + label.slice(1), n];
+  });
   // Grey diagonal stripes, for an unused field.
   const tile = document.createElement("canvas");
   tile.width = tile.height = 8;
@@ -49,16 +55,24 @@ window.planPng = async (rows, unused, info, title, filename, bad, flagged, count
   const ISSUE = "#f9e0e0";
   const rowFill = (r, c) =>
     r === 0 ? GREY : bad[r][c] ? BAD : unused[r][c] ? hatch : flagged[r] ? ISSUE : "white";
-  const blocks = [
-    [[[title]], () => true, () => "#ffc107"],
-    [pairs, (r, c) => c % 2 === 0, (r, c) => (c % 2 === 0 ? GREY : "white")],
-    [rows, (r) => r === 0, rowFill, (r, c) => r > 0 && bad[r][c]],
-  ].filter(([cells]) => cells.some((row) => row.some((v) => v)));
+  const isKey = (r, c) => c % 2 === 0;
+  const keyFill = (r, c) => (isKey(r, c) ? GREY : "white");
+  // Blocks top down, those in one band side by side (the last at the right edge).
+  const bands = [
+    [[[[title]], () => true, () => "#ffc107"]],
+    [
+      [pairs, isKey, keyFill],
+      [countRows, isKey, keyFill],
+    ],
+    [[rows, (r) => r === 0, rowFill, (r, c) => r > 0 && bad[r][c]]],
+  ]
+    .map((band) => band.filter(([cells]) => cells.some((row) => row.some((v) => v))))
+    .filter((band) => band.length);
   const width = (v, bold) => {
     ctx.font = font(bold);
     return Math.ceil(Math.max(...lines(v).map((l) => ctx.measureText(l).width)));
   };
-  const layouts = blocks.map(([cells, bold, fill, outline = () => false]) => ({
+  const layout = ([cells, bold, fill, outline = () => false]) => ({
     cells,
     bold,
     fill,
@@ -67,29 +81,23 @@ window.planPng = async (rows, unused, info, title, filename, bad, flagged, count
       (_, c) => Math.max(...cells.map((row, r) => width(row[c], bold(r, c)))) + 2 * PAD,
     ),
     heights: cells.map((row) => Math.max(...row.map((v) => lines(v).length)) * LINE + 2 * PAD),
-  }));
-  const top = counts ? LINE + MARGIN : 0; // The counts' line.
+  });
+  const layouts = bands.map((band) => band.map(layout));
+  const bandHeight = (band) => Math.max(...band.map((l) => sum(l.heights))) + MARGIN;
   const w =
-    Math.max(width(counts, false), ...layouts.map((l) => sum(l.widths))) + 2 * MARGIN;
-  const h = top + sum(layouts.map((l) => sum(l.heights) + MARGIN)) + MARGIN;
+    Math.max(...layouts.map((band) => sum(band.map((l) => sum(l.widths) + MARGIN)))) + MARGIN;
+  const h = sum(layouts.map(bandHeight)) + MARGIN;
   canvas.width = w * SCALE;
   canvas.height = h * SCALE;
   ctx.scale(SCALE, SCALE);
   ctx.fillStyle = "white";
   ctx.fillRect(0, 0, w, h);
   ctx.textBaseline = "top";
-  if (counts) {
-    ctx.fillStyle = "#555";
-    ctx.font = font(false);
-    ctx.textAlign = "right";
-    ctx.fillText(counts, w - MARGIN, MARGIN);
-    ctx.textAlign = "left";
-  }
   ctx.strokeStyle = "#999";
-  let y = MARGIN + top;
-  for (const { cells, bold, fill, outline, widths, heights } of layouts) {
+  const draw = ({ cells, bold, fill, outline, widths, heights }, left, top) => {
+    let y = top;
     cells.forEach((row, r) => {
-      let x = MARGIN;
+      let x = left;
       row.forEach((v, c) => {
         ctx.fillStyle = fill(r, c);
         ctx.fillRect(x, y, widths[c], heights[r]);
@@ -108,7 +116,11 @@ window.planPng = async (rows, unused, info, title, filename, bad, flagged, count
       });
       y += heights[r];
     });
-    y += MARGIN;
+  };
+  let y = MARGIN;
+  for (const band of layouts) {
+    band.forEach((l, i) => draw(l, i ? w - MARGIN - sum(l.widths) : MARGIN, y));
+    y += bandHeight(band);
   }
   try {
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
