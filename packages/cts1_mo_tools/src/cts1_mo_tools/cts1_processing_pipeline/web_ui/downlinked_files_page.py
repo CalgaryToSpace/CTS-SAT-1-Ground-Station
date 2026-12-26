@@ -254,38 +254,52 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
         shown = downlinked_files.filter_gallery_images(
             images, lighting, complete_only=complete_only, **captured
         )
-        with ui.element("div").classes(
+        rows = downlinked_files.sort_gallery_images(shown, order, descending=descending)
+        grid = ui.element("div").classes(
             "w-full grid gap-3 grid-cols-[repeat(auto-fill,minmax(180px,1fr))]"
-        ):
-            for row in (
-                downlinked_files.sort_gallery_images(
-                    shown, order, descending=descending
-                )
-                .head(limit)
-                .to_dicts()
-            ):
-                _gallery_tile(
-                    row, enhance=enhance, show_kp=lighting == "Night" or order == "Kp"
-                )
-        with ui.row().classes("w-full items-center justify-between"):
-            ui.label(
-                f"Showing {min(limit, len(shown)):,} of {len(shown):,} matching "
-                f"({plural(len(images), 'image')} in all)."
-            ).classes("text-caption text-grey")
-            if (remaining := len(shown) - limit) > 0:
-                with ui.row().classes("gap-2"):
-                    ui.button(
-                        f"Load {min(GALLERY_PAGE_SIZE, remaining)} more",
-                        icon="expand_more",
-                        on_click=lambda: on_load_more(GALLERY_PAGE_SIZE),
-                    ).props("flat")
-                    if remaining > GALLERY_PAGE_SIZE:
-                        # Images still load lazily, as they're scrolled to.
+        )
+
+        def _add_tiles(start: int, count: int) -> None:
+            with grid:
+                for row in rows.slice(start, count).to_dicts():
+                    _gallery_tile(
+                        row,
+                        enhance=enhance,
+                        show_kp=lighting == "Night" or order == "Kp",
+                    )
+
+        # Appends, so the tiles already there aren't redrawn.
+        def _load_more(count: int) -> None:
+            nonlocal limit
+            _add_tiles(limit, count)
+            limit += count
+            on_load_more(count)
+            footer.refresh()
+
+        @ui.refreshable
+        def footer() -> None:
+            with ui.row().classes("w-full items-center justify-between"):
+                ui.label(
+                    f"Showing {min(limit, len(shown)):,} of {len(shown):,} matching "
+                    f"({plural(len(images), 'image')} in all)."
+                ).classes("text-caption text-grey")
+                if (remaining := len(shown) - limit) > 0:
+                    with ui.row().classes("gap-2"):
                         ui.button(
-                            f"Load all {remaining} more",
-                            icon="unfold_more",
-                            on_click=lambda: on_load_more(remaining),
+                            f"Load {min(GALLERY_PAGE_SIZE, remaining)} more",
+                            icon="expand_more",
+                            on_click=lambda: _load_more(GALLERY_PAGE_SIZE),
                         ).props("flat")
+                        if remaining > GALLERY_PAGE_SIZE:
+                            # Images still load lazily, as they're scrolled to.
+                            ui.button(
+                                f"Load all {remaining} more",
+                                icon="unfold_more",
+                                on_click=lambda: _load_more(remaining),
+                            ).props("flat")
+
+        _add_tiles(0, limit)
+        footer()
 
 
 def _gallery_tile(row: dict[str, Any], *, enhance: bool, show_kp: bool) -> None:
@@ -1031,8 +1045,8 @@ def build_image_gallery_page(data_dir: Path) -> None:
     limit = {"n": GALLERY_PAGE_SIZE}
 
     def _load_more(count: int) -> None:
+        # Kept for when "Refresh" rebuilds the card.
         limit["n"] += count
-        content.refresh()
 
     def _refilter() -> None:
         limit["n"] = GALLERY_PAGE_SIZE

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import io
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -12,10 +13,15 @@ from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history impo
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import downlinked_files
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.downlinked_files_page import (
     back_target,
+    build_image_gallery_page,
     kp_color,
 )
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from nicegui import ui
+from nicegui.testing import (
+    user_simulation,  # pyright: ignore[reportUnknownVariableType]
+)
 from PIL import Image
 
 from .test_orbit import GNSS_FIX_AT, TLE_HISTORY
@@ -336,3 +342,50 @@ def test_gallery_lighting(elevation: float | None, expected: str) -> None:
 )
 def test_back_target(referer: str | None, expected: str) -> None:
     assert back_target(referer)[0] == expected
+
+
+def test_gallery_load_more_keeps_drawn_tiles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    images = pl.DataFrame(
+        {
+            "file_key": [f"{i:03}" for i in range(120)],
+            "file_path": [f"{i:03}.jpg" for i in range(120)],
+            "file_timestamp": [datetime(2026, 11, 22, tzinfo=UTC)] * 120,
+            "last_downlinked_at": [
+                datetime(2026, 11, 22, tzinfo=UTC) - timedelta(minutes=i)
+                for i in range(120)
+            ],
+            "received_fraction": [1.0] * 120,
+        }
+    )
+
+    def load(_data_dir: Path) -> pl.DataFrame:
+        return images
+
+    monkeypatch.setattr(downlinked_files, "load_gallery_images", load)
+
+    async def check() -> None:
+        async with user_simulation(lambda: build_image_gallery_page(tmp_path)) as user:
+            await user.open("/")
+            await user.should_see("Showing 50 of 120")
+
+            def tiles() -> list[ui.image]:
+                return sorted(user.find(ui.image).elements, key=lambda tile: tile.id)
+
+            first = tiles()
+            assert len(first) == 50
+            user.find("Load 50 more").click()
+            await user.should_see("Showing 100 of 120")
+            second = tiles()
+            assert len(second) == 100
+            assert second[:50] == first
+            user.find("Load 20 more").click()
+            await user.should_see("Showing 120 of 120")
+            assert tiles()[:100] == second
+            assert [tile.source for tile in tiles()] == [
+                downlinked_files.file_preview_url(key, enhance=False)
+                for key in images["file_key"]
+            ]
+
+    asyncio.run(check())
