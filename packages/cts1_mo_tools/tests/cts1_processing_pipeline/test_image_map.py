@@ -32,14 +32,21 @@ def _track() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 def test_camera_axes() -> None:
     forward, right_of_track, up = _track()
-    nadir = image_map.camera_at(TLE_HISTORY, GNSS_FIX_AT, (0, 0, 0))
-    pitched = image_map.camera_at(TLE_HISTORY, GNSS_FIX_AT, (0, 30, 0))
-    rolled = image_map.camera_at(TLE_HISTORY, GNSS_FIX_AT, (30, 0, 0))
+    # The ADCS roll that, with `ROLL_OFFSET_DEG`, looks straight down.
+    level = -image_map.ROLL_OFFSET_DEG
+    nadir = image_map.camera_at(TLE_HISTORY, GNSS_FIX_AT, (level, 0, 0))
+    pitched = image_map.camera_at(TLE_HISTORY, GNSS_FIX_AT, (level, 30, 0))
+    rolled = image_map.camera_at(TLE_HISTORY, GNSS_FIX_AT, (level + 30, 0, 0))
+    zero = image_map.camera_at(TLE_HISTORY, GNSS_FIX_AT, (0, 0, 0))
     assert nadir is not None
     assert pitched is not None
     assert rolled is not None
+    assert zero is not None
 
     assert nadir.bore @ -up > 0.999
+    # At zero attitude the camera looks `ROLL_OFFSET_DEG` left of the track.
+    left_deg = np.degrees(np.arcsin(zero.bore @ -right_of_track))
+    assert abs(left_deg - image_map.ROLL_OFFSET_DEG) < 0.1
     # The picture's right along the track (within Earth's rotation, ~4 deg).
     assert nadir.right @ forward > 0.99
     # Its top to the left of the track.
