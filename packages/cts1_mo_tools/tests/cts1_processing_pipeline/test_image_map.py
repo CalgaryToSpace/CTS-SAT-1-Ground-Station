@@ -4,6 +4,7 @@ import io
 from datetime import timedelta
 
 import numpy as np
+from cts1_mo_tools import adcs_pointing as pointing
 from cts1_mo_tools.cts1_processing_pipeline.orbit import ephemeris
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import image_map
 from PIL import Image
@@ -81,8 +82,7 @@ def test_reproject_puts_the_left_of_the_picture_behind() -> None:
     def colour_at(offset: np.ndarray) -> tuple[int, ...]:
         point = camera.position * (1 - 450_000 / np.linalg.norm(camera.position))
         lat_deg, lon_deg = (
-            float(a[0])
-            for a in image_map._lat_lon_deg((point + offset)[None, :])  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+            float(a[0]) for a in pointing.ecef_to_lat_lon_deg((point + offset)[None, :])
         )
         x = (lon_deg - west) / (east - west) * (width - 1)
         y_of = image_map._mercator_y  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]

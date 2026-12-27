@@ -16,19 +16,25 @@ from __future__ import annotations
 __all__ = [
     "AGENDA_LOCK_VALUES",
     "AGENDA_SENT",
+    "CALIBRATION_ATTITUDES",
+    "COAST_MAX_LAT_DEG",
     "DB_FILENAME",
+    "MIN_COAST_SUN_DEG",
     "PASS_NOTE_FIELDS",
     "PLAN_OPS_PATH",
     "TRAINING_DB_FILENAME",
     "USERS_FILENAME",
+    "XYZ_WHEEL_MODE_COMMAND",
     "AgendaCounts",
     "PlanLockedError",
     "PlanOpsStore",
     "agenda_counts_str",
     "agenda_tcmd_counts",
     "build_pass_agenda",
+    "calibration_photo_rows",
     "check_command",
     "check_login",
+    "coastline_spots",
     "downlink_all_rows",
     "downlink_file_counts",
     "downlink_targets",
@@ -111,6 +117,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_6_list_satellite_files import (
 from cts1_mo_tools.cts1_processing_pipeline.step_7_reassemble_downlinked_files import (
     pipeline as step_7_pipeline,
 )
+from cts1_mo_tools.cts1_processing_pipeline.web_ui import coastline
 from cts1_mo_tools.cts1_satnogs_interval import (
     CoverageWindow,
     build_coverage_windows,
@@ -2549,3 +2556,397 @@ def _place_photo_rows(  # noqa: PLR0913
         "sun_at_place_deg": sun_el,
         "satellite_sun": float(eph.sun_fraction[i]),
     }
+
+
+XYZ_WHEEL_MODE_COMMAND: Final = "CTS1+adcs_attitude_control_mode(5,0)"
+"""Fixed attitude to the orbit frame: held at `adcs_set_commanded_attitude_angles`."""
+
+CALIBRATION_ATTITUDES: Final = {
+    "nadir": ((0.0, 0.0, 0.0), "Nadir", "the capture delay"),
+    "yaw+": ((0.0, 0.0, 30.0), "Yaw +30°", "the picture's rotation with yaw"),
+    "yaw-": ((0.0, 0.0, -30.0), "Yaw -30°", "the picture's rotation with yaw"),
+    "roll+": ((20.0, 0.0, 0.0), "Roll +20°", "the rotation with roll (left of track)"),
+    "roll-": (
+        (-20.0, 0.0, 0.0),
+        "Roll -20°",
+        "the rotation with roll (right of track)",
+    ),
+}
+"""Name: (commanded (roll, pitch, yaw), label, what it measures), for
+calibrating the Image Map's camera model (`image_map.camera_at`): mode 5
+holds the attitude, so the time from capture trigger to exposure shows as an
+along-track offset (a tracking pass hides it); yaw alone and roll alone
+separate which one the picture's rotation follows."""
+
+_EARTH_RATE_RAD_S: Final = 7.2921159e-5
+
+
+def _boresight(
+    tle: sk.TLE,
+    start: datetime,
+    end: datetime,
+    rpy_deg: tuple[float, float, float],
+) -> tuple[list[datetime], np.ndarray, np.ndarray]:
+    """Each second from `start` to `end`: (times, the satellite's Earth-fixed
+    position (m), the camera's boresight (unit) at the fixed orbit-frame
+    attitude `rpy_deg`). The orbit frame is `image_map.camera_at`'s (from the
+    inertial velocity: x forward, y right of track, z down): positive pitch
+    looks forward, positive roll left, and yaw turns the picture without
+    moving its centre."""
+    times, eph = _ephemeris(tle, start, end, magnetic=False)
+    r = pointing.geodetic_to_ecef_m(
+        eph.latitude_deg, eph.longitude_deg, eph.altitude_km * 1000
+    )
+    v = np.gradient(r, axis=0) / mpi_ops.TIME_STEP_SEC
+    v += np.cross([0.0, 0.0, _EARTH_RATE_RAD_S], r)  # Earth-fixed to inertial
+    z = -r / np.linalg.norm(r, axis=1, keepdims=True)
+    y = -np.cross(r, v)
+    y /= np.linalg.norm(y, axis=1, keepdims=True)
+    x = np.cross(y, z)
+    roll, pitch, _ = np.radians(rpy_deg)
+    bore = (
+        np.sin(pitch) * np.cos(roll) * x
+        - np.sin(roll) * y
+        + np.cos(pitch) * np.cos(roll) * z
+    )
+    return times, r, bore
+
+
+def _boresight_off_deg(
+    tle: sk.TLE,
+    start: datetime,
+    end: datetime,
+    place: tuple[float, float],
+    rpy_deg: tuple[float, float, float],
+) -> tuple[list[datetime], np.ndarray, np.ndarray]:
+    """Each second from `start` to `end` (as `_boresight`): (times, the angle
+    between the boresight and the place (latitude, longitude, on the
+    ellipsoid), whether the satellite sees it)."""
+    times, r, bore = _boresight(tle, start, end, rpy_deg)
+    lat, lon = place
+    place_m = pointing.geodetic_to_ecef_m(lat, lon, 0.0)
+    to_place = place_m - r
+    to_place /= np.linalg.norm(to_place, axis=1, keepdims=True)
+    off = np.degrees(np.arccos(np.clip(np.sum(bore * to_place, axis=1), -1, 1)))
+    visible = pointing.elevation_deg(place_m, lat, lon, r) > 0
+    return times, off, visible
+
+
+def _calibration_centre(  # noqa: PLR0913
+    tle: sk.TLE,
+    start: datetime,
+    end: datetime,
+    place: tuple[float, float],
+    rpy_deg: tuple[float, float, float],
+    tolerance_deg: float,
+    *,
+    daylight_only: bool,
+) -> tuple[datetime, float] | None:
+    """(when, how far off the picture's centre): the boresight nearest the
+    place on the first pass between `start` and `end` within `tolerance_deg`,
+    else the closest. None if the satellite never sees it (by day, if
+    `daylight_only`)."""
+    if start >= end:
+        return None
+    times, off, visible = _boresight_off_deg(tle, start, end, place, rpy_deg)
+    if daylight_only:
+        visible &= orbit.ground_sun_elevation_deg(times, *place) >= 0
+    best: tuple[datetime, float] | None = None
+    for a, b in mpi_ops._mask_to_intervals(visible, times):  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+        ia, ib = times.index(a), times.index(b)
+        i = ia + int(np.argmin(off[ia : ib + 1]))
+        if best is None or off[i] < best[1]:
+            best = (times[i], float(off[i]))
+        if off[i] <= tolerance_deg:
+            break
+    return best
+
+
+MIN_COAST_SUN_DEG: Final = 10.0
+"""The Sun's lowest for a coast photo by day: lower, and the land's in long
+shadow and ice coasts show little contrast."""
+COAST_MAX_LAT_DEG: Final = 65.0
+"""The default furthest from the equator for a coast spot: past it, most
+coasts are ice against sea ice, and polar summer keeps the Sun up there."""
+
+
+def coastline_spots(  # noqa: PLR0913
+    tle: sk.TLE,
+    start: datetime,
+    end: datetime,
+    *,
+    rpy_deg: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    daylight_only: bool = False,
+    max_abs_lat_deg: float = COAST_MAX_LAT_DEG,
+) -> list[tuple[datetime, float, float]]:
+    """(when, latitude, longitude) the picture's centre, at the fixed
+    attitude `rpy_deg` (as `calibration_photo_rows`), crosses a coastline
+    (`coastline.track_crossings`) from `start` to `end`, with the Sun
+    `MIN_COAST_SUN_DEG` up there (or, unless `daylight_only`, the Moon up),
+    within `max_abs_lat_deg` of the equator, in time order."""
+    if start >= end:
+        return []
+    times, r, bore = _boresight(tle, start, end, rpy_deg)
+    lat, lon = pointing.ecef_to_lat_lon_deg(pointing.ray_to_ellipsoid_m(r, bore))
+    at, lat, lon = coastline.track_crossings(lat, lon)
+    near = np.abs(lat) <= max_abs_lat_deg
+    at, lat, lon = at[near], lat[near], lon[near]
+    when = [times[0] + timedelta(seconds=float(a)) for a in at]
+    sun = orbit.ground_sun_elevation_deg(when, lat, lon) if when else np.array([])
+    return [
+        (t, round(float(la), 2), round(float(lo), 2))
+        for t, la, lo, el in zip(when, lat, lon, sun, strict=True)
+        if el >= MIN_COAST_SUN_DEG
+        or (
+            not daylight_only
+            and el < 0
+            and orbit.ground_moon_elevation_deg(t, la, lo) > 0
+        )
+    ]
+
+
+def _calibration_target(  # noqa: PLR0913
+    tle: sk.TLE,
+    start: datetime,
+    end: datetime,
+    place: tuple[float, float] | None,
+    spots: list[tuple[datetime, float, float]],
+    rpy_deg: tuple[float, float, float],
+    tolerance_deg: float,
+    *,
+    daylight_only: bool,
+) -> tuple[datetime, float, float, float] | str:
+    """The next pass's (centre photo's time, latitude, longitude, the place's
+    angle off the picture's centre then) between `start` and `end`: at
+    `place` (`_calibration_centre`), or with no place the first of `spots`.
+    Else why not."""
+    if place is None:
+        spot = next(((t, la, lo) for t, la, lo in spots if start <= t <= end), None)
+        if spot is None:
+            return "No more lit coastline crossings in the time range."
+        return (*spot, 0.0)
+    lat, lon = place
+    found = _calibration_centre(
+        tle, start, end, place, rpy_deg, tolerance_deg, daylight_only=daylight_only
+    )
+    if found is None:
+        return (
+            f"({lat:g}, {lon:g}): the satellite never sees it"
+            f"{' by day' if daylight_only else ''} in the time range."
+        )
+    return found[0], lat, lon, found[1]
+
+
+def _light_note(at: datetime, lat: float, lon: float) -> tuple[str, dict[str, Any]]:
+    """The camera mode at the place, a note of its lighting (the Moon's too
+    unless day), and those numbers for `calibration_photo_rows`' details."""
+    sun_el = float(orbit.ground_sun_elevation_deg([at], lat, lon)[0])
+    moon_el = orbit.ground_moon_elevation_deg(at, lat, lon)
+    phase, lit = orbit.moon_phase(at)
+    mode = _camera_mode(sun_el)
+    note = f"{_LIGHTING_NAMES[mode]} (Sun {sun_el:.0f}°"
+    if mode != "d":
+        note += (
+            f"; Moon {moon_el:.0f}° up, {lit:.0%} lit"
+            if moon_el > 0
+            else ("; Moon down")
+        )
+    return mode, {
+        "note": note + ")",
+        "sun_at_place_deg": sun_el,
+        "moon_at_place_deg": moon_el,
+        "moon": (phase, lit),
+    }
+
+
+def _calibration_pass_rows(  # noqa: PLR0913
+    shots: list[datetime],
+    rpy_deg: tuple[float, float, float],
+    about: str,
+    camera_mode: str,
+    timing: _Timing,
+    settle_sec: float,
+    filename_format: str,
+    capture_blob: str,
+    *,
+    camera_setup: bool,
+) -> list[tuple[datetime, str, str]]:
+    """One fixed-attitude pass, up to its last photo: XYZ-wheel mode, the
+    commanded angles `settle_sec` before the first photo, then each photo
+    (with a setup before the first, or each with v2)."""
+    s = timedelta(seconds=1)
+    roll, pitch, yaw = rpy_deg
+    attitude = f"({roll:g}, {pitch:g}, {yaw:g})"
+    prefix = mpi_ops.camera_capture_prefix(capture_blob)
+    hold = shots[0] - settle_sec * s
+    rows = [
+        (hold - timing.min_gap_sec * s, XYZ_WHEEL_MODE_COMMAND, "Fixed attitude"),
+        (
+            hold,
+            f"CTS1+adcs_set_commanded_attitude_angles({roll:g},{pitch:g},{yaw:g})",
+            f"Hold {attitude} (roll, pitch, yaw) for calibration"
+            + ("; yaw's sign on the satellite is unverified" if yaw else ""),
+        ),
+    ]
+    for k, at in enumerate(shots):
+        location = at.strftime(filename_format)
+        if capture_blob == "camera_capture_v2" or (k == 0 and camera_setup):
+            rows.append(
+                (
+                    at - timing.setup_lead_sec * s,
+                    CAMERA_SETUP_COMMAND,
+                    f"Set up camera for {location}",
+                )
+            )
+        rows.append(
+            (
+                at,
+                f"{prefix}{location};{camera_mode})",
+                f"Calibration photo {k + 1}/{len(shots)} at {attitude}: {about}",
+            )
+        )
+    return rows
+
+
+def calibration_photo_rows(  # noqa: C901, PLR0912, PLR0913
+    tle: sk.TLE,
+    start: datetime,
+    end: datetime,
+    *,
+    places: Sequence[tuple[float, float]] = (),
+    coast_passes: int = 0,
+    coast_max_lat_deg: float = COAST_MAX_LAT_DEG,
+    rpy_deg: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    photos: int = 3,
+    every_sec: float = 20,
+    settle_sec: float = 120,
+    setup_lead_sec: float = 10,
+    tolerance_deg: float = 8,
+    daylight_only: bool = False,
+    daily_folders: bool = False,
+    capture_blob: str = "camera_capture_v3",
+    camera_setup: bool = True,
+    problems: list[str] | None = None,
+    details: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """A burst of `photos` (`every_sec` apart) at a fixed attitude (mode 5 at
+    `rpy_deg`, see `CALIBRATION_ATTITUDES`) for each of `places` (latitude,
+    longitude), in order, or else `coast_passes` passes at `coastline_spots`
+    (lit there; by day if `daylight_only`; within `coast_max_lat_deg` of the
+    equator), each its own pass: XYZ-wheel
+    mode, the commanded angles `settle_sec` before the first photo, the
+    photos centred on when the boresight comes nearest the place, and sun
+    tracking once sunlit after.
+    Planned on the first pass (from `MIN_SUN_TRACKING_SEC` after the pass
+    before's sun tracking) whose boresight gets within `tolerance_deg` of the
+    place (with the Sun up there, if `daylight_only`), else the closest.
+    `daily_folders`, `capture_blob`, `camera_setup`
+    and `problems` as `place_photo_rows`; `details` gets per place (or coast
+    pass) "at" (the centre photo's time), "lat", "lon", "off_boresight_deg"
+    (the place's angle off the picture's centre then: 0 for coast),
+    "sun_at_place_deg", "moon_at_place_deg" and "moon" (`orbit.moon_phase`),
+    or {} if not planned (coast: and none after).
+
+    Raises:
+        ValueError: If there are no places, the timing doesn't fit, or (without
+            `problems`) the satellite never sees a place.
+    """
+    if not places and coast_passes < 1:
+        msg = "No places given."
+        raise ValueError(msg)
+    if any(abs(a) > 90 for a in rpy_deg):  # noqa: PLR2004
+        msg = f"Attitude {rpy_deg} has an angle over 90°."
+        raise ValueError(msg)
+    timing = _Timing(setup_lead_sec=setup_lead_sec)
+    if settle_sec < setup_lead_sec + timing.min_gap_sec:
+        msg = (
+            f"Settling must be at least {setup_lead_sec + timing.min_gap_sec:g} s "
+            f"with a {setup_lead_sec:g} s setup (the attitude first)."
+        )
+        raise ValueError(msg)
+    if photos < 1 or every_sec < timing.min_gap_sec:
+        msg = f"Need 1+ photos at least {timing.min_gap_sec:g} s apart."
+        raise ValueError(msg)
+    if capture_blob not in CAMERA_CAPTURE_BLOBS:
+        msg = f"Unknown camera capture blob {capture_blob!r}."
+        raise ValueError(msg)
+    filename_format = (
+        CAMERA_DAILY_FILENAME_FORMAT if daily_folders else CAMERA_FILENAME_FORMAT
+    )
+    s = timedelta(seconds=1)
+    half = (photos - 1) * every_sec / 2
+    lead = (settle_sec + timing.min_gap_sec + half) * s  # mode 5 -> centre photo
+    sunlit_after = _sunlit_after(tle, *_ephemeris(tle, start, end, magnetic=False))
+    rows: list[tuple[datetime, str, str]] = []
+    spots = (
+        coastline_spots(
+            tle,
+            start,
+            end,
+            rpy_deg=rpy_deg,
+            daylight_only=daylight_only,
+            max_abs_lat_deg=coast_max_lat_deg,
+        )
+        if not places
+        else []
+    )
+    after = start
+    for place in places or [None] * coast_passes:
+        found = _calibration_target(
+            tle,
+            after + lead,
+            end - half * s,
+            place,
+            spots,
+            rpy_deg,
+            tolerance_deg,
+            daylight_only=daylight_only,
+        )
+        if isinstance(found, str):
+            if problems is None:
+                raise ValueError(found)
+            problems.append(found)
+            if details is not None:
+                details.append({})
+            if place is None:
+                break  # None later either.
+            continue
+        centre, lat, lon, off_deg = found
+        camera_mode, info = _light_note(centre, lat, lon)
+        shots = [centre + (k * every_sec - half) * s for k in range(photos)]
+        rows += _calibration_pass_rows(
+            shots,
+            rpy_deg,
+            (
+                f"coast at ({lat:g}, {lon:g})"
+                if place is None
+                else f"({lat:g}, {lon:g}) {off_deg:.0f}° off the centre"
+            )
+            + f" at {format_time(centre)}, {info.pop('note')}",
+            camera_mode,
+            timing,
+            settle_sec,
+            filename_format,
+            capture_blob,
+            camera_setup=camera_setup,
+        )
+        back = sunlit_after(shots[-1] + setup_lead_sec * s)
+        rows.append(
+            (back, pointing.SUN_TRACKING_MODE_COMMAND, "Sun tracking, out of eclipse")
+        )
+        after = back + timing.min_sun_tracking_sec * s
+        if problems is not None:
+            problems.append("")
+        if details is not None:
+            details.append(
+                {"at": centre, "lat": lat, "lon": lon, "off_boresight_deg": off_deg}
+                | info
+            )
+    out = [
+        {"mode": "Single", "tsexec_start": format_time(t), "telecommand": c, "notes": n}
+        for t, c, n in sorted(rows, key=lambda r: r[0])
+    ]
+    if daily_folders:
+        out = _add_make_directory_rows(out, timing.min_gap_sec)
+    _check_tracking_rows(out, timing.min_gap_sec)
+    return out

@@ -13,10 +13,13 @@ __all__ = [
     "SUN_TRACKING_MODE_COMMAND",
     "TRACKING_MODE_COMMAND",
     "WGS84_A_M",
+    "WGS84_B_M",
+    "ecef_to_lat_lon_deg",
     "elevation_deg",
     "geodetic_to_ecef_m",
     "horizon_off_nadir_deg",
     "off_nadir_deg",
+    "ray_to_ellipsoid_m",
     "tracking_reference_command",
     "tracking_target",
     "up_vector",
@@ -32,6 +35,8 @@ WGS84_A_M: Final = 6_378_137.0
 WGS84_F: Final = 1 / 298.257223563
 WGS84_E2: Final = WGS84_F * (2 - WGS84_F)
 """First eccentricity squared."""
+WGS84_B_M: Final = WGS84_A_M * math.sqrt(1 - WGS84_E2)
+"""Polar radius (m)."""
 
 TRACKING_MODE_COMMAND: Final = "CTS1+adcs_attitude_control_mode(7,0)"
 """Point the camera at the tracking-controller target."""
@@ -57,6 +62,38 @@ def geodetic_to_ecef_m(
         ],
         axis=-1,
     )
+
+
+def ecef_to_lat_lon_deg(ecef: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Geodetic latitude and longitude of Earth-fixed points (along the last
+    axis; Bowring's one-step formula: well under 0.01 deg off near the
+    ground)."""
+    x, y, z = ecef[..., 0], ecef[..., 1], ecef[..., 2]
+    p = np.hypot(x, y)
+    a, b, e2 = WGS84_A_M, WGS84_B_M, WGS84_E2
+    theta = np.arctan2(z * a, p * b)
+    ep2 = e2 / (1 - e2)
+    lat = np.arctan2(z + ep2 * b * np.sin(theta) ** 3, p - e2 * a * np.cos(theta) ** 3)
+    return np.degrees(lat), np.degrees(np.arctan2(y, x))
+
+
+def ray_to_ellipsoid_m(
+    origin_m: np.ndarray, dirs: np.ndarray, height_m: float = 0.0
+) -> np.ndarray:
+    """Where rays from `origin_m` along unit `dirs` (broadcast along the last
+    axis) first meet the WGS84 ellipsoid raised `height_m`, Earth-fixed (NaN
+    where they miss it)."""
+    # As an ellipsoid of (a + h, b + h), scaled to a unit sphere.
+    radii = np.array([WGS84_A_M, WGS84_A_M, WGS84_B_M]) + height_m
+    o, d = origin_m / radii, dirs / radii
+    a = np.sum(d * d, axis=-1)
+    b = 2 * np.sum(d * o, axis=-1)
+    c = np.sum(o * o, axis=-1) - 1
+    disc = b * b - 4 * a * c
+    with np.errstate(invalid="ignore"):
+        dist = (-b - np.sqrt(disc)) / (2 * a)
+    dist = np.where((disc < 0) | (dist <= 0), np.nan, dist)
+    return origin_m + dist[..., None] * dirs
 
 
 def tracking_target(
