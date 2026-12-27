@@ -16,7 +16,8 @@ track. Their order and signs were fitted to the target-tracking images, whose
 metadata says what the camera was aimed at (median miss 2.3 deg, worst 6 deg,
 over 20 images); yaw's sign isn't constrained by that fit (and is under 4 deg
 in every image so far). The picture is also turned `CAMERA_ROTATION_DEG` about
-the boresight, measured from landmarks (see that constant).
+the boresight, and its roll offset by `ROLL_OFFSET_DEG`, both measured from
+landmarks (see those constants).
 
 A night image is projected onto the aurora's emission layer
 (`EMISSION_HEIGHT_KM["aurora"]`), unless asked to put it on the ground (where
@@ -44,6 +45,7 @@ __all__ = [
     "POLAR_CRS_JS_PATH",
     "POLAR_HALF_EXTENT_M",
     "PROJECTIONS",
+    "ROLL_OFFSET_DEG",
     "Camera",
     "camera_at",
     "footprint_bounds",
@@ -98,16 +100,23 @@ POLAR_HALF_EXTENT_M = 4_194_304.0
 _POLAR_CRS_JS = Path(__file__).with_name("polar_crs.js").read_text()
 
 FOCAL_PX = 680.0
+"""Fitted in Sat-1-Photos' docs/picam-calibration.md (60.9 deg diagonal)."""
 # The picture's turn about the boresight, from right toward down, beyond what
 # the ADCS's yaw says: fitted to landmarks (Mauritius and Reunion in four
-# 2026-11-22 frames: 11-13 deg; Calgary and Red Deer, 2026-12-07: 8 deg), as
-# the one rotation that best removes their spread within each frame (22 km to
-# 7 km). Cause unknown: most likely an ADCS yaw estimate bias (yaw is its
-# least observable axis), maybe partly yaw's unfitted sign; a camera mounted
-# 10 deg off is unlikely. shortcut: 9 landmarks in 5 frames, all |yaw| < 4 deg,
-# and a yaw bias needn't stay constant; refit with frames of large yaw.
+# 2026-11-22 frames: 11-13 deg; Calgary and Red Deer, 2026-12-07: 8 deg;
+# coastlines at yaw ~0 in 2026-12-11 and -23 frames: 4.5-7.5 deg). Cause
+# unknown; not yaw's sign (flipping it triples the misfit). It grows with
+# |yaw| (or roll -- the frames so far can't tell which), about -5.6 deg + 2.2
+# x yaw; this constant suits the yawed frames and over-turns yaw ~0 ones by
+# ~4 deg. shortcut: 9 frames, all |yaw| < 4 deg; refit with clear frames of
+# large yaw.
 CAMERA_ROTATION_DEG = -10.0
-"""Fitted in Sat-1-Photos' docs/picam-calibration.md (60.9 deg diagonal)."""
+# Added to the ADCS's roll: the camera looks this much further left of the
+# track than the roll says. From the 2026-12-23 moonlit coastline frames at
+# nadir in mode 5 (34.6 km left at 505 km: 3.9 deg); the tracking frames' 20-30
+# km agree. Roll bias in the ADCS estimate or camera tilt -- a constant either
+# way. shortcut: 11 frames; refit as more come.
+ROLL_OFFSET_DEG = 3.9
 WIDTH_PX, HEIGHT_PX = 640, 480
 
 AURORA_HEIGHT_M = pointing.EMISSION_HEIGHT_KM["aurora"] * 1000
@@ -165,6 +174,7 @@ def camera_at(
     y /= np.linalg.norm(y)
     orbit_axes = np.stack([np.cross(y, z), y, z], axis=1)
     roll, pitch, yaw = np.radians(rpy_deg)
+    roll += np.radians(ROLL_OFFSET_DEG)
     body = (
         orbit_axes
         @ _rot(1, -pitch)
