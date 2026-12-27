@@ -17,6 +17,7 @@ __all__ = [
     "AGENDA_LOCK_VALUES",
     "AGENDA_SENT",
     "CALIBRATION_ATTITUDES",
+    "COAST_MAX_LAT_DEG",
     "DB_FILENAME",
     "MIN_COAST_SUN_DEG",
     "PASS_NOTE_FIELDS",
@@ -2561,16 +2562,21 @@ XYZ_WHEEL_MODE_COMMAND: Final = "CTS1+adcs_attitude_control_mode(5,0)"
 """Fixed attitude to the orbit frame: held at `adcs_set_commanded_attitude_angles`."""
 
 CALIBRATION_ATTITUDES: Final = {
-    "nadir": ((0.0, 0.0, 0.0), "Nadir (capture delay)"),
-    "yaw+": ((0.0, 0.0, 30.0), "Yaw +30° (picture rotation)"),
-    "yaw-": ((0.0, 0.0, -30.0), "Yaw -30° (picture rotation)"),
-    "roll+": ((20.0, 0.0, 0.0), "Roll +20°, left of track (rotation vs roll)"),
-    "roll-": ((-20.0, 0.0, 0.0), "Roll -20°, right of track (rotation vs roll)"),
+    "nadir": ((0.0, 0.0, 0.0), "Nadir", "the capture delay"),
+    "yaw+": ((0.0, 0.0, 30.0), "Yaw +30°", "the picture's rotation with yaw"),
+    "yaw-": ((0.0, 0.0, -30.0), "Yaw -30°", "the picture's rotation with yaw"),
+    "roll+": ((20.0, 0.0, 0.0), "Roll +20°", "the rotation with roll (left of track)"),
+    "roll-": (
+        (-20.0, 0.0, 0.0),
+        "Roll -20°",
+        "the rotation with roll (right of track)",
+    ),
 }
-"""Commanded (roll, pitch, yaw) for calibrating the Image Map's camera model
-(`image_map.camera_at`): mode 5 holds the attitude, so the time from capture
-trigger to exposure shows as an along-track offset (a tracking pass hides it);
-yaw alone and roll alone separate which one the picture's rotation follows."""
+"""Name: (commanded (roll, pitch, yaw), label, what it measures), for
+calibrating the Image Map's camera model (`image_map.camera_at`): mode 5
+holds the attitude, so the time from capture trigger to exposure shows as an
+along-track offset (a tracking pass hides it); yaw alone and roll alone
+separate which one the picture's rotation follows."""
 
 _EARTH_RATE_RAD_S: Final = 7.2921159e-5
 
@@ -2659,26 +2665,32 @@ def _calibration_centre(  # noqa: PLR0913
 MIN_COAST_SUN_DEG: Final = 10.0
 """The Sun's lowest for a coast photo by day: lower, and the land's in long
 shadow and ice coasts show little contrast."""
+COAST_MAX_LAT_DEG: Final = 65.0
+"""The default furthest from the equator for a coast spot: past it, most
+coasts are ice against sea ice, and polar summer keeps the Sun up there."""
 
 
-def coastline_spots(
+def coastline_spots(  # noqa: PLR0913
     tle: sk.TLE,
     start: datetime,
     end: datetime,
     *,
     rpy_deg: tuple[float, float, float] = (0.0, 0.0, 0.0),
     daylight_only: bool = False,
+    max_abs_lat_deg: float = COAST_MAX_LAT_DEG,
 ) -> list[tuple[datetime, float, float]]:
     """(when, latitude, longitude) the picture's centre, at the fixed
     attitude `rpy_deg` (as `calibration_photo_rows`), crosses a coastline
     (`coastline.track_crossings`) from `start` to `end`, with the Sun
     `MIN_COAST_SUN_DEG` up there (or, unless `daylight_only`, the Moon up),
-    in time order."""
+    within `max_abs_lat_deg` of the equator, in time order."""
     if start >= end:
         return []
     times, r, bore = _boresight(tle, start, end, rpy_deg)
     lat, lon = pointing.ecef_to_lat_lon_deg(pointing.ray_to_ellipsoid_m(r, bore))
     at, lat, lon = coastline.track_crossings(lat, lon)
+    near = np.abs(lat) <= max_abs_lat_deg
+    at, lat, lon = at[near], lat[near], lon[near]
     when = [times[0] + timedelta(seconds=float(a)) for a in at]
     sun = orbit.ground_sun_elevation_deg(when, lat, lon) if when else np.array([])
     return [
@@ -2803,6 +2815,7 @@ def calibration_photo_rows(  # noqa: C901, PLR0912, PLR0913
     *,
     places: Sequence[tuple[float, float]] = (),
     coast_passes: int = 0,
+    coast_max_lat_deg: float = COAST_MAX_LAT_DEG,
     rpy_deg: tuple[float, float, float] = (0.0, 0.0, 0.0),
     photos: int = 3,
     every_sec: float = 20,
@@ -2819,7 +2832,8 @@ def calibration_photo_rows(  # noqa: C901, PLR0912, PLR0913
     """A burst of `photos` (`every_sec` apart) at a fixed attitude (mode 5 at
     `rpy_deg`, see `CALIBRATION_ATTITUDES`) for each of `places` (latitude,
     longitude), in order, or else `coast_passes` passes at `coastline_spots`
-    (lit there; by day if `daylight_only`), each its own pass: XYZ-wheel
+    (lit there; by day if `daylight_only`; within `coast_max_lat_deg` of the
+    equator), each its own pass: XYZ-wheel
     mode, the commanded angles `settle_sec` before the first photo, the
     photos centred on when the boresight comes nearest the place, and sun
     tracking once sunlit after.
@@ -2865,7 +2879,14 @@ def calibration_photo_rows(  # noqa: C901, PLR0912, PLR0913
     sunlit_after = _sunlit_after(tle, *_ephemeris(tle, start, end, magnetic=False))
     rows: list[tuple[datetime, str, str]] = []
     spots = (
-        coastline_spots(tle, start, end, rpy_deg=rpy_deg, daylight_only=daylight_only)
+        coastline_spots(
+            tle,
+            start,
+            end,
+            rpy_deg=rpy_deg,
+            daylight_only=daylight_only,
+            max_abs_lat_deg=coast_max_lat_deg,
+        )
         if not places
         else []
     )

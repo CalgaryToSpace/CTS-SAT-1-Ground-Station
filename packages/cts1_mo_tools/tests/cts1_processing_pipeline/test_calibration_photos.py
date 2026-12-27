@@ -88,7 +88,7 @@ def test_boresight_geometry() -> None:
 def test_calibration_presets_and_options() -> None:
     tle = TLE.to_satkit()
     # Every preset plans, and says its attitude; yaw's sign is unverified.
-    for rpy, _ in CALIBRATION_ATTITUDES.values():
+    for rpy, *_ in CALIBRATION_ATTITUDES.values():
         rows = calibration_photo_rows(
             tle, TLE_EPOCH, TLE_EPOCH + DAYS, places=[SUEZ], rpy_deg=rpy
         )
@@ -184,6 +184,12 @@ def test_calibration_coast_passes() -> None:
         tle, TLE_EPOCH, TLE_EPOCH + DAYS, daylight_only=True
     )
     assert spots
+    assert all(abs(lat) <= plan_ops.COAST_MAX_LAT_DEG for _, lat, _ in spots)
+    polar = plan_ops.coastline_spots(
+        tle, TLE_EPOCH, TLE_EPOCH + DAYS, daylight_only=True, max_abs_lat_deg=90
+    )
+    assert set(spots) < set(polar)
+    assert any(abs(lat) > plan_ops.COAST_MAX_LAT_DEG for _, lat, _ in polar)
     assert [t for t, _, _ in spots] == sorted(t for t, _, _ in spots)
     info: list[dict[str, Any]] = []
     rows = calibration_photo_rows(

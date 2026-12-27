@@ -339,6 +339,7 @@ def _build_planner(  # noqa: C901, PLR0915
     # stays readable behind Auto-populate.
     ui.add_css(".q-dialog__backdrop { background: rgba(0, 0, 0, 0.15); }")
     ui.add_css(_PICKED_INFO_CSS)
+    ui.add_css(_SIDE_TABS_CSS)
     # Multi-line pass notes show one line (keeping the sheet's height) until
     # focused; `_mark_more` flags the hidden lines.
     ui.add_css(
@@ -1516,6 +1517,88 @@ def _overhead_number() -> ui.number:
     )
 
 
+_SIDE_TABS_CSS: Final = (
+    ".side-tabs .q-tab { justify-content: flex-start; text-align: left; }"
+    " .side-tabs .q-tab__label { white-space: normal; }"
+    " .side-tabs .q-tab--active .q-tab__label { font-weight: 600; }"
+    " .side-tabs .q-tab__indicator { width: 3px; }"
+)
+"""Auto-populate's tabs, down its side: left-aligned, long labels wrapped."""
+
+
+def _light_text(d: dict[str, Any]) -> tuple[str, str]:
+    """(icon, text) of the light at a calibration spot, from its details."""
+    sun = d["sun_at_place_deg"]
+    if sun >= 0:
+        return "wb_sunny", f"Sun {sun:.0f}° up"
+    _, lit = d["moon"]
+    if d["moon_at_place_deg"] > 0:
+        return "dark_mode", f"Moon {d['moon_at_place_deg']:.0f}° up, {lit:.0%} lit"
+    return "nights_stay", "dark, Moon down"
+
+
+def _show_calibration_spots(
+    where: ui.column,
+    problems: list[str],
+    details: list[dict[str, Any]],
+    *,
+    coast: bool,
+) -> None:
+    """A line per planned pass (or why not) of the Calibration photos tab."""
+    where.clear()
+    with where:
+        if problems:
+            _section_label("Planned spots" if coast else "Planned places")
+        for problem, d in zip(problems, details, strict=True):
+            with ui.row().classes("items-center gap-2 text-sm no-wrap"):
+                if problem:
+                    ui.icon("warning", size="xs").classes("text-orange-600")
+                    ui.label(problem).classes("text-orange-800")
+                    continue
+                ui.icon("place", size="xs").classes("text-primary")
+                ui.label(f"{d['lat']:.2f}, {d['lon']:.2f}").classes(
+                    "font-mono w-32 whitespace-nowrap"
+                )
+                ui.label(f"{plan_ops.format_time(d['at'])} UTC").classes(
+                    "font-mono w-56 whitespace-nowrap"
+                )
+                icon, light = _light_text(d)
+                ui.icon(icon, size="xs").classes("text-gray-500")
+                ui.label(light).classes("w-44 whitespace-nowrap")
+                if not coast:
+                    off = d["off_boresight_deg"]
+                    # The picture's ~20° from its centre to top and bottom.
+                    ui.label(f"{off:.0f}° off centre").classes(
+                        "text-orange-700" if off > 15 else "text-gray-600"  # noqa: PLR2004
+                    )
+
+
+_TOGGLE_PROPS: Final = (
+    "no-caps unelevated dense rounded padding='2px 12px' color=grey-2 "
+    "text-color=grey-9 toggle-color=primary toggle-text-color=white"
+)
+"""A segmented choice: unpicked options shaded, so they read as buttons."""
+
+
+def _tab_group(text: str) -> None:
+    """A heading over the side tabs after it, in Auto-populate."""
+    ui.label(text).classes(
+        "px-2 pt-4 pb-1 text-xs font-semibold uppercase tracking-wider text-gray-500"
+    )
+
+
+def _section_label(text: str) -> None:
+    """A small heading over a group of a tab's fields."""
+    ui.label(text).classes(
+        "text-xs font-semibold uppercase tracking-wider text-gray-500"
+    )
+
+
+def _is_coast(where: str | None) -> bool:
+    """Whether the Calibration photos tab picks coastline spots."""
+    return where == "coast"
+
+
 _PHOTO_FOLDERS: Final = {
     "month": "camera/yyyy-mm/",
     "day": "camera/yyyy-mm-dd/",
@@ -1885,7 +1968,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
     # Inline, to beat Quasar's 560 px cap on dialog width.
     with ui.dialog() as dialog, ui.card().style("width: 80rem; max-width: 95vw"):
         ui.label(
-            f"Add commands to {uplink_aos + 'Z' if uplink_aos else 'Uplink later'}"
+            f"Add commands to {uplink_aos + 'Z' if uplink_aos else 'Uplink later'} "
+            "agenda"
         ).classes("font-bold")
         # Defaults to the 24 h after the pass.
         with ui.row().classes("w-full gap-4 no-wrap items-center"):
@@ -1953,17 +2037,37 @@ def _open_autopopulate(  # noqa: C901, PLR0915
         range_from.on_value_change(_show_range)
         range_to.on_value_change(_show_range)
         _show_range()
-        with ui.tabs().props("no-caps") as tabs:
+        # Tabs down the side: across, they'd overflow the dialog.
+        body = ui.row().classes("w-full no-wrap gap-0 items-stretch")
+        with (
+            body,
+            ui.tabs().props(
+                "vertical no-caps dense active-color=primary active-bg-color=blue-1 "
+                "indicator-color=primary"
+            ) as tabs,
+        ):
+            tabs.classes("side-tabs shrink-0").style("width: 12rem")
+            _tab_group("General")
             recipe_tab = ui.tab("Recipes")
             windows_tab = ui.tab("SatNOGS windows")
-            downlink_tab = ui.tab("Downlink a missing chunk")
-            all_tab = ui.tab("Downlink all missing files")
-            region_photo_tab = ui.tab("Photos of Aurora/STEVE")
+            _tab_group("Camera")
+            region_photo_tab = ui.tab("Aurora/STEVE")
             place_photo_tab = ui.tab("Photo of a place")
             calib_photo_tab = ui.tab("Calibration photos")
+            _tab_group("Files on the satellite")
+            all_tab = ui.tab("Downlink all missing files")
+            downlink_tab = ui.tab("Downlink a missing chunk")
             list_dirs_tab = ui.tab("List directories")
-            delete_tab = ui.tab("Delete downlinked files")
-        with ui.tab_panels(tabs, value=recipe_tab).classes("w-full") as panels:
+            delete_tab = ui.tab("Delete downlinked")
+        with body:  # The panels, and under them the count and buttons.
+            # Its border divides them, full height (the tabs don't stretch).
+            right = ui.column().classes("min-w-0 flex-1 gap-0 border-l")
+        with (
+            right,
+            ui.tab_panels(tabs, value=recipe_tab, animated=False).classes(
+                "w-full"
+            ) as panels,
+        ):
             with ui.tab_panel(recipe_tab):
                 ui.label(
                     "A saved set of commands, timed from the uplink pass (e.g. "
@@ -2199,7 +2303,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     )
                     + "."
                 ).classes("text-sm")
-                with ui.row().classes("w-full gap-4 no-wrap"):
+                with ui.row().classes("w-full gap-4 no-wrap items-end"):
                     photo_regions = ui.select(
                         plan_ops.REGION_LABELS,
                         value=list(plan_ops.AURORA_REGIONS),
@@ -2212,12 +2316,18 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         multiple=True,
                         label="Hemispheres",
                     ).classes("flex-1")
+                    night_sun = ui.number(
+                        "Night: Sun below", value=-12, max=0, suffix="°"
+                    ).classes("w-36")
+                with ui.row().classes("w-full gap-4 items-end"):
                     photo_every = ui.number(
-                        "Photo every (s)", value=60, min=1, precision=0
-                    ).classes("flex-1")
+                        "Photo every", value=60, min=1, precision=0, suffix="s"
+                    ).classes("w-28")
                     photo_setup_lead = (
-                        ui.number("Setup to capture (s)", value=10, min=0, precision=0)
-                        .classes("flex-1")
+                        ui.number(
+                            "Setup lead", value=10, min=0, precision=0, suffix="s"
+                        )
+                        .classes("w-28")
                         .tooltip(
                             "camera_setup this long before each capture (v3: a "
                             "pass's first). Photo every must be at least 20 s (the "
@@ -2225,16 +2335,15 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                             "this + 20 s."
                         )
                     )
-                    night_sun = ui.number(
-                        "Night: Sun below (deg)", value=-12, max=0
-                    ).classes("flex-1")
-                    photo_folder = ui.select(
-                        _PHOTO_FOLDERS, value="day", label="Folder"
-                    ).tooltip(
-                        "camera/yyyy-mm-dd/ gets an fs_make_directory 5 s before "
-                        "each of its first 3 photos"
+                    photo_folder = (
+                        ui.select(_PHOTO_FOLDERS, value="day", label="Folder")
+                        .classes("w-44")
+                        .tooltip(
+                            "camera/yyyy-mm-dd/ gets an fs_make_directory 5 s before "
+                            "each of its first 3 photos"
+                        )
                     )
-                    photo_blob = _capture_blob_select()
+                    photo_blob = _capture_blob_select().classes("w-64")
                     photo_setup = _camera_setup_checkbox(photo_blob)
             with ui.tab_panel(place_photo_tab):
                 ui.label(
@@ -2300,7 +2409,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 place_table = (
                     ui.table(columns=_PLACES_COLUMNS, rows=[], row_key="n")
                     .classes("w-full")
-                    .props("dense flat bordered hide-bottom")
+                    # Wrapped headers fit it beside the tabs.
+                    .props("dense flat bordered hide-bottom wrap-cells")
                     # Max, so the header and below stay in view with many places.
                     .style("max-height: 20rem")
                 )
@@ -2323,91 +2433,157 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     "= m, else n)."
                 ).classes("text-xs text-grey-7")
             with ui.tab_panel(calib_photo_tab):
-                ui.label(
-                    "Photos at a fixed attitude (mode 5, held at the commanded "
-                    "roll, pitch, yaw), to calibrate the Image Map's camera "
-                    "model: a burst centred on when the picture's centre passes "
-                    "nearest each place, each its own pass. Nadir measures the "
-                    "delay from capture trigger to exposure (point tracking "
-                    "hides it); yaw alone and roll alone tell which one the "
-                    "picture's rotation follows. Pick coastline spots to plan "
-                    "where the picture's centre crosses a lit coast, or list "
-                    "places: sharp coastlines likely clear (desert coasts by "
-                    "day; snowy coasts by a bright Moon)."
-                ).classes("text-sm")
-                with ui.row().classes("w-full gap-4 no-wrap items-center"):
-                    calib_coast = ui.switch("Pick coastline spots", value=True).tooltip(
-                        "Natural Earth's 1:50m coastline, where the picture's "
-                        "centre (at the attitude) crosses it with the Sun "
-                        f"{plan_ops.MIN_COAST_SUN_DEG:g}° up there (or, unless "
-                        "Daylight only, the Moon up): the first each time."
+                with ui.row().classes("items-center gap-1 text-sm text-gray-600"):
+                    ui.label(
+                        "Bursts of photos at a fixed attitude (mode 5), to "
+                        "calibrate the Image Map's camera model."
                     )
-                    calib_passes = (
-                        ui.number("Passes", value=3, min=1, precision=0)
-                        .classes("w-24")
-                        .bind_visibility_from(calib_coast, "value")
+                    ui.icon("info_outline", size="xs").tooltip(
+                        "Each burst is its own pass, centred where the picture's "
+                        "centre meets the spot. Nadir measures the delay from "
+                        "capture trigger to exposure (point tracking hides it); "
+                        "yaw alone and roll alone tell which one the picture's "
+                        "rotation follows."
                     )
-                with ui.row().classes("w-full gap-4 no-wrap"):
-                    calib_places = (
-                        ui.textarea(
-                            "Places: latitude, longitude per line",
-                            value="29.95, 32.55",
+                with ui.grid(columns=2).classes("w-full gap-x-10 gap-y-5 mt-2"):
+                    with ui.column().classes("gap-2"):
+                        _section_label("Where")
+                        calib_coast = ui.toggle(
+                            {"coast": "Coastline spots", "places": "My places"},
+                            value="coast",
+                        ).props(_TOGGLE_PROPS)
+                        with (
+                            ui.row()
+                            .classes("gap-4 items-end")
+                            .bind_visibility_from(calib_coast, "value", _is_coast)
+                        ):
+                            calib_passes = (
+                                ui.number("Spots", value=3, min=1, precision=0)
+                                .classes("w-20")
+                                .tooltip("Coastline spots to visit, one pass each.")
+                            )
+                            calib_max_lat = (
+                                ui.number(
+                                    "Latitude within ±",
+                                    value=plan_ops.COAST_MAX_LAT_DEG,
+                                    min=0,
+                                    max=90,
+                                    precision=0,
+                                    suffix="°",
+                                )
+                                .classes("w-32")
+                                .tooltip(
+                                    "Past ~65°, most coasts are ice against sea ice."
+                                )
+                            )
+                            ui.icon("info_outline", size="xs").classes(
+                                "text-gray-500 mb-2"
+                            ).tooltip(
+                                "Natural Earth's 1:50m coastline: the first "
+                                "crossing of the picture's centre each time, "
+                                f"with the Sun {plan_ops.MIN_COAST_SUN_DEG:g}° up "
+                                "there (or, unless Daylight only, the Moon up)."
+                            )
+                        calib_places = (
+                            ui.textarea(
+                                "Latitude, longitude per line",
+                                value="29.95, 32.55",
+                            )
+                            .classes("w-full")
+                            .props("dense autogrow rows=2")
+                            .bind_visibility_from(
+                                calib_coast, "value", lambda v: not _is_coast(v)
+                            )
+                            .tooltip(
+                                "Geodetic (WGS84). Sharp coastlines likely clear: "
+                                "desert coasts by day, snowy coasts by a bright "
+                                "Moon. Planned in this order, each after the one "
+                                "before's sun tracking has run "
+                                f"{plan_ops.MIN_SUN_TRACKING_SEC / 60:g} min."
+                            )
                         )
-                        .classes("flex-1 pass-note")
-                        .props("dense autogrow rows=1")
-                        .bind_visibility_from(calib_coast, "value", lambda v: not v)
-                        .tooltip(
-                            "Geodetic (WGS84). Planned in this order, each on a "
-                            "pass after the one before's sun tracking has run "
-                            f"{plan_ops.MIN_SUN_TRACKING_SEC / 60:g} min."
+                        calib_total = ui.label().classes("text-xs text-gray-500")
+                    with ui.column().classes("gap-2"):
+                        _section_label("Attitude")
+                        calib_attitude = ui.toggle(
+                            {
+                                k: label
+                                for k, (_, label, _) in (
+                                    plan_ops.CALIBRATION_ATTITUDES.items()
+                                )
+                            },
+                            value="nadir",
+                            clearable=True,
+                        ).props(_TOGGLE_PROPS)
+                        with ui.row().classes("gap-4 items-end"):
+                            calib_rpy = [
+                                ui.number(
+                                    axis,
+                                    value=0,
+                                    min=-90,
+                                    max=90,
+                                    precision=1,
+                                    suffix="°",
+                                ).classes("w-20")
+                                for axis in ("Roll", "Pitch", "Yaw")
+                            ]
+                            ui.icon("info_outline", size="xs").classes(
+                                "text-gray-500 mb-2"
+                            ).tooltip(
+                                "Commanded, in the orbit frame: positive roll "
+                                "looks left of the track, positive pitch forward. "
+                                "Yaw's sign on the satellite is unverified."
+                            )
+                        calib_purpose = ui.label().classes("text-xs text-gray-500")
+                    with ui.column().classes("gap-2"):
+                        _section_label("Burst")
+                        with ui.row().classes("gap-4 items-end"):
+                            calib_photos = ui.number(
+                                "Photos", value=3, min=1, precision=0
+                            ).classes("w-20")
+                            calib_every = ui.number(
+                                "Every", value=20, min=5, precision=0, suffix="s"
+                            ).classes("w-20")
+                            calib_settle = (
+                                ui.number(
+                                    "Settle", value=120, min=15, precision=0, suffix="s"
+                                )
+                                .classes("w-20")
+                                .tooltip(
+                                    "The attitude is commanded this long before "
+                                    "the first photo (mode 5 5 s before that), to "
+                                    "slew and settle."
+                                )
+                            )
+                            calib_setup_lead = (
+                                ui.number(
+                                    "Setup lead",
+                                    value=10,
+                                    min=0,
+                                    precision=0,
+                                    suffix="s",
+                                )
+                                .classes("w-24")
+                                .tooltip("camera_setup() this long before a photo.")
+                            )
+                        calib_day = ui.switch("Daylight only", value=True).tooltip(
+                            "Only with the Sun up at the spot. Off for moonlit "
+                            "snow (the notes give the Moon)."
                         )
-                    )
-                    calib_attitude = ui.select(
-                        {
-                            k: label
-                            for k, (_, label) in plan_ops.CALIBRATION_ATTITUDES.items()
-                        },
-                        value="nadir",
-                        label="Attitude",
-                    ).classes("flex-1")
-                    calib_rpy = [
-                        ui.number(axis, value=0, min=-90, max=90, precision=1)
-                        .classes("w-24")
-                        .tooltip(
-                            "Commanded, in the orbit frame (positive roll looks "
-                            "left of the track, positive pitch forward). Yaw's "
-                            "sign on the satellite is unverified."
-                        )
-                        for axis in ("Roll (°)", "Pitch (°)", "Yaw (°)")
-                    ]
-                with ui.row().classes("w-full gap-4 no-wrap items-center"):
-                    calib_photos = ui.number("Photos", value=3, min=1, precision=0)
-                    calib_every = ui.number(
-                        "Between photos (s)", value=20, min=5, precision=0
-                    )
-                    calib_settle = ui.number(
-                        "Attitude to first photo (s)", value=120, min=15, precision=0
-                    ).tooltip(
-                        "The commanded attitude this long before the first photo "
-                        "(mode 5 5 s before that), to slew and settle."
-                    )
-                    calib_setup_lead = ui.number(
-                        "Setup to capture (s)", value=10, min=0, precision=0
-                    )
-                    calib_day = ui.checkbox("Daylight only", value=True).tooltip(
-                        "Only passes with the Sun up at the place. Off for "
-                        "moonlit snow (the notes give the Moon)."
-                    )
-                with ui.row().classes("w-full gap-4 no-wrap items-center"):
-                    calib_folder = ui.select(
-                        _PHOTO_FOLDERS, value="day", label="Folder"
-                    )
-                    calib_blob = _capture_blob_select()
-                    calib_setup = _camera_setup_checkbox(calib_blob)
-                calib_result = ui.label().classes("text-sm whitespace-pre-line")
-        with ui.row().classes("items-center gap-2"):
-            count_spinner = ui.spinner()
-            count = ui.label().classes("text-sm whitespace-pre-line")
+                    with ui.column().classes("gap-2"):
+                        _section_label("Camera")
+                        with ui.row().classes("gap-4 items-end"):
+                            calib_folder = ui.select(
+                                _PHOTO_FOLDERS, value="day", label="Folder"
+                            ).classes("w-44")
+                            calib_blob = _capture_blob_select().classes("w-64")
+                        calib_setup = _camera_setup_checkbox(calib_blob)
+                calib_result = ui.column().classes("gap-1 mt-4")
+        with right, ui.row().classes("w-full items-end no-wrap gap-4 px-4 pt-2"):
+            with ui.row().classes("flex-1 min-w-0 items-center no-wrap gap-2"):
+                count_spinner = ui.spinner()
+                count = ui.label().classes("text-sm whitespace-pre-line")
+            actions = ui.row().classes("shrink-0 gap-2")  # Filled at the end.
 
         def _on(tab: ui.tab) -> bool:
             return panels.value in {tab, tab.props["name"]}
@@ -2535,7 +2711,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             """The calibration tab's rows, with a line per place of when (or
             why not) in `calib_result`."""
             bad: list[str] = []
-            coast = bool(calib_coast.value)
+            coast = _is_coast(calib_coast.value)
             places_ = (
                 [] if coast else plan_ops.parse_places(calib_places.value or "", bad)
             )
@@ -2550,6 +2726,11 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 end,
                 places=[(lat, lon) for lat, lon, _ in places_],
                 coast_passes=int(calib_passes.value or 0) if coast else 0,
+                coast_max_lat_deg=float(
+                    plan_ops.COAST_MAX_LAT_DEG
+                    if calib_max_lat.value is None
+                    else calib_max_lat.value
+                ),
                 rpy_deg=_calib_rpy(),
                 photos=int(calib_photos.value or 1),
                 every_sec=float(calib_every.value or 0),
@@ -2562,17 +2743,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 problems=problems,
                 details=details,
             )
-            calib_result.text = "\n".join(
-                problem
-                or f"({d['lat']:g}, {d['lon']:g}): {plan_ops.format_time(d['at'])}"
-                + (
-                    ", coast at the picture's centre"
-                    if coast
-                    else f", {d['off_boresight_deg']:.0f}° off the picture's centre "
-                    "(the camera's ~20° to its top and bottom edges)"
-                )
-                for problem, d in zip(problems, details, strict=True)
-            )
+            _show_calibration_spots(calib_result, problems, details, coast=coast)
             return rows or []
 
         async def _build() -> list[dict[str, Any]]:  # noqa: C901, PLR0911, PLR0912 -- one per tab
@@ -2967,6 +3138,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             calib_places,
             calib_coast,
             calib_passes,
+            calib_max_lat,
             *calib_rpy,
             calib_photos,
             calib_every,
@@ -2981,11 +3153,49 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             element.on_value_change(_count)
 
         def _calib_preset() -> None:
-            rpy, _ = plan_ops.CALIBRATION_ATTITUDES[calib_attitude.value]
-            for field, angle in zip(calib_rpy, rpy, strict=True):
-                field.value = angle
+            if calib_attitude.value in plan_ops.CALIBRATION_ATTITUDES:
+                rpy, *_ = plan_ops.CALIBRATION_ATTITUDES[calib_attitude.value]
+                for field, angle in zip(calib_rpy, rpy, strict=True):
+                    field.value = angle
+            _calib_purpose()
 
+        def _calib_angles() -> None:
+            """Angles typed in: the preset they match, if any."""
+            calib_attitude.value = next(
+                (
+                    k
+                    for k, (rpy, *_) in plan_ops.CALIBRATION_ATTITUDES.items()
+                    if rpy == _calib_rpy()
+                ),
+                None,
+            )
+            _calib_purpose()
+
+        def _calib_purpose() -> None:
+            preset = plan_ops.CALIBRATION_ATTITUDES.get(calib_attitude.value or "")
+            calib_purpose.text = (
+                f"Measures {preset[2]}" if preset else "Custom attitude"
+            ) + ("; yaw's sign is unverified" if _calib_rpy()[2] else "")
+
+        def _calib_total() -> None:
+            photos = int(calib_photos.value or 0)
+            if _is_coast(calib_coast.value):
+                n, what = int(calib_passes.value or 0), "spot"
+            else:
+                n = len(plan_ops.parse_places(calib_places.value or "", []))
+                what = "place"
+            calib_total.text = (
+                f"{plural(n, what)} \u00d7 {plural(photos, 'photo')} = "
+                f"{plural(n * photos, 'photo')}"
+            )
+
+        for field in (calib_coast, calib_passes, calib_places, calib_photos):
+            field.on_value_change(_calib_total)
+        _calib_total()
         calib_attitude.on_value_change(_calib_preset)
+        for field in calib_rpy:
+            field.on_value_change(_calib_angles)
+        _calib_purpose()
 
         picks: dict[tuple[float, float, float], dict[str, Any]] = {}
         """Look angle and brightness set per place, kept as the text's edited."""
@@ -3040,7 +3250,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
         places.on_value_change(_count)
         ui.timer(0, _count, once=True)
 
-        with ui.row():
+        with actions:
             ui.button("Cancel", on_click=dialog.delete).props("flat")
             populate = ui.button("Populate", on_click=_populate)
     dialog.on("hide", dialog.delete)
