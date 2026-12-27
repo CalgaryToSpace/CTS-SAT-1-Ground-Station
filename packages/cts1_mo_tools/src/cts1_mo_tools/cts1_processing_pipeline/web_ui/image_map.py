@@ -120,8 +120,6 @@ OVERLAY_MAX_PX = 1024
 _MAX_LAT_DEG = 85.0
 _MAX_RANGE_M = 2_500_000.0
 
-_WGS84_B_M = pointing.WGS84_A_M * np.sqrt(1 - pointing.WGS84_E2)
-
 
 @dataclass(frozen=True, slots=True)
 class Camera:
@@ -187,29 +185,10 @@ def _ray_to_layer(
         + ((v - (HEIGHT_PX - 1) / 2) / FOCAL_PX)[:, None] * camera.down[None, :]
     )
     dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
-    # The layer as an ellipsoid of (a + h, b + h), scaled to a unit sphere.
-    radii = np.array([pointing.WGS84_A_M, pointing.WGS84_A_M, _WGS84_B_M]) + height_m
-    o, d = camera.position / radii, dirs / radii
-    a = np.sum(d * d, axis=1)
-    b = 2 * d @ o
-    c = o @ o - 1
-    disc = b * b - 4 * a * c
-    with np.errstate(invalid="ignore"):
-        dist = (-b - np.sqrt(disc)) / (2 * a)
-    dist[(disc < 0) | (dist <= 0) | (dist > _MAX_RANGE_M)] = np.nan
-    return camera.position + dist[:, None] * dirs
-
-
-def _lat_lon_deg(ecef: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Geodetic latitude and longitude of Earth-fixed points (Bowring's
-    one-step formula: well under 0.01 deg off at these heights)."""
-    x, y, z = ecef[:, 0], ecef[:, 1], ecef[:, 2]
-    p = np.hypot(x, y)
-    a, b, e2 = pointing.WGS84_A_M, _WGS84_B_M, pointing.WGS84_E2
-    theta = np.arctan2(z * a, p * b)
-    ep2 = e2 / (1 - e2)
-    lat = np.arctan2(z + ep2 * b * np.sin(theta) ** 3, p - e2 * a * np.cos(theta) ** 3)
-    return np.degrees(lat), np.degrees(np.arctan2(y, x))
+    points = pointing.ray_to_ellipsoid_m(camera.position, dirs, height_m)
+    far = np.linalg.norm(points - camera.position, axis=1) > _MAX_RANGE_M
+    points[far] = np.nan
+    return points
 
 
 def _mercator_y(lat_deg: np.ndarray) -> np.ndarray:
@@ -446,7 +425,7 @@ def footprint_bounds(
     points = points[~np.isnan(points[:, 0])]
     if len(points) == 0:
         return None
-    lat, lon = _lat_lon_deg(points)
+    lat, lon = pointing.ecef_to_lat_lon_deg(points)
     if projection in _POLAR:
         north = _POLAR[projection][0] > 0
         if np.any(lat <= 0) if north else np.any(lat >= 0):
@@ -457,7 +436,7 @@ def footprint_bounds(
         north_m, east = min(float(y.max()), edge), min(float(x.max()), edge)
         return (south, west, north_m, east) if south < north_m and west < east else None
     # Unwrapped around the middle of the frame.
-    centre = _lat_lon_deg(points.mean(axis=0, keepdims=True))[1][0]
+    centre = pointing.ecef_to_lat_lon_deg(points.mean(axis=0, keepdims=True))[1][0]
     lon = centre + (lon - centre + 180) % 360 - 180
     return (
         float(max(lat.min(), -_MAX_LAT_DEG)),
