@@ -318,7 +318,7 @@ class _ImageMap:
         self.overlays = {}  # went with the old map
         await self.redraw()
 
-    async def reload(self) -> None:
+    async def load(self) -> None:
         self.images = await run.io_bound(
             downlinked_files.load_gallery_images, self.data_dir
         )
@@ -369,7 +369,6 @@ def build_image_map_page(data_dir: Path) -> None:
                     multiple=True,
                     label="Lines",
                 ).classes("w-56")
-                refresh = ui.button("Refresh", icon="refresh")
         ui.label(_ABOUT).classes("text-caption text-grey")
         with ui.row().classes("w-full no-wrap gap-4 items-start"):
             map_box = ui.element("div").classes("grow h-[75vh]")
@@ -396,5 +395,4 @@ def build_image_map_page(data_dir: Path) -> None:
     for control in (lighting, complete_only, enhance, night_on_ground):
         control.on_value_change(page.redraw)
     opacity.on_value_change(page.set_opacity)
-    refresh.on_click(page.reload)
-    ui.timer(0, page.reload, once=True)
+    ui.timer(0, page.load, once=True)

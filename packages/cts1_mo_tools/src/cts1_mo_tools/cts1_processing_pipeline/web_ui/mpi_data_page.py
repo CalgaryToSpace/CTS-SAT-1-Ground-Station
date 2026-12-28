@@ -628,7 +628,7 @@ def build_mpi_data_page(data_dir: Path) -> None:
     # Each loads in a thread, then rebuilds synchronously -- see
     # `pipeline_status_page.build_pipeline_status_page._reload`. A None
     # result is only when the server's shutting down.
-    async def _reload_timeline() -> None:
+    async def _load_timeline() -> None:
         # Can also wait on SatNOGS DB, for the launch date.
         timeline = await run.io_bound(
             collection_timeline.load_collection_timeline, data_dir
@@ -637,20 +637,18 @@ def build_mpi_data_page(data_dir: Path) -> None:
             timeline_state["timeline"] = timeline
             timeline_content.refresh()
 
-    async def _reload_collections() -> None:
+    async def _load_collections() -> None:
         collections_data = await run.io_bound(_load_collections_data, data_dir)
         if collections_data is None:
             return
         collections_content.refresh(collections_data)
 
-    async def _reload() -> None:
-        await asyncio.gather(_reload_timeline(), _reload_collections())
+    async def _load() -> None:
+        await asyncio.gather(_load_timeline(), _load_collections())
 
     with page_shell():
-        with ui.row().classes("w-full items-center justify-between"):
-            ui.label("MPI Data").classes("text-2xl font-bold")
-            ui.button("Refresh", icon="refresh", on_click=_reload)
+        ui.label("MPI Data").classes("text-2xl font-bold")
         timeline_content()
         collections_content(None)
 
-    ui.timer(0, _reload, once=True)
+    ui.timer(0, _load, once=True)

@@ -543,10 +543,9 @@ def build_beacon_stats_page(data_dir: Path, hours: float) -> None:
 
     # Split in two so the 30s auto-refresh only ever touches the cheap,
     # DOM-only status widgets -- the chart section (the expensive part,
-    # once panels are open) is left alone unless the user explicitly asks
-    # for it via the window selector or the "Refresh charts" button. Tearing
-    # down and remounting ~47 ECharts instances every 30s regardless of
-    # what's open was the main source of lag.
+    # once panels are open) is left alone unless the user changes the chart
+    # window. Tearing down and remounting ~47 ECharts instances every 30s
+    # regardless of what's open was the main source of lag.
     @ui.refreshable
     def live_status(live: _LiveData) -> None:
         if live.latest.is_empty():
@@ -614,9 +613,6 @@ def build_beacon_stats_page(data_dir: Path, hours: float) -> None:
                     label="Chart window",
                     on_change=lambda e: _on_window_change(e.value),
                 ).classes("w-40")
-                ui.button(
-                    "Refresh charts", icon="refresh", on_click=chart_section.refresh
-                )
         initial_live = _load_live_data(data_dir)
         live_status(initial_live)
         # Not a refreshable: the 3D scene is built once and re-posed in

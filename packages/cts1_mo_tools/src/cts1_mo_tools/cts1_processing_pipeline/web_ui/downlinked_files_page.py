@@ -243,9 +243,8 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
     complete_only: bool,
     enhance: bool,
     captured: dict[str, datetime | None],
-    limit: int,
-    on_load_more: Callable[[int], Any],
 ) -> None:
+    limit = GALLERY_PAGE_SIZE
     with ui.card().classes("w-full"):
         if images is None:
             _loading()
@@ -276,7 +275,6 @@ def _gallery_card(  # noqa: PLR0913 -- one per gallery control
             nonlocal limit
             _add_tiles(limit, count)
             limit += count
-            on_load_more(count)
             footer.refresh()
 
         def _add_scroll_trigger() -> None:
@@ -1107,21 +1105,12 @@ def build_image_gallery_page(data_dir: Path) -> None:
             complete_only=bool(complete_switch.value),
             enhance=bool(enhance_switch.value),
             captured=time_range(start_input, end_input),
-            limit=limit["n"],
-            on_load_more=_load_more,
         )
 
-    limit = {"n": GALLERY_PAGE_SIZE}
-
-    def _load_more(count: int) -> None:
-        # Kept for when "Refresh" rebuilds the card.
-        limit["n"] += count
-
     def _refilter() -> None:
-        limit["n"] = GALLERY_PAGE_SIZE
         content.refresh()
 
-    async def _reload() -> None:
+    async def _load() -> None:
         images = await run.io_bound(downlinked_files.load_gallery_images, data_dir)
         if images is not None:
             content.refresh(images)
@@ -1167,7 +1156,6 @@ def build_image_gallery_page(data_dir: Path) -> None:
                 ui.button("View on Globe", icon="open_in_new").props(
                     f'type=a href="{GLOBE_VIEWER_URL}" target=_blank flat'
                 )
-                ui.button("Refresh", icon="refresh", on_click=_reload)
         content(None)
 
-    ui.timer(0, _reload, once=True)
+    ui.timer(0, _load, once=True)
