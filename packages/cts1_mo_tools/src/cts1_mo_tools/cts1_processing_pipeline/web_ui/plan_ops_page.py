@@ -2159,7 +2159,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     "the best listening (least likely to miss a packet, by "
                     "Station scores) filled first, with the files listed first. "
                     "Each is repeated more the worse the stations listening are "
-                    "at hearing packets."
+                    "at hearing packets, but less (down to Min repeats) if "
+                    "that fits more files."
                 ).classes("text-sm")
                 all_paths = ui.input(
                     "Paths containing (blank = all)", value="camera/"

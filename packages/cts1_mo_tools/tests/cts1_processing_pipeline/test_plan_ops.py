@@ -442,8 +442,15 @@ def test_downlink_all_rows() -> None:
     ]
     # Poor stations get more repeats, and the first file goes when the most
     # are listening; too few stations, no rows.
-    (poor, *_) = downlink_all_rows(
-        schedule, {}, targets, at(0), at(10), min_stations=2, gap_sec=20, overhead_sec=5
+    (poor,) = downlink_all_rows(
+        schedule,
+        {},
+        targets[:1],
+        at(0),
+        at(10),
+        min_stations=2,
+        gap_sec=20,
+        overhead_sec=5,
     )
     assert (poor["tsexec_start"], poor["tsexec_end"]) == (  # 10 x 15 s
         "2026-10-25 17:12:00",
@@ -568,6 +575,56 @@ def test_downlink_all_rows_fills_best_listening_first() -> None:
         ("2026-10-25 17:30:00", "first;0;0)"),
         ("2026-10-25 17:30:38", "second;0;0)"),
     ]
+
+
+def test_downlink_all_rows_repeats_for_peak_listening() -> None:
+    def at(minutes: float) -> datetime:
+        return AOS + timedelta(minutes=minutes)
+
+    # A poor station, then good ones from 1 min: too late to start the file.
+    schedule = [(s, at(1 if s else 0), at(1.5)) for s in range(10)]
+    scores = {0: 0.1} | dict.fromkeys(range(1, 10), 0.9)
+    (row,) = downlink_all_rows(
+        schedule,
+        scores,
+        [("a;0;0", 7500)],
+        at(0),
+        at(1.5),
+        min_stations=1,
+        gap_sec=20,
+        overhead_sec=5,
+    )
+    # Not the 10 the poor one needs: just until the 5th is as the good ones join.
+    assert (row["tsexec_start"], row["tsexec_end"]) == (
+        "2026-10-25 17:10:00",
+        "2026-10-25 17:11:00",
+    )
+
+
+def test_downlink_all_rows_repeats_less_to_fit_more() -> None:
+    def rows(min_repeats: int) -> list[tuple[str, str]]:
+        return [
+            (r["tsexec_start"], r["tsexec_end"])
+            for r in downlink_all_rows(
+                [(1, AOS, AOS + timedelta(seconds=200))],
+                {1: 0.1},
+                [("a;0;0", 7500), ("b;0;0", 7500)],
+                AOS,
+                AOS + timedelta(hours=1),
+                min_stations=1,
+                gap_sec=20,
+                min_repeats=min_repeats,
+                overhead_sec=5,
+            )
+        ]
+
+    # One poor station: 10 repeats of 15 s fit one file, 6 (the most) fit both.
+    assert rows(3) == [
+        ("2026-10-25 17:10:00", "2026-10-25 17:11:15"),
+        ("2026-10-25 17:11:50", "2026-10-25 17:13:05"),
+    ]
+    # Fewer than the minimum would fit both: one, with all its repeats.
+    assert rows(7) == [("2026-10-25 17:10:00", "2026-10-25 17:12:15")]
 
 
 def test_downlink_all_rows_starts_too_long_once() -> None:
