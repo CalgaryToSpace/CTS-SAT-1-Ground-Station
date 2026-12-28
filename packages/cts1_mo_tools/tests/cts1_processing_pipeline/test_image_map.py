@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 from datetime import timedelta
+from typing import TYPE_CHECKING
 
 import numpy as np
 from cts1_mo_tools import adcs_pointing as pointing
@@ -14,6 +15,9 @@ from .test_orbit import (  # pyright: ignore[reportPrivateUsage]
     GNSS_FIX_AT,
     TLE_HISTORY,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _track() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -227,3 +231,45 @@ def test_grid_lines_get_closer_when_zoomed_in() -> None:
     assert lats(image_map.lines_in_view("antarctic", (0.0, 0.0), 0, pole)) == set(
         range(-80, -9, 10)
     )
+
+
+def _look(tmp_path: Path, adcs: str) -> image_map.CaptureLook:
+    TLE_HISTORY.write_parquet(tmp_path / "tle_history.parquet")
+    look = image_map.capture_look(tmp_path, GNSS_FIX_AT, f'{{"adcs":{adcs}}}', 30.0)
+    assert look is not None
+    return look
+
+
+def test_capture_look_straight_down(tmp_path: Path) -> None:
+    level = -image_map.ROLL_OFFSET_DEG
+    look = _look(tmp_path, f'{{"ctrl_mode":5,"rpy_deg":[{level},0,0]}}')
+    assert look.centre is not None
+    assert np.allclose(look.centre[:2], look.satellite[:2], atol=0.3)
+    assert look.ahead_left_deg == (0, 0)
+    assert look.aurora_centre is None  # By day.
+    assert look.target is None
+    # The outline goes all the way round, its top edge left of the track.
+    for edge, following in zip(
+        look.edges, [*look.edges[1:], look.edges[0]], strict=True
+    ):
+        assert np.allclose(edge[-1], following[0])
+    _, right_of_track, _ = _track()
+    top, _, bottom, _ = (
+        pointing.geodetic_to_ecef_m(*np.mean(edge, axis=0)) for edge in look.edges
+    )
+    assert (bottom - top) @ right_of_track > 300e3
+    # The track runs through the satellite's ground point.
+    assert np.allclose(look.track_before[0][:2], look.satellite[:2], atol=0.01)
+    assert look.track_before[0] == look.track_after[0]
+
+
+def test_capture_look_past_the_horizon(tmp_path: Path) -> None:
+    look = _look(
+        tmp_path,
+        '{"ctrl_mode":7,"rpy_deg":[0,80,0],'
+        '"target":{"lon_deg":-8.69,"lat_deg":65.33,"alt_m":92326}}',
+    )
+    assert look.centre is None
+    assert look.target is not None
+    assert abs(look.target[2] - 110e3) < 100
+    assert sum(map(len, look.edges)) < 4 * 33  # Left open.

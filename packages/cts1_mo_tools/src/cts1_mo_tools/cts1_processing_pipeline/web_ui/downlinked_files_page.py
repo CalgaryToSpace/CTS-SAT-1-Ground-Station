@@ -22,6 +22,7 @@ __all__ = [
 ]
 
 import inspect
+import math
 from dataclasses import dataclass
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
 from typing import TYPE_CHECKING, Any
@@ -30,6 +31,7 @@ from urllib.parse import urlencode, urlparse
 import orjson
 from nicegui import run, ui
 
+from cts1_mo_tools import adcs_pointing as pointing
 from cts1_mo_tools.cts1_processing_pipeline import orbit
 from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import (
     ByteStatus,
@@ -38,12 +40,13 @@ from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import (
 from cts1_mo_tools.plural import plural
 from cts1_mo_tools.time_str import duration_str
 
-from . import downlinked_files, mpi_collections
+from . import countries, downlinked_files, image_map, mpi_collections
 from .export_page import RANGE_INPUT_MASK, RANGE_INPUT_PLACEHOLDER, _parse_range_input
 from .file_reassembler_page import coverage_map
 from .layout import page_shell
 from .mpi_strip_view import collection_key, vis_page_url
 from .pretty_json import pretty_json
+from .preview_image_route import preview_image_url
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -754,6 +757,205 @@ def _capture_metadata_card(metadata: str) -> None:
             )
 
 
+_SATELLITE_COLOR, _CENTRE_COLOR, _TARGET_COLOR = "#facc15", "#22d3ee", "#f472b6"
+_TRACK_COLOR = "#ffffff"
+_GLOBE_RADIUS = 100
+_EARTH_RADIUS_M = 6_371_000
+# How far the globe turns each way: further, and the camera, which goes round the
+# satellite, could end up underground.
+_GLOBE_MAX_TURN_DEG = 75
+
+
+def _globe_option(look: image_map.CaptureLook) -> dict[str, Any]:
+    """The satellite, its ground point, and a line to each point it looked at,
+    on a globe with heights to scale."""
+
+    def lon_lat_h(point: image_map.Point) -> list[float]:
+        lat, lon, height_m = point
+        return [lon, lat, height_m]
+
+    satellite = lon_lat_h(look.satellite)
+    lat, lon, height_m = look.satellite
+    # The highest point, so drawn at the globe's outer radius.
+    satellite_radius = _GLOBE_RADIUS * (1 + height_m / _EARTH_RADIUS_M)
+    below = [*satellite[:2], 0.0]
+    # Sized so that each still shows round the next, one behind the other.
+    ends = [
+        ("Satellite", _SATELLITE_COLOR, 18, below, [satellite, below]),
+        (
+            "Picture's centre",
+            _CENTRE_COLOR,
+            13,
+            look.centre or look.aurora_centre,
+            None,
+        ),
+        ("ADCS target", _TARGET_COLOR, 8, look.target, None),
+    ]
+
+    def line(
+        points: list[list[float]], color: str, width: float, opacity: float = 1
+    ) -> dict[str, Any]:
+        return {
+            "type": "lines3D",
+            "coordinateSystem": "globe",
+            "silent": True,
+            "polyline": True,
+            "lineStyle": {"color": color, "width": width, "opacity": opacity},
+            "data": [{"coords": points}],
+        }
+
+    lines = [
+        (look.track_before, _TRACK_COLOR, 2, 0.35),
+        (look.track_after, _TRACK_COLOR, 2, 1),
+        # The picture's top edge is heavier, to show which way round it is.
+        *((edge, _CENTRE_COLOR, 2 if i else 6, 1) for i, edge in enumerate(look.edges)),
+    ]
+    series = [
+        line([lon_lat_h(p) for p in points], *style)
+        for points, *style in lines
+        if len(points) > 1
+    ]
+    for name, color, size, end, points in ends:
+        if end is None:
+            continue
+        at = lon_lat_h(end) if points is None else end
+        series += [
+            {
+                "name": name,
+                "coordinateSystem": "globe",
+                "silent": True,
+                "type": "scatter3D",
+                "symbolSize": size,
+                "itemStyle": {"color": color, "opacity": 1},
+                "data": points or [at],
+            },
+            line([satellite, at], color, 3),
+        ]
+    return {
+        "globe": {
+            "baseTexture": preview_image_url(
+                countries.world_map_png(), "image/png", "world.png"
+            ),
+            "shading": "color",
+            "globeRadius": _GLOBE_RADIUS,
+            "globeOuterRadius": satellite_radius,
+            "viewControl": {
+                "autoRotate": False,
+                "targetCoord": [lon, lat],
+                "minAlpha": max(lat - _GLOBE_MAX_TURN_DEG, -90),
+                "maxAlpha": min(lat + _GLOBE_MAX_TURN_DEG, 90),
+                "minBeta": lon + 90 - _GLOBE_MAX_TURN_DEG,
+                "maxBeta": lon + 90 + _GLOBE_MAX_TURN_DEG,
+                # Turn about the satellite (y is north, x towards longitude 0).
+                "center": (
+                    satellite_radius
+                    * pointing.up_vector(lat, lon)[[0, 2, 1]]
+                    * (1, 1, -1)
+                ).tolist(),
+                # From the satellite, less the globe's radius (which ECharts adds).
+                "distance": 37 - _GLOBE_RADIUS,
+                "minDistance": 10 - _GLOBE_RADIUS,
+                "zoomSensitivity": 5,  # The default, 1, crawls.
+            },
+        },
+        "series": series,
+    }
+
+
+def _look_text(ahead_deg: float, left_deg: float) -> str:
+    """How far off straight down the camera looked, e.g. "34° off straight down:
+    30° ahead, 17° left"."""
+    off = math.degrees(
+        math.acos(math.cos(math.radians(ahead_deg)) * math.cos(math.radians(left_deg)))
+    )
+    return (
+        f"{off:.0f}° off straight down: "
+        f"{abs(ahead_deg):.0f}° {'ahead' if ahead_deg >= 0 else 'behind'}, "
+        f"{abs(left_deg):.0f}° {'left' if left_deg >= 0 else 'right'}"
+    )
+
+
+def _location_card(look: image_map.CaptureLook) -> None:
+    """Where the satellite was, and where the camera looked, on a globe."""
+    points: list[tuple[str, str, image_map.Point | None, str]] = [
+        (
+            "Satellite is over",
+            _SATELLITE_COLOR,
+            look.satellite,
+            "SGP4-propagated from the TLE before the file's timestamp.",
+        ),
+        (
+            "Picture's centre",
+            _CENTRE_COLOR,
+            look.centre,
+            "Where it meets the ground, by the ADCS's attitude estimate, so expect "
+            "it tens of km off.",
+        ),
+        (
+            "ADCS target",
+            _TARGET_COLOR,
+            look.target,
+            "What the ADCS was told to track, converted from its geocentric "
+            "latitude and altitude above the equatorial radius (as in the "
+            "metadata) to a map (WGS-84) position.",
+        ),
+    ]
+    missing = {
+        "Picture's centre": "past the horizon"
+        if look.has_attitude
+        else "unknown (no ADCS attitude)",
+        "ADCS target": "not tracking a target",
+    }
+    with ui.card().classes("w-full"):
+        ui.label("Location").classes("text-lg font-bold")
+        with ui.row().classes("w-full items-start gap-8"):
+            ui.echart(_globe_option(look), enable_3d=True).classes(
+                "h-96 flex-1 min-w-[min(24rem,100%)]"
+            )
+            with ui.column().classes("flex-1 min-w-[min(24rem,100%)] gap-4"):
+                for label, color, point, tooltip in points:
+                    with ui.column().classes("gap-0"):
+                        with ui.row().classes("items-center gap-2"):
+                            ui.icon("circle", size="xs").style(f"color: {color}")
+                            ui.label(label).classes("text-sm text-grey").tooltip(
+                                tooltip
+                            )
+                        if point is None:
+                            ui.label(missing[label])
+                        else:
+                            lat, lon, height_m = point
+                            ui.label(countries.place_text(lat, lon)).classes(
+                                "font-medium"
+                            )
+                            # Rounding error can leave the ground just below 0.
+                            km = abs(round(height_m / 1000))
+                            ui.label(
+                                f"{lat:.2f}°, {lon:.2f}°, "
+                                + (f"{km:,} km up" if km else "on the ground")
+                            ).classes("text-sm")
+                        if color == _CENTRE_COLOR and look.ahead_left_deg is not None:
+                            ui.label(_look_text(*look.ahead_left_deg)).classes(
+                                "text-sm"
+                            ).tooltip("Relative to the direction of travel.")
+                        if color == _CENTRE_COLOR and look.aurora_centre is not None:
+                            lat, lon, height_m = look.aurora_centre
+                            ui.label(
+                                f"If it's aurora ({height_m / 1000:.0f} km up): "
+                                f"{lat:.2f}°, {lon:.2f}°, "
+                                f"{countries.place_text(lat, lon)}"
+                            ).classes("text-sm text-grey")
+                ui.label(
+                    (
+                        "Blue outline: what the picture covers, its top edge heavier. "
+                        if any(look.edges)
+                        else ""
+                    )
+                    + "White line: the ground track, faint for the 5 minutes before "
+                    "and bright for the 5 after. Drag to turn the globe, scroll to "
+                    "zoom."
+                ).classes("text-caption text-grey")
+
+
 def _preview_section(file: downlinked_files.DownlinkedFile) -> None:
     row = file.row
     if row["preview_media_type"]:
@@ -942,12 +1144,13 @@ def _ranges_card(file: downlinked_files.DownlinkedFile) -> None:
         table()
 
 
-def _file_viewer(
+def _file_viewer(  # noqa: PLR0913 -- one per thing loaded
     file: downlinked_files.DownlinkedFile | None,
     downlinks: pl.DataFrame,
     file_key: str,
     mpi_collection_starts: list[datetime],
     position: dict[str, Any] | None,
+    look: image_map.CaptureLook | None,
 ) -> None:
     if file is None:
         ui.label(f"No downlinked file {file_key!r} -- it may be from an older run.")
@@ -980,6 +1183,8 @@ def _file_viewer(
     if metadata := row.get("file_metadata"):
         _capture_metadata_card(metadata)
     _preview_section(file)
+    if look is not None:
+        _location_card(look)
     with ui.card().classes("w-full"):
         ui.label("Byte Coverage").classes("text-lg font-bold")
         if file.result.span_bytes > MAX_COVERAGE_MAP_BYTES:
@@ -1007,6 +1212,7 @@ class _ViewerData:
     downlinks: pl.DataFrame
     mpi_collection_starts: list[datetime]
     position: dict[str, Any] | None  # `downlinked_files.capture_position`
+    look: image_map.CaptureLook | None  # Of an image.
 
 
 def _load_list_data(data_dir: Path) -> _ListData:
@@ -1019,6 +1225,11 @@ def _load_list_data(data_dir: Path) -> _ListData:
 def _load_viewer_data(data_dir: Path, file_key: str) -> _ViewerData:
     """Blocking -- run it via `run.io_bound`."""
     file = downlinked_files.load_downlinked_file(data_dir, file_key)
+    position = (
+        downlinked_files.capture_position(data_dir, timestamp)
+        if file is not None and (timestamp := file.row.get("file_timestamp"))
+        else None
+    )
     return _ViewerData(
         file=file,
         downlinks=downlinked_files.load_file_downlink_time_periods(data_dir, file_key),
@@ -1027,8 +1238,16 @@ def _load_viewer_data(data_dir: Path, file_key: str) -> _ViewerData:
         )
         if file is not None and file.row["file_path"]
         else [],
-        position=downlinked_files.capture_position(data_dir, timestamp)
-        if file is not None and (timestamp := file.row.get("file_timestamp"))
+        position=position,
+        look=image_map.capture_look(
+            data_dir,
+            file.row["file_timestamp"],
+            file.row.get("file_metadata"),
+            position["sun_elevation_deg"],
+        )
+        if file is not None
+        and position is not None
+        and file.row["preview_media_type"] is not None
         else None,
     )
 
@@ -1061,6 +1280,7 @@ def build_satellite_files_page(
                     file_key,
                     data.mpi_collection_starts,
                     data.position,
+                    data.look,
                 )
             return
         list_data = data if isinstance(data, _ListData) else None
