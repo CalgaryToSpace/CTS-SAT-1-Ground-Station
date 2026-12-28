@@ -135,6 +135,11 @@ BEACON_CHART_GROUPS: list[tuple[str, list[ChartSpec]]] = [
                 unit="MHz",
             ),
             ChartSpec("Reboot Reason", ["reboot_reason"], categorical=True),
+        ],
+    ),
+    (
+        "OBC Filesystem",
+        [
             # Not in beacons: see `data.load_filesystem_stats`.
             ChartSpec("Filesystem Used", ["fs_used_percent"], unit="%"),
             ChartSpec("Filesystem Mounted", ["is_fs_mounted"], categorical=True),
