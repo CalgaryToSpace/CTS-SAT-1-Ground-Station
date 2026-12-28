@@ -5,14 +5,13 @@ Pure data layer: no NiceGUI/rendering concerns live here, just polars. Every
 time here is self-reported (or, for MPI frames, reassembled from
 self-reported timestamps), never when the ground station received it:
 
-  - Beacons: the OBC's `unix_epoch_time_ms` when it built the beacon.
+  - Beacons: the OBC's time when it built the beacon (step 5's `sampled_at`).
     Ones stamped before launch are left out: early in the mission, before
     its clock was first set, the OBC stamped beacons with stale
     pre-launch times.
-  - MPI frames: step 8's `collected_at` (interpolated/extrapolated from the
+  - MPI frames: step 9's `collected_at` (interpolated/extrapolated from the
     MPI file's own timestamps).
-  - GNSS samples: the receiver's own solution time,
-    `gnss_solution_utc_time`.
+  - GNSS samples: the receiver's own solution time (step 5's `sampled_at`).
 
 Something downlinked many times (a re-sent beacon, a GNSS sample in more
 than one ring buffer dump) still only has one collection time, so each
@@ -44,15 +43,11 @@ from cachetools import TTLCache, cached
 from loguru import logger
 
 from cts1_mo_tools import satnogs_data
-from cts1_mo_tools.cts1_decode_satnogs_packets import (
-    BEACON_PACKET_TYPES,
-    MAX_VALID_EPOCH_MS,
+from cts1_mo_tools.cts1_processing_pipeline.step_5_collect_satellite_telemetry import (
+    pipeline as step_5_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
-    pipeline as step_3_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_8_extract_mpi_frames import (
-    pipeline as step_8_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_9_extract_mpi_frames import (
+    pipeline as step_9_pipeline,
 )
 
 from .overpasses import DEFAULT_NORAD_ID
@@ -118,34 +113,24 @@ def launched_at() -> datetime:
         return _launch_date
 
 
-def _beacons(decoded: pl.LazyFrame) -> pl.LazyFrame:
-    launched_at_ms = int(launched_at().timestamp() * 1000)
-    return decoded.filter(
-        pl.col("packet_type").is_in(BEACON_PACKET_TYPES)
-        & pl.col("csp_crc_valid")
-        & pl.col("unix_epoch_time_ms").is_between(launched_at_ms, MAX_VALID_EPOCH_MS)
+def _beacons(telemetry: pl.LazyFrame) -> pl.LazyFrame:
+    return telemetry.filter(
+        (pl.col("source") == "beacon") & (pl.col("sampled_at") >= launched_at())
     ).select(
         source=pl.when(pl.col("packet_type") == "BEACON_BASIC")
         .then(pl.lit(BASIC_BEACONS))
         .otherwise(pl.lit(EXTENDED_BEACONS))
         .cast(_SOURCE_ENUM),
-        collected_at=pl.from_epoch("unix_epoch_time_ms", time_unit="ms")
-        .dt.cast_time_unit("us")
-        .dt.replace_time_zone("UTC"),
+        collected_at="sampled_at",
     )
 
 
-def _gnss_samples(decoded: pl.LazyFrame) -> pl.LazyFrame:
-    return decoded.filter(
-        (pl.col("packet_type") == "GNSS_BESTXYZB_SAMPLE")
-        & pl.col("csp_crc_valid")
-        & pl.col("gnss_crc_valid")
-        & pl.col("gnss_solution_utc_time").is_not_null()
+def _gnss_samples(telemetry: pl.LazyFrame) -> pl.LazyFrame:
+    return telemetry.filter(
+        (pl.col("source") == "gnss") & pl.col("gnss_crc_valid")
     ).select(
         source=pl.lit(GNSS_SAMPLES, dtype=_SOURCE_ENUM),
-        collected_at=pl.col("gnss_solution_utc_time")
-        .str.to_datetime(time_unit="us", time_zone="UTC", strict=False)
-        .dt.convert_time_zone("UTC"),
+        collected_at="sampled_at",
     )
 
 
@@ -166,11 +151,11 @@ def load_collection_timeline(data_dir: Path) -> pl.DataFrame:
     date) -- call it off the event loop.
     """
     parts: list[pl.LazyFrame] = []
-    decoded_path = data_dir / step_3_pipeline.OUTPUT_FILENAME
-    if decoded_path.exists():
-        decoded = pl.scan_parquet(decoded_path)
-        parts += [_beacons(decoded), _gnss_samples(decoded)]
-    mpi_path = data_dir / step_8_pipeline.OUTPUT_FILENAME
+    telemetry_path = data_dir / step_5_pipeline.OUTPUT_FILENAME
+    if telemetry_path.exists():
+        telemetry = pl.scan_parquet(telemetry_path)
+        parts += [_beacons(telemetry), _gnss_samples(telemetry)]
+    mpi_path = data_dir / step_9_pipeline.OUTPUT_FILENAME
     if mpi_path.exists():
         parts.append(_mpi_frames(pl.scan_parquet(mpi_path)))
     if not parts:

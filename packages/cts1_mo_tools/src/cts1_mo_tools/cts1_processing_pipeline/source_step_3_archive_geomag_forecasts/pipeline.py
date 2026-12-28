@@ -9,7 +9,7 @@ page. Like the other source steps, it doesn't depend on any other step.
 
 It also keeps the observed Kp since before launch (`kp_history.parquet`,
 refetched whole at most every `KP_HISTORY_REFRESH`, so GFZ's provisional
-values get replaced by its definitive ones), which step 7 joins onto every
+values get replaced by its definitive ones), which step 8 joins onto every
 file by its timestamp.
 
 A failed fetch skips that index (or keeps the previous Kp history) and only

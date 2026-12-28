@@ -10,7 +10,7 @@ so browsing a file with a lot of history only ever materializes the one page
 never the whole table. See `load_page`.
 
 With `PacketBrowserFilters.reassemble_tcmd_responses` set, every raw
-`TCMD_RESPONSE` packet is swapped out for step 5's reassembled responses
+`TCMD_RESPONSE` packet is swapped out for step 4's reassembled responses
 (`reassembled_tcmd_responses.parquet`, one row per response, however many
 packets it spanned) -- see `_reassembled_tcmd_rows` for how those rows are
 fit into `everything_decoded`'s columns, so every filter/sort/export below
@@ -52,8 +52,8 @@ from cachetools import TTLCache, cached
 
 from cts1_mo_tools.cts1_decode_satnogs_packets import PACKET_TYPE_ENUM
 from cts1_mo_tools.cts1_processing_pipeline.common import drop_timezones_for_excel
-from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses import (
-    pipeline as step_5_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_4_reassemble_tcmd_responses import (
+    pipeline as step_4_pipeline,
 )
 
 from .data import newest_rows
@@ -167,16 +167,16 @@ def _scan(path: Path) -> pl.LazyFrame | None:
 
 
 def _reassembled_tcmd_path(decoded_path: Path) -> Path:
-    """Step 5's output, which lives next to step 3's `everything_decoded`."""
-    return decoded_path.parent / step_5_pipeline.OUTPUT_FILENAME
+    """Step 4's output, which lives next to step 3's `everything_decoded`."""
+    return decoded_path.parent / step_4_pipeline.OUTPUT_FILENAME
 
 
 def reassembled_tcmd_responses_available(decoded_path: Path) -> bool:
-    """Whether step 5 has produced anything to show in the reassembled view."""
+    """Whether step 4 has produced anything to show in the reassembled view."""
     return _reassembled_tcmd_path(decoded_path).exists()
 
 
-# Step 5's per-response columns that have no per-packet counterpart in
+# Step 4's per-response columns that have no per-packet counterpart in
 # `everything_decoded` -- slotted in among the existing tcmd_* header
 # columns so they sit together in the grid.
 _REASSEMBLY_ONLY_COLUMNS = (
@@ -190,7 +190,7 @@ _REASSEMBLY_ONLY_COLUMNS = (
 
 
 def _reassembled_tcmd_rows(path: Path) -> pl.LazyFrame | None:
-    """Step 5's reassembled responses, reshaped to line up with
+    """Step 4's reassembled responses, reshaped to line up with
     `everything_decoded`'s columns: `received_at` is when the response's
     first packet arrived, and `general_message`/`tcmd_response_text` hold
     the whole joined-together text. Every per-packet column (CRC, RSSI,
@@ -220,8 +220,8 @@ def _reassembled_tcmd_rows(path: Path) -> pl.LazyFrame | None:
 
 
 def _with_reassembled_tcmd(decoded: pl.LazyFrame, path: Path) -> pl.LazyFrame:
-    """`decoded` with its raw TCMD_RESPONSE packets replaced by step 5's
-    reassembled responses. Falls back to `decoded` as-is if step 5 hasn't
+    """`decoded` with its raw TCMD_RESPONSE packets replaced by step 4's
+    reassembled responses. Falls back to `decoded` as-is if step 4 hasn't
     run yet, rather than silently hiding every telecommand response.
     """
     reassembled = _reassembled_tcmd_rows(_reassembled_tcmd_path(path))
@@ -359,7 +359,7 @@ def _total_and_non_null_columns(
     turning the page or changing the sort doesn't redo it.
     """
     # Every file `_source` may read, so a pipeline rewrite of either one
-    # (steps 3 and 5 finish at different times) misses the cache.
+    # (steps 3 and 4 finish at different times) misses the cache.
     versions = tuple(
         p.stat().st_mtime_ns if p.exists() else None
         for p in (path, _reassembled_tcmd_path(path))

@@ -102,7 +102,7 @@ def test_resolve_preset_drops_missing_fields() -> None:
 
 def test_is_useful() -> None:
     assert time_series_page.is_useful("beacon: obc_temperature_C")
-    assert not time_series_page.is_useful("beacon: data_hex")
+    assert not time_series_page.is_useful("beacon: packet_id")
     assert time_series_page.is_useful("tle_history: altitude_km")
     assert not time_series_page.is_useful("raw_packets: audio_url")
 

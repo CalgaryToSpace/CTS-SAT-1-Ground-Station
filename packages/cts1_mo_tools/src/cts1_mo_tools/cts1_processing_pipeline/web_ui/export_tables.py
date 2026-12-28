@@ -58,31 +58,31 @@ from cts1_mo_tools.cts1_processing_pipeline.source_step_3_archive_geomag_forecas
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_4_detect_satellite_events import (
+from cts1_mo_tools.cts1_processing_pipeline.step_4_reassemble_tcmd_responses import (
     pipeline as step_4_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses import (
+from cts1_mo_tools.cts1_processing_pipeline.step_5_collect_satellite_telemetry import (
     pipeline as step_5_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_6_list_satellite_files import (
+from cts1_mo_tools.cts1_processing_pipeline.step_6_detect_satellite_events import (
     pipeline as step_6_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_7_reassemble_downlinked_files import (
+from cts1_mo_tools.cts1_processing_pipeline.step_7_list_satellite_files import (
     pipeline as step_7_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_8_extract_mpi_frames import (
+from cts1_mo_tools.cts1_processing_pipeline.step_8_reassemble_downlinked_files import (
     pipeline as step_8_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
+from cts1_mo_tools.cts1_processing_pipeline.step_9_extract_mpi_frames import (
     pipeline as step_9_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections import (
+from cts1_mo_tools.cts1_processing_pipeline.step_10_clean_mpi_frames import (
     pipeline as step_10_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_11_detect_tx_outages import (
+from cts1_mo_tools.cts1_processing_pipeline.step_11_summarize_mpi_collections import (
     pipeline as step_11_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_12_collect_satellite_telemetry import (
+from cts1_mo_tools.cts1_processing_pipeline.step_12_detect_tx_outages import (
     pipeline as step_12_pipeline,
 )
 
@@ -209,31 +209,44 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
         lineage_columns=_STEP_2_LINEAGE_COLUMNS,
     ),
     TableSpec(
-        key="satellite_events_from_beacons",
-        step="Step 4 -- Detect Satellite Events",
-        description=(
-            "OBC reboot / EPS reboot / uplinked-commands events detected "
-            "from beacon counter drops, one row per event."
-        ),
-        filename=step_4_pipeline.OUTPUT_FILENAME,
-        time_column="detected_at",
-        has_packet_type=False,
-    ),
-    TableSpec(
         key="reassembled_tcmd_responses",
-        step="Step 5 -- Reassemble Telecommand Responses",
+        step="Step 4 -- Reassemble Telecommand Responses",
         description=(
             "TCMD_RESPONSE packets joined back together into one row per "
             "telecommand response, with never-received parts filled with "
             "'?' characters."
         ),
-        filename=step_5_pipeline.OUTPUT_FILENAME,
+        filename=step_4_pipeline.OUTPUT_FILENAME,
         time_column="first_received_at",
         has_packet_type=False,
     ),
     TableSpec(
+        key="satellite_telemetry",
+        step="Step 5 -- Collect Satellite Telemetry",
+        description=(
+            "Every beacon, GNSS sample and filesystem stats reading, one row "
+            "per onboard sample however many times it was received: when it "
+            "was taken (sampled_at), its source, how many times and when it "
+            "was received, and its decoded fields."
+        ),
+        filename=step_5_pipeline.OUTPUT_FILENAME,
+        time_column="sampled_at",
+        has_packet_type=True,
+    ),
+    TableSpec(
+        key="satellite_events_from_beacons",
+        step="Step 6 -- Detect Satellite Events",
+        description=(
+            "OBC reboot / EPS reboot / uplinked-commands events detected "
+            "from beacon counter drops, one row per event."
+        ),
+        filename=step_6_pipeline.OUTPUT_FILENAME,
+        time_column="detected_at",
+        has_packet_type=False,
+    ),
+    TableSpec(
         key="satellite_files",
-        step="Step 6 -- List Satellite Files",
+        step="Step 7 -- List Satellite Files",
         description=(
             "Every file known to be on the satellite, one row per path, from "
             "the directory listings, downlink headers, file maps and MPI "
@@ -241,51 +254,51 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "SHA-256, where it was seen, and whether the latest listing of "
             "its directory still has it."
         ),
-        filename=step_6_pipeline.OUTPUT_FILENAME,
+        filename=step_7_pipeline.OUTPUT_FILENAME,
         time_column="last_seen_at",
         has_packet_type=False,
     ),
     TableSpec(
         key="satellite_file_mentions",
-        step="Step 6 -- List Satellite Files",
+        step="Step 7 -- List Satellite Files",
         description=(
             "One row per telecommand response naming a file on the "
             "satellite: which kind of response, the path as given, and the "
             "size/SHA-256/byte range it reported."
         ),
-        filename=step_6_pipeline.MENTIONS_OUTPUT_FILENAME,
+        filename=step_7_pipeline.MENTIONS_OUTPUT_FILENAME,
         time_column="seen_at",
         has_packet_type=False,
     ),
     TableSpec(
         key="bulk_chunk_attributions",
-        step="Step 7 -- Reassemble Downlinked Files",
+        step="Step 8 -- Reassemble Downlinked Files",
         description=(
             "One row per bulk downlink packet: the file it was tied to (by "
             "its header or the beacons' path hash) and how, its downlink, "
             "and whether its bytes are part of that file's reassembly "
-            "(`in_file`) -- what step 8 rebuilds MPI data files from."
+            "(`in_file`) -- what step 9 rebuilds MPI data files from."
         ),
-        filename=step_7_pipeline.CHUNK_ATTRIBUTIONS_OUTPUT_FILENAME,
+        filename=step_8_pipeline.CHUNK_ATTRIBUTIONS_OUTPUT_FILENAME,
         time_column="sent_at",
         has_packet_type=False,
     ),
     TableSpec(
         key="file_downlink_time_periods",
-        step="Step 7 -- Reassemble Downlinked Files",
+        step="Step 8 -- Reassemble Downlinked Files",
         description=(
             "One row per time period a file was being downlinked: which file "
             "(tied by its header or the beacons' path hash), when, the offsets "
             "and bytes received, its header's fields, and why it was "
             "rejected, if it was."
         ),
-        filename=step_7_pipeline.DOWNLINK_TIME_PERIODS_OUTPUT_FILENAME,
+        filename=step_8_pipeline.DOWNLINK_TIME_PERIODS_OUTPUT_FILENAME,
         time_column="started_at",
         has_packet_type=False,
     ),
     TableSpec(
         key="downlinked_files",
-        step="Step 7 -- Reassemble Downlinked Files",
+        step="Step 8 -- Reassemble Downlinked Files",
         description=(
             "One row per file -- every one known to be on the satellite, "
             "downlinked or not: its listing and "
@@ -296,26 +309,26 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "good/missing/conflicting byte counts, SHA-256 check against what "
             "the satellite reported, and the reassembled bytes themselves."
         ),
-        filename=step_7_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME,
+        filename=step_8_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME,
         time_column="last_downlinked_at",
         has_packet_type=False,
     ),
     TableSpec(
         key="mpi_frames",
-        step="Step 8 -- Extract MPI Frames",
+        step="Step 9 -- Extract MPI Frames",
         description=(
             "MPI telemetry frames recovered from bulk file downlinks, one row "
             "per frame, with a collection time interpolated between the "
             "file's onboard timestamps."
         ),
-        filename=step_8_pipeline.OUTPUT_FILENAME,
+        filename=step_9_pipeline.OUTPUT_FILENAME,
         time_column="collected_at",
         has_packet_type=False,
         lineage_columns=("packet_ids",),
     ),
     TableSpec(
         key="mpi_frames_cleaned",
-        step="Step 9 -- Clean MPI Frames",
+        step="Step 10 -- Clean MPI Frames",
         description=(
             "mpi_frames, plus each frame's pixels after each of simple_sat_ops' "
             "MPI cleaning steps (JSON arrays): pixels_clean_step_1 (the "
@@ -336,14 +349,14 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "signal_strength_* the same three's total DN above that baseline "
             "(0 with none, so no moment) -- filter weak frames' moments on it."
         ),
-        filename=step_9_pipeline.OUTPUT_FILENAME,
+        filename=step_10_pipeline.OUTPUT_FILENAME,
         time_column="collected_at",
         has_packet_type=False,
         lineage_columns=("packet_ids",),
     ),
     TableSpec(
         key="mpi_collections",
-        step="Step 10 -- Summarize MPI Collections",
+        step="Step 11 -- Summarize MPI Collections",
         description=(
             "MPI collections, one row per recording: start/end time and "
             "duration (from the on-board analyze_mpi_data analysis when "
@@ -353,13 +366,13 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "counters, with the largest gap, integration period(s) and MPI "
             "temperature range."
         ),
-        filename=step_10_pipeline.COLLECTIONS_OUTPUT_FILENAME,
+        filename=step_11_pipeline.COLLECTIONS_OUTPUT_FILENAME,
         time_column="collection_started_at",
         has_packet_type=False,
     ),
     TableSpec(
         key="mpi_analyses",
-        step="Step 10 -- Summarize MPI Collections",
+        step="Step 11 -- Summarize MPI Collections",
         description=(
             "Every distinct analyze_mpi_data telecommand response (the "
             "satellite's own analysis of an MPI data file on board), one row "
@@ -367,35 +380,22 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "earliest/latest timestamps, strong signals at the threshold "
             "used, and the raw response."
         ),
-        filename=step_10_pipeline.ANALYSES_OUTPUT_FILENAME,
+        filename=step_11_pipeline.ANALYSES_OUTPUT_FILENAME,
         time_column="analysis_started_at",
         has_packet_type=False,
     ),
     TableSpec(
         key="tx_outages",
-        step="Step 11 -- Detect TX Outages",
+        step="Step 12 -- Detect TX Outages",
         description=(
             "One row per estimated time the satellite stopped transmitting: "
             "its last good packet, last uncorrectable packet, first good "
             "packet after, the reliable stations' passes that missed it, and "
             "the first beacon after recovery (OBC/EPS uptime and reboot reasons)."
         ),
-        filename=step_11_pipeline.OUTPUT_FILENAME,
+        filename=step_12_pipeline.OUTPUT_FILENAME,
         time_column="last_good_packet_at",
         has_packet_type=False,
-    ),
-    TableSpec(
-        key="satellite_telemetry",
-        step="Step 12 -- Collect Satellite Telemetry",
-        description=(
-            "Every beacon, GNSS sample and filesystem stats reading, one row "
-            "per onboard sample however many times it was received: when it "
-            "was taken (sampled_at), its source, how many times and when it "
-            "was received, and its decoded fields."
-        ),
-        filename=step_12_pipeline.OUTPUT_FILENAME,
-        time_column="sampled_at",
-        has_packet_type=True,
     ),
     TableSpec(
         key="tle_history",
@@ -438,7 +438,7 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
         step="Source step 3 -- Archive Geomagnetic Forecasts",
         description=(
             "Observed GFZ Kp since a month before launch, one row per 3-hour "
-            "interval: its start and Kp. Step 7 joins it onto each file."
+            "interval: its start and Kp. Step 8 joins it onto each file."
         ),
         filename=source_step_3_pipeline.KP_HISTORY_FILENAME,
         time_column="time",

@@ -492,7 +492,7 @@ def _tcmd_row(
     received_at: str = "2026-01-01T00:00:00",
     is_complete: bool = True,
 ) -> dict[str, Any]:
-    """One row of step 5's `reassembled_tcmd_responses.parquet` (just the
+    """One row of step 4's `reassembled_tcmd_responses.parquet` (just the
     columns `find_header_candidates` reads).
     """
     return {
@@ -594,7 +594,7 @@ def test_datetime_of_another_action_is_not_the_adcs_modified_timestamp() -> None
 
 
 def test_response_with_a_missing_frame_still_yields_surviving_fields() -> None:
-    # Step 5 fills a never-received frame with `?`s, which can land
+    # Step 4 fills a never-received frame with `?`s, which can land
     # mid-value -- here, partway through the sha256, taking the rest of the
     # JSON with it.
     text = (

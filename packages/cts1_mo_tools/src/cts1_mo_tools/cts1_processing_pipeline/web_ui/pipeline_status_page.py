@@ -214,19 +214,19 @@ def _counts_section(
                     ),
                 )
                 _freshness_row(
-                    "Latest satellite events run (step 4)",
+                    "Latest satellite events run (step 6)",
                     counts.latest_satellite_events_at,
                     source=(
-                        "Step 4 · satellite_events_from_beacons.parquet · "
+                        "Step 6 · satellite_events_from_beacons.parquet · "
                         "file last-written time (rewritten whole on every "
                         "run, so no per-row timestamp)"
                     ),
                 )
                 _freshness_row(
-                    "Latest TCMD response reassembly run (step 5)",
+                    "Latest TCMD response reassembly run (step 4)",
                     counts.latest_tcmd_responses_at,
                     source=(
-                        "Step 5 · reassembled_tcmd_responses.parquet · "
+                        "Step 4 · reassembled_tcmd_responses.parquet · "
                         "file last-written time (rewritten whole on every "
                         "run, so no per-row timestamp)"
                     ),

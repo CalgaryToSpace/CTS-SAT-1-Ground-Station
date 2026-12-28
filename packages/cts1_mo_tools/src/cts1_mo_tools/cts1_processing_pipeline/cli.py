@@ -68,23 +68,23 @@ from .step_0_list_observations import pipeline as step_0_list_observations
 from .step_1_download_and_demodulate import pipeline as step_1_download_and_demodulate
 from .step_2_deduplicate_packets import pipeline as step_2_deduplicate_packets
 from .step_3_decode_packets import pipeline as step_3_decode_packets
-from .step_4_detect_satellite_events import pipeline as step_4_detect_satellite_events
-from .step_5_reassemble_tcmd_responses import (
-    pipeline as step_5_reassemble_tcmd_responses,
+from .step_4_reassemble_tcmd_responses import (
+    pipeline as step_4_reassemble_tcmd_responses,
 )
-from .step_6_list_satellite_files import pipeline as step_6_list_satellite_files
-from .step_7_reassemble_downlinked_files import (
-    pipeline as step_7_reassemble_downlinked_files,
+from .step_5_collect_satellite_telemetry import (
+    pipeline as step_5_collect_satellite_telemetry,
 )
-from .step_8_extract_mpi_frames import pipeline as step_8_extract_mpi_frames
-from .step_9_clean_mpi_frames import pipeline as step_9_clean_mpi_frames
-from .step_10_summarize_mpi_collections import (
-    pipeline as step_10_summarize_mpi_collections,
+from .step_6_detect_satellite_events import pipeline as step_6_detect_satellite_events
+from .step_7_list_satellite_files import pipeline as step_7_list_satellite_files
+from .step_8_reassemble_downlinked_files import (
+    pipeline as step_8_reassemble_downlinked_files,
 )
-from .step_11_detect_tx_outages import pipeline as step_11_detect_tx_outages
-from .step_12_collect_satellite_telemetry import (
-    pipeline as step_12_collect_satellite_telemetry,
+from .step_9_extract_mpi_frames import pipeline as step_9_extract_mpi_frames
+from .step_10_clean_mpi_frames import pipeline as step_10_clean_mpi_frames
+from .step_11_summarize_mpi_collections import (
+    pipeline as step_11_summarize_mpi_collections,
 )
+from .step_12_detect_tx_outages import pipeline as step_12_detect_tx_outages
 
 DEFAULT_DATA_DIR = step_0_list_observations.DEFAULT_DATA_DIR
 
@@ -158,41 +158,49 @@ class Step3Args:
 
 @dataclass(frozen=True, slots=True)
 class Step4Args:
-    """Step 4: detect satellite events (reboots, uplinks) from beacon
-    counters into satellite_events_from_beacons."""
-
-
-@dataclass(frozen=True, slots=True)
-class Step5Args:
-    """Step 5: reassemble multi-packet telecommand responses from
+    """Step 4: reassemble multi-packet telecommand responses from
     everything_decoded into reassembled_tcmd_responses."""
 
 
 @dataclass(frozen=True, slots=True)
+class Step5Args:
+    """Step 5: collect the beacons and GNSS samples in everything_decoded and
+    the filesystem stats in reassembled_tcmd_responses into
+    satellite_telemetry, each onboard sample once however many times it was
+    received."""
+
+
+@dataclass(frozen=True, slots=True)
 class Step6Args:
-    """Step 6: list every file known to be on the satellite, from the
+    """Step 6: detect satellite events (reboots, uplinks) from beacon
+    counters into satellite_events_from_beacons."""
+
+
+@dataclass(frozen=True, slots=True)
+class Step7Args:
+    """Step 7: list every file known to be on the satellite, from the
     directory listings, downlink headers, file maps and MPI analyses in
     reassembled_tcmd_responses, into satellite_files."""
 
 
 @dataclass(frozen=True, slots=True)
-class Step7Args:
-    """Step 7: tie every bulk downlink chunk to its file (by the downlink
+class Step8Args:
+    """Step 8: tie every bulk downlink chunk to its file (by the downlink
     headers and the beacons' path hash) into bulk_chunk_attributions, and
     reassemble each file into file_downlink_time_periods and
     downlinked_files."""
 
 
 @dataclass(frozen=True, slots=True)
-class Step8Args:
-    """Step 8: extract MPI telemetry frames, with interpolated collection
+class Step9Args:
+    """Step 9: extract MPI telemetry frames, with interpolated collection
     times, from bulk file downlinks in everything_decoded (each file's
     chunks as bulk_chunk_attributions ties them) into mpi_frames."""
 
 
 @dataclass(frozen=True, slots=True)
-class Step9Args:
-    """Step 9: clean mpi_frames' pixels as simple_sat_ops' MPI viewer does
+class Step10Args:
+    """Step 10: clean mpi_frames' pixels as simple_sat_ops' MPI viewer does
     (each cleaning step's result a column, plus one for its night reference
     cleaning, one for that against a fixed calibration, and one of raw counts
     with the re-zeroing undone (levels restored)) into
@@ -200,28 +208,20 @@ class Step9Args:
 
 
 @dataclass(frozen=True, slots=True)
-class Step10Args:
-    """Step 10: collect every analyze_mpi_data response from
+class Step11Args:
+    """Step 11: collect every analyze_mpi_data response from
     reassembled_tcmd_responses into mpi_analyses, and summarize mpi_frames
     per MPI collection (merged with those analyses, placed in orbit from
-    tle_history, and summarized from everything_decoded's beacons) into
+    tle_history, and summarized from satellite_telemetry's beacons) into
     mpi_collections."""
 
 
 @dataclass(frozen=True, slots=True)
-class Step11Args:
-    """Step 11: find the times the satellite stopped transmitting, from
+class Step12Args:
+    """Step 12: find the times the satellite stopped transmitting, from
     reliable stations missing passes in raw_observations/raw_packets (with
     the first beacon after each recovery from everything_decoded), into
     tx_outages."""
-
-
-@dataclass(frozen=True, slots=True)
-class Step12Args:
-    """Step 12: collect the beacons and GNSS samples in everything_decoded and
-    the filesystem stats in reassembled_tcmd_responses into
-    satellite_telemetry, each onboard sample once however many times it was
-    received."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,7 +254,7 @@ class ParquetStepsArgs:
     """Run every parquet-in-parquet-out step (2-12) once, in order --
     e.g. to regenerate their outputs after changing one of them. Unlike the
     daemon, this doesn't list, download or fetch anything (steps 0 and 1,
-    and the source steps): step 10 uses whatever tle_history is already in
+    and the source steps): step 11 uses whatever tle_history is already in
     --data-dir."""
 
 
@@ -355,15 +355,15 @@ _DATA_DIR_ONLY_STEPS: dict[
 ] = {
     Step2Args: ("step_2", step_2_deduplicate_packets.run),
     Step3Args: ("step_3", step_3_decode_packets.run),
-    Step4Args: ("step_4", step_4_detect_satellite_events.run),
-    Step5Args: ("step_5", step_5_reassemble_tcmd_responses.run),
-    Step6Args: ("step_6", step_6_list_satellite_files.run),
-    Step7Args: ("step_7", step_7_reassemble_downlinked_files.run),
-    Step8Args: ("step_8", step_8_extract_mpi_frames.run),
-    Step9Args: ("step_9", step_9_clean_mpi_frames.run),
-    Step10Args: ("step_10", step_10_summarize_mpi_collections.run),
-    Step11Args: ("step_11", step_11_detect_tx_outages.run),
-    Step12Args: ("step_12", step_12_collect_satellite_telemetry.run),
+    Step4Args: ("step_4", step_4_reassemble_tcmd_responses.run),
+    Step5Args: ("step_5", step_5_collect_satellite_telemetry.run),
+    Step6Args: ("step_6", step_6_detect_satellite_events.run),
+    Step7Args: ("step_7", step_7_list_satellite_files.run),
+    Step8Args: ("step_8", step_8_reassemble_downlinked_files.run),
+    Step9Args: ("step_9", step_9_extract_mpi_frames.run),
+    Step10Args: ("step_10", step_10_clean_mpi_frames.run),
+    Step11Args: ("step_11", step_11_summarize_mpi_collections.run),
+    Step12Args: ("step_12", step_12_detect_tx_outages.run),
 }
 
 

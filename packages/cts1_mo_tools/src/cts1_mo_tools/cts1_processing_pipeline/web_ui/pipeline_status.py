@@ -1,8 +1,8 @@
 """Loading + shaping pipeline-health data for the web UI's Pipeline Status
 page: row counts and freshness timestamps at every stage (step 1's raw
 SatNOGS observations/packets/decoder runs, step 2's deduplicated distinct
-packets, step 3's fully decoded packets, step 4's detected satellite
-events, step 5's reassembled telecommand responses), plus a per-decoder-tool scoreboard.
+packets, step 3's fully decoded packets, step 6's detected satellite
+events, step 4's reassembled telecommand responses), plus a per-decoder-tool scoreboard.
 
 Pure data layer: no NiceGUI/rendering concerns live here, just polars -- see
 `data.py` for the analogous loader over step 3's final
@@ -54,11 +54,11 @@ from cts1_mo_tools.cts1_processing_pipeline.step_2_deduplicate_packets import (
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_4_detect_satellite_events import (
+from cts1_mo_tools.cts1_processing_pipeline.step_4_reassemble_tcmd_responses import (
     pipeline as step_4_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses import (
-    pipeline as step_5_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_6_detect_satellite_events import (
+    pipeline as step_6_pipeline,
 )
 
 from .data import newest_rows
@@ -79,8 +79,8 @@ RAW_PACKETS_FILENAME = f"{step_1_db.RAW_PACKETS_TABLE}.parquet"
 DECODER_RUNS_FILENAME = f"{step_1_db.DECODER_RUNS_TABLE}.parquet"
 DISTINCT_PACKETS_FILENAME = step_2_pipeline.OUTPUT_FILENAME
 DECODED_PACKETS_FILENAME = step_3_pipeline.OUTPUT_FILENAME
-SATELLITE_EVENTS_FILENAME = step_4_pipeline.OUTPUT_FILENAME
-TCMD_RESPONSES_FILENAME = step_5_pipeline.OUTPUT_FILENAME
+SATELLITE_EVENTS_FILENAME = step_6_pipeline.OUTPUT_FILENAME
+TCMD_RESPONSES_FILENAME = step_4_pipeline.OUTPUT_FILENAME
 
 
 def _scan(path: Path) -> pl.LazyFrame | None:

@@ -73,6 +73,9 @@ class ChartSpec:
         return column
 
 
+# Series with at most this many points get bigger dots.
+_SPARSE_POINTS = 50
+
 # `channel_states_option` marks: a saturated green for "on", drawn taller than
 # the faint grey "off" marks, so the "on" spans stand out sharply.
 _CHANNEL_ON_COLOR = "#15A34A"
@@ -132,6 +135,8 @@ BEACON_CHART_GROUPS: list[tuple[str, list[ChartSpec]]] = [
                 unit="MHz",
             ),
             ChartSpec("Reboot Reason", ["reboot_reason"], categorical=True),
+            # Not in beacons: see `data.load_filesystem_stats`.
+            ChartSpec("Filesystem Used", ["fs_used_percent"], unit="%"),
             ChartSpec("Filesystem Mounted", ["is_fs_mounted"], categorical=True),
             ChartSpec(
                 "Bulk Downlink File (SHA256 of Path, First 3 Bytes)",
@@ -497,7 +502,8 @@ def chart_option(spec: ChartSpec, df: pl.DataFrame) -> dict[str, Any] | None:
                 "yAxisIndex": 1 if column in spec.right_axis_columns else 0,
                 "type": "line",
                 "showSymbol": True,
-                "symbolSize": 2,
+                # A lone 2 px dot is all but invisible.
+                "symbolSize": 6 if len(data) <= _SPARSE_POINTS else 2,
                 "lineStyle": {"width": 1},
                 "connectNulls": False,
                 "data": data,

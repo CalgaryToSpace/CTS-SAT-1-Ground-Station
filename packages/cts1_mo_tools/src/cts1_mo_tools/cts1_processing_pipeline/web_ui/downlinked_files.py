@@ -1,5 +1,5 @@
-"""Loading step 7's `downlinked_files` -- every file on the satellite, and
-what's been reassembled of it from bulk downlinks -- and step 6's mentions,
+"""Loading step 8's `downlinked_files` -- every file on the satellite, and
+what's been reassembled of it from bulk downlinks -- and step 7's mentions,
 for the web UI's Satellite Files and Image Gallery pages; and serving a
 reassembled file's bytes and preview image over HTTP.
 
@@ -70,11 +70,11 @@ from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import (
 from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
     pipeline as source_step_1_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_6_list_satellite_files import (
-    pipeline as step_6_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_7_reassemble_downlinked_files import (
+from cts1_mo_tools.cts1_processing_pipeline.step_7_list_satellite_files import (
     pipeline as step_7_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.step_8_reassemble_downlinked_files import (
+    pipeline as step_8_pipeline,
 )
 
 from .mpi_collections import time_sync_sources_text
@@ -110,19 +110,19 @@ GALLERY_LIGHTING = {
 
 
 def _files_path(data_dir: Path) -> Path:
-    return data_dir / step_7_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
+    return data_dir / step_8_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
 
 
 def load_downlinked_files(data_dir: Path) -> pl.DataFrame:
     """Every file -- reassembled, or known of but never downlinked --
-    newest downlink first, without its bytes; empty if step 7 hasn't run
+    newest downlink first, without its bytes; empty if step 8 hasn't run
     yet.
     """
     path = _files_path(data_dir)
     if not path.exists():
         return pl.DataFrame()
     files = pl.scan_parquet(path).drop(_BULKY_COLUMNS).collect()
-    # Until step 7 next runs after a deploy.
+    # Until step 8 next runs after a deploy.
     if "file_timestamp" not in files.columns:
         files = files.with_columns(
             file_timestamp=pl.lit(None, pl.Datetime("us", "UTC"))
@@ -280,7 +280,7 @@ def sort_gallery_images(
 
 def load_file_mentions(data_dir: Path, file_path: str) -> pl.DataFrame:
     """Every response that named `file_path`, newest first."""
-    path = data_dir / step_6_pipeline.MENTIONS_OUTPUT_FILENAME
+    path = data_dir / step_7_pipeline.MENTIONS_OUTPUT_FILENAME
     if not path.exists():
         return pl.DataFrame()
     return (
@@ -293,7 +293,7 @@ def load_file_mentions(data_dir: Path, file_path: str) -> pl.DataFrame:
 
 def load_file_downlink_time_periods(data_dir: Path, file_key: str) -> pl.DataFrame:
     """Every downlink of the file `file_key`, newest first."""
-    path = data_dir / step_7_pipeline.DOWNLINK_TIME_PERIODS_OUTPUT_FILENAME
+    path = data_dir / step_8_pipeline.DOWNLINK_TIME_PERIODS_OUTPUT_FILENAME
     if not path.exists():
         return pl.DataFrame()
     return (
@@ -336,7 +336,7 @@ def load_downlinked_file(data_dir: Path, file_key: str) -> DownlinkedFile | None
             total_chunks=row["chunk_count"],
             unique_offsets=0,
             offsets=(),
-            segments=step_7_pipeline.decode_segments(row["segments"]),
+            segments=step_8_pipeline.decode_segments(row["segments"]),
             data=data,
             span_bytes=len(data),
             policy=DEFAULT_CONFLICT_POLICY,
@@ -589,7 +589,7 @@ def register_downlinked_file_routes(app: FastAPI, data_dir: Path) -> None:
     def _load(key: str, columns: list[str]) -> dict[str, Any]:
         path = _files_path(data_dir)
         if not path.exists():
-            raise HTTPException(status_code=404, detail="Run step_7 first.")
+            raise HTTPException(status_code=404, detail="Run step_8 first.")
         rows = (
             pl.scan_parquet(path)
             .filter((pl.col("file_key") == key) & pl.col("data").is_not_null())

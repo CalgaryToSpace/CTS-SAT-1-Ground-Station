@@ -17,7 +17,6 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.collection_timeline import (
 )
 
 _COLLECTED = datetime(2026, 8, 9, 6, 0, tzinfo=UTC)
-_RECEIVED = datetime(2026, 8, 10, 12, 0, tzinfo=UTC)
 _LAUNCHED_AT = datetime(2026, 5, 3, 6, 59, tzinfo=UTC)
 
 
@@ -45,36 +44,36 @@ def _ms(at: datetime) -> int:
 def _write_inputs(data_dir: Path) -> None:
     pl.DataFrame(
         {
+            "source": [
+                "beacon",
+                "beacon",
+                "beacon",  # Never-synced clock.
+                "beacon",  # Stale pre-launch time, before first sync.
+                "gnss",
+                "gnss",  # Bad log CRC.
+                "filesystem_stats",
+            ],
             "packet_type": [
                 "BEACON_BASIC",
-                "BEACON_BASIC",  # Downlinked twice.
                 "BEACON_EXTENDED",
-                "BEACON_BASIC",  # Never-synced clock.
-                "BEACON_BASIC",  # Stale pre-launch time, before first sync.
-                "BEACON_BASIC",  # Bad CRC.
+                "BEACON_BASIC",
+                "BEACON_BASIC",
                 "GNSS_BESTXYZB_SAMPLE",
-                "GNSS_BESTXYZB_SAMPLE",  # Same sample, another ring dump.
-                "LOG_MESSAGE",
+                "GNSS_BESTXYZB_SAMPLE",
+                "TCMD_RESPONSE",
             ],
-            "received_at": [_RECEIVED + timedelta(minutes=i) for i in range(9)],
-            "csp_crc_valid": [True, True, True, True, True, False, True, True, True],
-            "unix_epoch_time_ms": [
-                _ms(_COLLECTED),
-                _ms(_COLLECTED),
-                _ms(_COLLECTED + timedelta(seconds=10)),
-                123_456,
-                _ms(_LAUNCHED_AT - timedelta(days=30)),
-                _ms(_COLLECTED + timedelta(hours=1)),
+            "sampled_at": [
+                _COLLECTED,
+                _COLLECTED + timedelta(seconds=10),
                 None,
-                None,
-                None,
+                _LAUNCHED_AT - timedelta(days=30),
+                datetime(2026, 8, 9, 5, 0, 0, 500_000, tzinfo=UTC),
+                _COLLECTED,
+                _COLLECTED,
             ],
-            "gnss_crc_valid": [None] * 6 + [True, True, None],
-            "gnss_solution_utc_time": [None] * 6
-            + ["2026-08-09T05:00:00.500+00:00"] * 2
-            + [None],
+            "gnss_crc_valid": [None] * 4 + [True, False, None],
         }
-    ).write_parquet(data_dir / "everything_decoded.parquet")
+    ).write_parquet(data_dir / "satellite_telemetry.parquet")
     pl.DataFrame(
         {
             "collected_at": [

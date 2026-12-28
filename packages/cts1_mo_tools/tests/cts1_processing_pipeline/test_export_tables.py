@@ -16,7 +16,7 @@ _TYPED = TableSpec(
     has_packet_type=True,
     lineage_columns=("sources",),
 )
-_PLAIN = TableSpec("plain", "Step 4", "", "plain.parquet", None, has_packet_type=False)
+_PLAIN = TableSpec("plain", "Step 6", "", "plain.parquet", None, has_packet_type=False)
 
 
 def test_non_null_columns_by_packet_type(tmp_path: Path) -> None:

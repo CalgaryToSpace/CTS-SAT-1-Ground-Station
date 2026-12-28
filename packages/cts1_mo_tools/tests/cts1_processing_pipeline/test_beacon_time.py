@@ -22,6 +22,7 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.data import (
     latest_local_max_pending_tcmd_count,
     load_attitude_window,
     load_beacon_window,
+    load_filesystem_stats,
     thin_rows,
     v5plus_receive_delay_vs_time_since_sync,
 )
@@ -34,7 +35,7 @@ def _ms(dt: datetime) -> int:
 
 
 def _write(tmp_path: Path, rows: list[dict[str, object]]) -> Path:
-    path = tmp_path / "everything_decoded.parquet"
+    path = tmp_path / "satellite_telemetry.parquet"
     pl.DataFrame(rows).write_parquet(path)
     return path
 
@@ -47,15 +48,14 @@ def _beacon(  # noqa: PLR0913
     packet_type: str = "BEACON_EXTENDED_V5PLUS",
     is_stored_beacon: bool | None = False,
     pending: int = 0,
-    csp_crc_valid: bool = True,
 ) -> dict[str, object]:
     return {
         "name": name,
         "packet_type": packet_type,
-        "received_at": received_at,
-        "unix_epoch_time_ms": 0 if beacon_time is None else _ms(beacon_time),
+        "source": "beacon",
+        "first_received_at": received_at,
+        "sampled_at": beacon_time,
         "is_stored_beacon": is_stored_beacon,
-        "csp_crc_valid": csp_crc_valid,
         "pending_queued_tcmd_count": pending,
         **dict.fromkeys(ATTITUDE_COLUMNS, 1.0),
         **dict.fromkeys(ATTITUDE_MODE_COLUMNS, "1 - MEMS rate sensing"),
@@ -90,7 +90,7 @@ def test_window_uses_onboard_clock_and_includes_stored_beacons(
                 received_at=_NOW,
                 is_stored_beacon=True,
             ),
-            # Not time-synced yet (epoch 0): can't be placed in time.
+            # Not time-synced yet: can't be placed in time.
             _beacon("unsynced", beacon_time=None, received_at=_NOW),
             # Clock glitch far in the future.
             _beacon(
@@ -179,6 +179,25 @@ def test_local_max_pending_reports_onboard_time(tmp_path: Path) -> None:
     assert latest_local_max_pending_tcmd_count(path) == (5, peak_time)
 
 
+def test_filesystem_usage_is_charted_from_its_own_rows(tmp_path: Path) -> None:
+    path = tmp_path / "satellite_telemetry.parquet"
+    pl.DataFrame(
+        {
+            "sampled_at": [_NOW - timedelta(hours=h) for h in (1, 2, 3, 30)],
+            "source": ["filesystem_stats", "beacon", *["filesystem_stats"] * 2],
+            "fs_used_percent": [81.74, None, 80.0, 1.66],
+        }
+    ).write_parquet(path)
+    stats = load_filesystem_stats(path, since=_NOW - timedelta(hours=24))
+    specs = {spec.title: spec for _, group in BEACON_CHART_GROUPS for spec in group}
+    option = chart_option(specs["Filesystem Used"], stats)
+    assert option is not None
+    assert option["series"][0]["data"] == [
+        [_ms(_NOW - timedelta(hours=3)), 80.0],
+        [_ms(_NOW - timedelta(hours=1)), 81.74],
+    ]
+
+
 def test_v5_fields_charted() -> None:
     specs = {spec.title: spec for _, group in BEACON_CHART_GROUPS for spec in group}
     df = pl.DataFrame(
@@ -226,64 +245,6 @@ def test_every_v5_field_has_a_chart() -> None:
         "is_stored_beacon",
     }
     assert v5_fields <= charted
-
-
-def test_window_dedupes_by_onboard_time_preferring_live_copy(tmp_path: Path) -> None:
-    t = _NOW - timedelta(hours=1)
-    path = _write(
-        tmp_path,
-        [
-            # Replayed copy received first (e.g. a later pass got the live one
-            # backfilled from another station's slower upload).
-            _beacon(
-                "stored_copy",
-                beacon_time=t,
-                received_at=_NOW - timedelta(minutes=5),
-                is_stored_beacon=True,
-            ),
-            _beacon("live_copy", beacon_time=t, received_at=_NOW),
-            _beacon(
-                "other",
-                beacon_time=t + timedelta(seconds=9),
-                received_at=_NOW,
-            ),
-        ],
-    )
-    df = load_beacon_window(path, since=_NOW - timedelta(hours=2))
-    assert df["name"].to_list() == ["live_copy", "other"]
-
-    frames = load_attitude_window(path, since=_NOW - timedelta(hours=2))
-    assert frames.height == 2
-
-
-def test_dedupe_prefers_crc_valid_copy(tmp_path: Path) -> None:
-    t = _NOW - timedelta(hours=1)
-    path = _write(
-        tmp_path,
-        [
-            _beacon(
-                "live_bad_crc", beacon_time=t, received_at=_NOW, csp_crc_valid=False
-            ),
-            _beacon(
-                "stored_ok", beacon_time=t, received_at=_NOW, is_stored_beacon=True
-            ),
-        ],
-    )
-    df = load_beacon_window(path, since=_NOW - timedelta(hours=2))
-    assert df["name"].to_list() == ["stored_ok"]
-
-
-def test_dedupe_prefers_earliest_received_among_equals(tmp_path: Path) -> None:
-    t = _NOW - timedelta(hours=1)
-    path = _write(
-        tmp_path,
-        [
-            _beacon("later", beacon_time=t, received_at=_NOW),
-            _beacon("earlier", beacon_time=t, received_at=_NOW - timedelta(minutes=1)),
-        ],
-    )
-    df = load_beacon_window(path, since=_NOW - timedelta(hours=2))
-    assert df["name"].to_list() == ["earlier"]
 
 
 def _with_message(row: dict[str, object], message: str | None) -> dict[str, object]:

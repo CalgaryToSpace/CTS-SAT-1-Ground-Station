@@ -73,15 +73,15 @@ from .step_0_list_observations import pipeline as step_0_pipeline
 from .step_1_download_and_demodulate import pipeline as step_1_pipeline
 from .step_2_deduplicate_packets import pipeline as step_2_pipeline
 from .step_3_decode_packets import pipeline as step_3_pipeline
-from .step_4_detect_satellite_events import pipeline as step_4_pipeline
-from .step_5_reassemble_tcmd_responses import pipeline as step_5_pipeline
-from .step_6_list_satellite_files import pipeline as step_6_pipeline
-from .step_7_reassemble_downlinked_files import pipeline as step_7_pipeline
-from .step_8_extract_mpi_frames import pipeline as step_8_pipeline
-from .step_9_clean_mpi_frames import pipeline as step_9_pipeline
-from .step_10_summarize_mpi_collections import pipeline as step_10_pipeline
-from .step_11_detect_tx_outages import pipeline as step_11_pipeline
-from .step_12_collect_satellite_telemetry import pipeline as step_12_pipeline
+from .step_4_reassemble_tcmd_responses import pipeline as step_4_pipeline
+from .step_5_collect_satellite_telemetry import pipeline as step_5_pipeline
+from .step_6_detect_satellite_events import pipeline as step_6_pipeline
+from .step_7_list_satellite_files import pipeline as step_7_pipeline
+from .step_8_reassemble_downlinked_files import pipeline as step_8_pipeline
+from .step_9_extract_mpi_frames import pipeline as step_9_pipeline
+from .step_10_clean_mpi_frames import pipeline as step_10_pipeline
+from .step_11_summarize_mpi_collections import pipeline as step_11_pipeline
+from .step_12_detect_tx_outages import pipeline as step_12_pipeline
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -100,15 +100,15 @@ STEP_NAMES = {
     "step_1": "download and demodulate",
     "step_2": "deduplicate packets",
     "step_3": "decode packets",
-    "step_4": "detect satellite events",
-    "step_5": "reassemble telecommand responses",
-    "step_6": "list satellite files",
-    "step_7": "reassemble downlinked files",
-    "step_8": "extract MPI frames",
-    "step_9": "clean MPI frames",
-    "step_10": "summarize MPI collections",
-    "step_11": "detect TX outages",
-    "step_12": "collect satellite telemetry",
+    "step_4": "reassemble telecommand responses",
+    "step_5": "collect satellite telemetry",
+    "step_6": "detect satellite events",
+    "step_7": "list satellite files",
+    "step_8": "reassemble downlinked files",
+    "step_9": "extract MPI frames",
+    "step_10": "clean MPI frames",
+    "step_11": "summarize MPI collections",
+    "step_12": "detect TX outages",
 }
 
 # How often the sleep between requeries wakes up to check for a trigger
@@ -202,7 +202,7 @@ def run_all_steps(  # noqa: PLR0913
 
     # The source steps first: they fetch outside data (each only as often as
     # it changes) that steps and the web UI read, and depend on nothing --
-    # source step 1's TLE history is what step 10 places collections by.
+    # source step 1's TLE history is what step 11 places collections by.
     announce("source_step_1")
     source_step_1_pipeline.run(norad_id=norad_id, data_dir=data_dir)
     # Source step 2 (the SatNOGS schedule, for planning downlinks and for
@@ -210,7 +210,7 @@ def run_all_steps(  # noqa: PLR0913
     announce("source_step_2")
     source_step_2_pipeline.run(norad_id=norad_id, data_dir=data_dir)
     # Source step 3 (GFZ's Kp/Hpo forecasts, for the Space Weather page, and
-    # the Kp history step 7 joins onto files).
+    # the Kp history step 8 joins onto files).
     announce("source_step_3")
     source_step_3_pipeline.run(data_dir=data_dir)
     announce("step_0")
@@ -233,13 +233,11 @@ def run_all_steps(  # noqa: PLR0913
     step_2_pipeline.run(data_dir=data_dir, incremental=incremental)
     announce("step_3")
     step_3_pipeline.run(data_dir=data_dir, incremental=incremental)
+    # Every step only reads the outputs of steps before it (and the source
+    # steps), so they run in order, one at a time to keep the daemon
+    # single-threaded.
     announce("step_4")
     step_4_pipeline.run(data_dir=data_dir)
-    # Steps 4 and 5 both only read step 3's output, step 6 step 5's, step 7
-    # steps 3 and 6's, step 8 steps 3 and 7's, step 9 step 8's, step 10
-    # steps 3, 5 and 8's and source step 1's, step 11 steps 1 and 3's, and
-    # step 12 steps 3 and 5's: each runs after what it reads, one at a time
-    # to keep the daemon single-threaded.
     announce("step_5")
     step_5_pipeline.run(data_dir=data_dir)
     announce("step_6")

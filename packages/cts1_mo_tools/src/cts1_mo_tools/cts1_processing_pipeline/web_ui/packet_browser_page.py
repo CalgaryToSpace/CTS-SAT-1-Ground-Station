@@ -271,7 +271,7 @@ def _filters_section(
                 "back together (missing parts shown as '?'). Off: one row "
                 "per raw TCMD_RESPONSE packet."
                 if reassembly_available
-                else "Step 5 hasn't produced reassembled_tcmd_responses yet "
+                else "Step 4 hasn't produced reassembled_tcmd_responses yet "
                 "-- showing raw TCMD_RESPONSE packets."
             )
             reassemble_switch.set_enabled(reassembly_available)

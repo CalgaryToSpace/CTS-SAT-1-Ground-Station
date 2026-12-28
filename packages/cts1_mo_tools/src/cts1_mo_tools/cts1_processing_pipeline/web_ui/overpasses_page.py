@@ -31,8 +31,8 @@ import polars as pl
 from loguru import logger
 from nicegui import app, events, run, ui
 
-from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
-    pipeline as step_3_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_5_collect_satellite_telemetry import (
+    pipeline as step_5_pipeline,
 )
 from cts1_mo_tools.time_str import age_str, duration_str
 
@@ -712,7 +712,7 @@ def _fetch_and_predict(  # noqa: PLR0913
     """
     tle = overpasses.load_latest_tle(data_dir, norad_id)
     passes = overpasses.cached_overpasses(tle, station, start, end)
-    tcmds = _tcmds_per_pass(data_dir / step_3_pipeline.OUTPUT_FILENAME, passes)
+    tcmds = _tcmds_per_pass(data_dir / step_5_pipeline.OUTPUT_FILENAME, passes)
     shown = [
         (p, t)
         for p, t in zip(passes, tcmds, strict=True)

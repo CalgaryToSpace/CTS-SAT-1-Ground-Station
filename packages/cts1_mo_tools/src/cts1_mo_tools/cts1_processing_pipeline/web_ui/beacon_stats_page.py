@@ -19,10 +19,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path  # noqa: TC003 -- tyro needs this at runtime elsewhere
 from typing import TYPE_CHECKING, Any
 
+import polars as pl
 from nicegui import run, ui
 
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.step_5_collect_satellite_telemetry import (
+    pipeline as step_5_pipeline,
 )
 from cts1_mo_tools.time_str import age_str, duration_str
 
@@ -54,7 +58,6 @@ from .overpasses_page import (
 )
 
 if TYPE_CHECKING:
-    import polars as pl
     from nicegui import events
 
     from .charts import ChartSpec
@@ -155,7 +158,7 @@ def _load_recent_passes(data_dir: Path) -> _Prediction | str:
 
 def _load_live_data(data_dir: Path) -> _LiveData:
     """Blocking -- run it via `run.io_bound`."""
-    path = data_dir / step_3_pipeline.OUTPUT_FILENAME
+    path = data_dir / step_5_pipeline.OUTPUT_FILENAME
     latest = beacon_data.latest_beacons(path, n=1)
     friendly_message = (
         None
@@ -461,9 +464,12 @@ def _render_chart_group(title: str, options: list[dict[str, Any]]) -> None:
 
 
 def _chart_groups(
-    path: Path, *, since: datetime | None, until: datetime | None = None
+    data_dir: Path, *, since: datetime | None, until: datetime | None = None
 ) -> None:
-    all_beacons = beacon_data.load_beacon_window(path, since=since, until=until)
+    telemetry_path = data_dir / step_5_pipeline.OUTPUT_FILENAME
+    all_beacons = beacon_data.load_beacon_window(
+        telemetry_path, since=since, until=until
+    )
     beacons = beacon_data.thin_rows(all_beacons, MAX_CHART_BEACONS)
     if beacons.height < all_beacons.height:
         ui.label(
@@ -472,7 +478,10 @@ def _chart_groups(
             "be missing. Pick a shorter window to see every beacon."
         ).classes("text-warning")
     packet_counts = beacon_data.load_packet_counts_per_window(
-        path, since=since, until=until, every=PACKET_COUNT_WINDOW
+        data_dir / step_3_pipeline.OUTPUT_FILENAME,
+        since=since,
+        until=until,
+        every=PACKET_COUNT_WINDOW,
     )
 
     power_channels = [
@@ -485,8 +494,16 @@ def _chart_groups(
     ]
     _render_chart_group("Power Channels", power_channels)
 
+    # Their own rows: each chart only plots the rows with a value.
+    charted = pl.concat(
+        [
+            beacons,
+            beacon_data.load_filesystem_stats(telemetry_path, since=since, until=until),
+        ],
+        how="diagonal",
+    )
     for title, specs in BEACON_CHART_GROUPS:
-        _render_chart_group(title, _chart_options(specs, beacons))
+        _render_chart_group(title, _chart_options(specs, charted))
 
     # Right after the loop, so it sits with the ADCS groups that end it.
     adcs_errors = channel_states_option(
@@ -547,7 +564,7 @@ def _window_label_for_hours(hours: float) -> str:
 
 
 def build_beacon_stats_page(data_dir: Path, hours: float) -> None:
-    parquet_path = data_dir / step_3_pipeline.OUTPUT_FILENAME
+    telemetry_path = data_dir / step_5_pipeline.OUTPUT_FILENAME
     state: dict[str, Any] = {
         "window": _window_label_for_hours(hours),
         "hours": hours,
@@ -564,8 +581,8 @@ def build_beacon_stats_page(data_dir: Path, hours: float) -> None:
     def live_status(live: _LiveData) -> None:
         if live.latest.is_empty():
             ui.label(
-                f"No beacon packets found at {parquet_path}. Run the "
-                "pipeline (step_1, step_2, step_3) first."
+                f"No beacon packets found at {telemetry_path}. Run the "
+                "pipeline (steps 0-5) first."
             ).classes("text-lg text-warning")
             return
         _latest_beacon_card(live.latest, live.friendly_message)
@@ -576,7 +593,7 @@ def build_beacon_stats_page(data_dir: Path, hours: float) -> None:
     @ui.refreshable
     def chart_section() -> None:
         since, until = _chart_bounds(state)
-        _chart_groups(parquet_path, since=since, until=until)
+        _chart_groups(data_dir, since=since, until=until)
 
     def _on_window_change(label: str) -> None:
         if label == CUSTOM_WINDOW:
@@ -633,7 +650,7 @@ def build_beacon_stats_page(data_dir: Path, hours: float) -> None:
         # place, so the 30s refresh doesn't remount WebGL, reset the user's
         # camera, or interrupt playback.
         attitude_player = AttitudePlayer(
-            parquet_path,
+            telemetry_path,
             WINDOW_CHOICES,
             "Last 24h",
             lambda t: f"{t:%Y-%m-%d %H:%M:%S} UTC ({age_str(t)})",

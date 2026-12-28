@@ -102,14 +102,14 @@ from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import ByteStatus
 from cts1_mo_tools.cts1_processing_pipeline.source_step_2_fetch_satnogs_schedule import (  # noqa: E501
     pipeline as source_step_2_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses import (
-    pipeline as step_5_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_4_reassemble_tcmd_responses import (
+    pipeline as step_4_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_6_list_satellite_files import (
-    pipeline as step_6_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_7_reassemble_downlinked_files import (
+from cts1_mo_tools.cts1_processing_pipeline.step_7_list_satellite_files import (
     pipeline as step_7_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.step_8_reassemble_downlinked_files import (
+    pipeline as step_8_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import coastline
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.station_scores import STEP_SEC
@@ -842,7 +842,7 @@ def _downlinked_before_made(
     if not telecommand.startswith(prefix) or (at := _run_time(command)) is None:
         return ""
     name = telecommand.removeprefix(prefix).rstrip(")").split(";", 1)[0]
-    path = step_6_pipeline.normalize_path(name)
+    path = step_7_pipeline.normalize_path(name)
     made = made_at.get(path) if path else None
     if made is None or at >= made:
         return ""
@@ -1190,17 +1190,17 @@ _INCOMPLETE_FILES_SCHEMA: Final = {
 
 
 def load_incomplete_files(data_dir: Path) -> pl.DataFrame:
-    """Step 7's files not yet fully downlinked -- partly, or (if the
+    """Step 8's files not yet fully downlinked -- partly, or (if the
     satellite has told their size) not at all -- leaving out ones most
     likely deleted since, and camera .img files with a .jpg of them (that one's
     smaller); most recently downlinked first.
     """
-    path = data_dir / step_7_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
+    path = data_dir / step_8_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
     if not path.exists():
         return pl.DataFrame(schema=_INCOMPLETE_FILES_SCHEMA)
     files = pl.read_parquet(path, columns=list(_INCOMPLETE_FILES_SCHEMA))
     kept = pl.col("listing_status").ne_missing(
-        step_6_pipeline.ListingStatus.NOT_IN_LATEST_LISTING
+        step_7_pipeline.ListingStatus.NOT_IN_LATEST_LISTING
     )
     stem = pl.col("file_path").str.replace(r"\.[^./]*$", "")
     jpg_stems = files.filter(kept, pl.col("file_path").str.ends_with(".jpg")).select(
@@ -1240,12 +1240,12 @@ def load_planned_files(
 ) -> pl.DataFrame:
     """Files the plan's MPI recordings and camera captures (`commands`, as
     `PlanOpsStore.list_commands` gives them) make -- only those made in the
-    `PLANNED_FILE_MAX_AGE` before `now`, if given -- that step 7 doesn't know
+    `PLANNED_FILE_MAX_AGE` before `now`, if given -- that step 8 doesn't know
     of yet; as `load_incomplete_files` gives files. A capture's .jpg is sized
     by its mode (`PLANNED_JPG_BYTES`), any other like the median known file of
     the same extension.
     """
-    path = data_dir / step_7_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
+    path = data_dir / step_8_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
     known = (
         pl.read_parquet(path, columns=["file_path", "file_size", "byte_length"])
         if path.exists()
@@ -1269,7 +1269,7 @@ def load_planned_files(
     for c in commands:
         name = mpi_ops.filename_arg(c["telecommand"])
         at = c["tsexec_start"] or c["uplink_aos"]  # "" = as soon as uplinked.
-        if name is None or (path_ := step_6_pipeline.normalize_path(name)) is None:
+        if name is None or (path_ := step_7_pipeline.normalize_path(name)) is None:
             continue
         if path_ not in seen and (
             now is None
@@ -1321,7 +1321,7 @@ def file_made_times(commands: Iterable[dict[str, Any]]) -> dict[str, datetime]:
     made: dict[str, datetime] = {}
     for t, cmd in timed:
         name = mpi_ops.filename_arg(cmd)
-        if name is None or (path := step_6_pipeline.normalize_path(name)) is None:
+        if name is None or (path := step_7_pipeline.normalize_path(name)) is None:
             continue
         done = (
             t + timedelta(seconds=CAMERA_CAPTURE_SEC)
@@ -1358,7 +1358,7 @@ def downlink_ranges(
 
 def missing_chunk_targets(files: pl.DataFrame, chunk_bytes: int) -> list[str]:
     """Bulk downlink targets ("<path>;<start>;<length>") covering each
-    (partly downlinked) file's missing bytes, from step 7's
+    (partly downlinked) file's missing bytes, from step 8's
     `downlinked_files` rows, in row order.
     """
     targets: list[str] = []
@@ -1368,7 +1368,7 @@ def missing_chunk_targets(files: pl.DataFrame, chunk_bytes: int) -> list[str]:
             if row["segments"] is None
             else [
                 (s.start, s.end)
-                for s in step_7_pipeline.decode_segments(row["segments"])
+                for s in step_8_pipeline.decode_segments(row["segments"])
                 if s.status is ByteStatus.MISSING
             ]
         )
@@ -1415,12 +1415,12 @@ DELETE_FILE_COMMAND: Final = "CTS1+fs_delete_file({path})"
 def load_deletable_files(
     data_dir: Path, commands: Iterable[dict[str, Any]]
 ) -> pl.DataFrame:
-    """Step 7's files that are safe to delete from the satellite: every byte
+    """Step 8's files that are safe to delete from the satellite: every byte
     downlinked and reassembled, and matching the satellite's SHA-256 -- but
     ones most likely deleted already, or with an fs_delete_file in the plan
     (`commands`); by path. Columns: file_path, file_size, last_downlinked_at.
     """
-    path = data_dir / step_7_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
+    path = data_dir / step_8_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
     columns = ["file_path", "file_size", "last_downlinked_at"]
     if not path.exists():
         return pl.DataFrame(schema={k: _INCOMPLETE_FILES_SCHEMA[k] for k in columns})
@@ -1438,7 +1438,7 @@ def load_deletable_files(
             pl.col("is_complete"),  # A null (unknown) drops the file too.
             pl.col("sha256_verified"),
             pl.col("listing_status").ne_missing(
-                step_6_pipeline.ListingStatus.NOT_IN_LATEST_LISTING
+                step_7_pipeline.ListingStatus.NOT_IN_LATEST_LISTING
             ),
             ~pl.col("file_path").is_in(list(planned)),
         )
@@ -1469,22 +1469,22 @@ LISTING_SPACING_SEC: Final = 10
 def load_directory_entries(data_dir: Path) -> dict[str, int]:
     """How many entries listing each known satellite directory ("" = root)
     gives: its files (but ones most likely deleted), subdirectories, and the
-    `./` and `../` entries; from step 6's files and the subdirectories in
-    step 5's listing responses, by path.
+    `./` and `../` entries; from step 7's files and the subdirectories in
+    step 4's listing responses, by path.
     """
-    path = data_dir / step_6_pipeline.OUTPUT_FILENAME
+    path = data_dir / step_7_pipeline.OUTPUT_FILENAME
     if not path.exists():
-        msg = f"No satellite file list yet -- run step 6 (it writes {path.name})."
+        msg = f"No satellite file list yet -- run step 7 (it writes {path.name})."
         raise LookupError(msg)
     files = pl.read_parquet(path, columns=["directory", "listing_status"]).filter(
         pl.col("listing_status").ne_missing(
-            step_6_pipeline.ListingStatus.NOT_IN_LATEST_LISTING
+            step_7_pipeline.ListingStatus.NOT_IN_LATEST_LISTING
         )
     )
     counts = dict(files.group_by("directory").len().iter_rows())
-    responses_path = data_dir / step_5_pipeline.OUTPUT_FILENAME
+    responses_path = data_dir / step_4_pipeline.OUTPUT_FILENAME
     listed = (
-        step_6_pipeline.listed_directories(
+        step_7_pipeline.listed_directories(
             pl.read_parquet(
                 responses_path,
                 columns=[
@@ -1518,7 +1518,7 @@ def list_directory_rows(
     `load_directory_entries` gives them) a page of `page` entries at a time,
     times left to fill in; each repeats every 10 s x the number of rows, so
     started 10 s apart they take turns. Each directory gets an extra page,
-    in case up to `page` entries were added since step 6 last saw it.
+    in case up to `page` entries were added since step 7 last saw it.
     """
     if page <= 0:
         msg = f"Entries per listing must be positive, not {page}."

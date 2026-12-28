@@ -42,14 +42,14 @@ import numpy as np
 import polars as pl
 from PIL import Image
 
-from cts1_mo_tools.cts1_processing_pipeline.step_8_extract_mpi_frames import (
-    pipeline as step_8_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
+from cts1_mo_tools.cts1_processing_pipeline.step_9_extract_mpi_frames import (
     pipeline as step_9_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections import (
+from cts1_mo_tools.cts1_processing_pipeline.step_10_clean_mpi_frames import (
     pipeline as step_10_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.step_11_summarize_mpi_collections import (
+    pipeline as step_11_pipeline,
 )
 
 if TYPE_CHECKING:
@@ -64,8 +64,8 @@ if TYPE_CHECKING:
 # against a background fitted each run or a stored one; or its raw counts
 # with the instrument's re-zeroing undone, alone or minus that pixel's median
 # over the collection -- which takes out each pixel's own baseline, so a
-# signal stands out from the background (from step 9 -- see
-# `step_9_clean_mpi_frames.cleaning`, `.night_reference`,
+# signal stands out from the background (from step 10 -- see
+# `step_10_clean_mpi_frames.cleaning`, `.night_reference`,
 # `.fixed_calibration` and `.levels_restored`).
 IntensityMode = Literal[
     "raw",
@@ -77,7 +77,7 @@ IntensityMode = Literal[
     "levels_restored",
     "levels_restored_minus_median",
 ]
-# The step 9 column each cleaned mode shows.
+# The step 10 column each cleaned mode shows.
 CLEANED_MODE_COLUMNS: dict[IntensityMode, str] = dict(
     zip(
         (
@@ -89,36 +89,36 @@ CLEANED_MODE_COLUMNS: dict[IntensityMode, str] = dict(
             "levels_restored",
         ),
         (
-            *step_9_pipeline.CLEANED_PIXEL_COLUMNS,
-            step_9_pipeline.NIGHT_REFERENCE_COLUMN,
-            step_9_pipeline.FIXED_CALIBRATION_COLUMN,
-            step_9_pipeline.LEVELS_RESTORED_COLUMN,
+            *step_10_pipeline.CLEANED_PIXEL_COLUMNS,
+            step_10_pipeline.NIGHT_REFERENCE_COLUMN,
+            step_10_pipeline.FIXED_CALIBRATION_COLUMN,
+            step_10_pipeline.LEVELS_RESTORED_COLUMN,
         ),
         strict=True,
     )
 )
-# The step 9 signal moment column for each mode that has one.
+# The step 10 signal moment column for each mode that has one.
 MOMENT_MODE_COLUMNS: dict[IntensityMode, str] = {
-    "levels_restored_minus_median": step_9_pipeline.MOMENT_COLUMNS[
-        step_9_pipeline.LEVELS_RESTORED_COLUMN
+    "levels_restored_minus_median": step_10_pipeline.MOMENT_COLUMNS[
+        step_10_pipeline.LEVELS_RESTORED_COLUMN
     ],
-    "clean_night_reference": step_9_pipeline.MOMENT_COLUMNS[
-        step_9_pipeline.NIGHT_REFERENCE_COLUMN
+    "clean_night_reference": step_10_pipeline.MOMENT_COLUMNS[
+        step_10_pipeline.NIGHT_REFERENCE_COLUMN
     ],
-    "clean_fixed_calibration": step_9_pipeline.MOMENT_COLUMNS[
-        step_9_pipeline.FIXED_CALIBRATION_COLUMN
+    "clean_fixed_calibration": step_10_pipeline.MOMENT_COLUMNS[
+        step_10_pipeline.FIXED_CALIBRATION_COLUMN
     ],
 }
 # And the column of its moment's signal strength.
 STRENGTH_MODE_COLUMNS: dict[IntensityMode, str] = {
-    "levels_restored_minus_median": step_9_pipeline.STRENGTH_COLUMNS[
-        step_9_pipeline.LEVELS_RESTORED_COLUMN
+    "levels_restored_minus_median": step_10_pipeline.STRENGTH_COLUMNS[
+        step_10_pipeline.LEVELS_RESTORED_COLUMN
     ],
-    "clean_night_reference": step_9_pipeline.STRENGTH_COLUMNS[
-        step_9_pipeline.NIGHT_REFERENCE_COLUMN
+    "clean_night_reference": step_10_pipeline.STRENGTH_COLUMNS[
+        step_10_pipeline.NIGHT_REFERENCE_COLUMN
     ],
-    "clean_fixed_calibration": step_9_pipeline.STRENGTH_COLUMNS[
-        step_9_pipeline.FIXED_CALIBRATION_COLUMN
+    "clean_fixed_calibration": step_10_pipeline.STRENGTH_COLUMNS[
+        step_10_pipeline.FIXED_CALIBRATION_COLUMN
     ],
 }
 # The values mapped onto the colour scale's ends: the 1st to 99.5th
@@ -228,18 +228,18 @@ def load_collection_frames(
 ) -> pl.DataFrame:
     """Every frame in `collection` -- one row of `mpi_collections.parquet`,
     `collections` being all of them -- oldest frame collection first, then by
-    frame counter. From step 9's `mpi_frames_cleaned.parquet`, with the
-    cleaned pixels; or, until step 9 has run, step 8's `mpi_frames.parquet`,
+    frame counter. From step 10's `mpi_frames_cleaned.parquet`, with the
+    cleaned pixels; or, until step 10 has run, step 9's `mpi_frames.parquet`,
     without them. Empty if neither has.
     """
-    path = data_dir / step_9_pipeline.OUTPUT_FILENAME
+    path = data_dir / step_10_pipeline.OUTPUT_FILENAME
     if not path.exists():
-        path = data_dir / step_8_pipeline.OUTPUT_FILENAME
+        path = data_dir / step_9_pipeline.OUTPUT_FILENAME
     if not path.exists():
         return pl.DataFrame()
     lf = pl.scan_parquet(path)
-    frame_collections = step_10_pipeline.frame_collection_extents(lf)
-    starts = step_10_pipeline.frame_collections_in(
+    frame_collections = step_11_pipeline.frame_collection_extents(lf)
+    starts = step_11_pipeline.frame_collections_in(
         collection, collections, frame_collections
     )
     return (
@@ -452,7 +452,7 @@ class PreparedFrames:
     raw_pixels: npt.NDArray[np.float64]
     # Laid out likewise, the pixels after each cleaning step, by its
     # `CLEANED_MODE_COLUMNS` mode -- all NaN when the frames came without
-    # them (step 9 hasn't run yet).
+    # them (step 10 hasn't run yet).
     cleaned_pixels: dict[IntensityMode, npt.NDArray[np.float64]]
     # Each of `BANDS`' values per frame -- NaN where a frame has none.
     band_values: tuple[npt.NDArray[np.float64], ...]
@@ -470,7 +470,7 @@ def _aligned_pixels(
     out = np.full(shape, np.nan)
     if column not in frames.columns:
         return out
-    first, values = step_9_pipeline.pixel_matrix(frames, column)
+    first, values = step_10_pipeline.pixel_matrix(frames, column)
     offset = first - first_pixel
     width = min(values.shape[1], shape[1] - offset)
     out[:, offset : offset + width] = values[:, :width]
@@ -483,7 +483,7 @@ def prepare_frames(frames: pl.DataFrame) -> PreparedFrames | None:
     """
     if frames.is_empty():
         return None
-    first_pixel, raw_pixels = step_9_pipeline.pixel_matrix(frames)
+    first_pixel, raw_pixels = step_10_pipeline.pixel_matrix(frames)
     return PreparedFrames(
         columns=_columns(frames),
         first_pixel_index=first_pixel,
@@ -531,15 +531,15 @@ def thumbnails(
     -- None for one with no frames downlinked. From the same file as
     `load_collection_frames`, read once for them all.
     """
-    path = data_dir / step_9_pipeline.OUTPUT_FILENAME
+    path = data_dir / step_10_pipeline.OUTPUT_FILENAME
     if not path.exists():
-        path = data_dir / step_8_pipeline.OUTPUT_FILENAME
+        path = data_dir / step_9_pipeline.OUTPUT_FILENAME
     if not path.exists() or collections.is_empty():
         return [(None,) * len(modes)] * collections.height
     # Just the cleaned columns `modes` show: decoding each one's JSON for
     # every frame is most of the time.
     shown = {
-        CLEANED_MODE_COLUMNS.get(mode, step_9_pipeline.LEVELS_RESTORED_COLUMN)
+        CLEANED_MODE_COLUMNS.get(mode, step_10_pipeline.LEVELS_RESTORED_COLUMN)
         for mode in modes
         if mode != "raw"
     }
@@ -548,10 +548,10 @@ def thumbnails(
         .drop(set(CLEANED_MODE_COLUMNS.values()) - shown, strict=False)
         .collect()
     )
-    frame_collections = step_10_pipeline.frame_collection_extents(frames.lazy())
+    frame_collections = step_11_pipeline.frame_collection_extents(frames.lazy())
     out: list[tuple[bytes | None, ...]] = []
     for row in collections.iter_rows(named=True):
-        starts = step_10_pipeline.frame_collections_in(
+        starts = step_11_pipeline.frame_collections_in(
             row, collections, frame_collections
         )
         prepared = prepare_frames(

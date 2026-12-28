@@ -26,20 +26,20 @@ import polars as pl
 from fastapi import FastAPI, HTTPException, Response
 from nicegui import run, ui
 
-from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
-    pipeline as step_3_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_5_collect_satellite_telemetry import (
+    pipeline as step_5_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_8_extract_mpi_frames import (
-    pipeline as step_8_pipeline,
-)
-from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
+from cts1_mo_tools.cts1_processing_pipeline.step_9_extract_mpi_frames import (
     pipeline as step_9_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections import (
+from cts1_mo_tools.cts1_processing_pipeline.step_10_clean_mpi_frames import (
+    pipeline as step_10_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.step_11_summarize_mpi_collections import (
     beacons as beacon_summary,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections import (
-    pipeline as step_10_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_11_summarize_mpi_collections import (
+    pipeline as step_11_pipeline,
 )
 from cts1_mo_tools.plural import plural
 
@@ -98,7 +98,7 @@ def _collection_timeline_card(
         if option is None:
             ui.label(
                 "Nothing collected yet -- run the pipeline (step_1..step_3, and "
-                "step_8 for MPI frames) first."
+                "step_9 for MPI frames) first."
             ).classes("text-caption text-grey mt-2")
             return
         if start is not None:  # The whole range, even where nothing was.
@@ -352,7 +352,7 @@ def _show_analyses(collection: dict[str, Any], analyses: pl.DataFrame) -> None:
         ui.notify(
             "No on-board analysis for this collection."
             if collection.get("analysis_action") is None
-            else "No analysis details -- rerun step 10 to write mpi_analyses.parquet."
+            else "No analysis details -- rerun step 11 to write mpi_analyses.parquet."
         )
         return
     with ui.dialog() as dialog, ui.card().classes("w-full max-w-5xl"):
@@ -434,7 +434,7 @@ def _collections_card(
         if collections.is_empty():
             ui.label(
                 "No MPI collections yet -- run the pipeline (step_1..step_3, "
-                "then step_8 through step_10) first."
+                "then step_9 through step_11) first."
             ).classes("text-caption text-grey mt-2")
             return
 
@@ -527,9 +527,9 @@ def _plots_version(data_dir: Path) -> str:
     mtimes = tuple(
         _mtime(data_dir / filename)
         for filename in (
-            step_8_pipeline.OUTPUT_FILENAME,
             step_9_pipeline.OUTPUT_FILENAME,
-            step_10_pipeline.COLLECTIONS_OUTPUT_FILENAME,
+            step_10_pipeline.OUTPUT_FILENAME,
+            step_11_pipeline.COLLECTIONS_OUTPUT_FILENAME,
         )
     )
     return hashlib.sha256(repr(mtimes).encode()).hexdigest()[:12]
@@ -571,10 +571,10 @@ def _load_collections_data(data_dir: Path) -> _CollectionsData:
     # never another collection's thumbnails.
     version = _plots_version(data_dir)
     collections = mpi_collections.load_collections(data_dir)
-    decoded_path = data_dir / step_3_pipeline.OUTPUT_FILENAME
+    telemetry_path = data_dir / step_5_pipeline.OUTPUT_FILENAME
     attitude_plots = [""] * collections.height
-    if decoded_path.exists() and not collections.is_empty():
-        beacons = beacon_summary.load_beacons(decoded_path, collections)
+    if telemetry_path.exists() and not collections.is_empty():
+        beacons = beacon_summary.load_beacons(telemetry_path, collections)
         attitude_plots = [
             attitude_sparkline_svg(beacons, start, end)
             for start, end in collections.select(
