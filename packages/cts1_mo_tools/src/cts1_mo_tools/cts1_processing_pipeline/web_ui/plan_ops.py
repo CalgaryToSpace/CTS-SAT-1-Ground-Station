@@ -1190,7 +1190,7 @@ _INCOMPLETE_FILES_SCHEMA: Final = {
 
 
 def load_incomplete_files(data_dir: Path) -> pl.DataFrame:
-    """Step 8's files not yet fully downlinked -- partly, or (if the
+    """The files not yet fully downlinked -- partly, or (if the
     satellite has told their size) not at all -- leaving out ones most
     likely deleted since, and camera .img files with a .jpg of them (that one's
     smaller); most recently downlinked first.
@@ -1240,8 +1240,8 @@ def load_planned_files(
 ) -> pl.DataFrame:
     """Files the plan's MPI recordings and camera captures (`commands`, as
     `PlanOpsStore.list_commands` gives them) make -- only those made in the
-    `PLANNED_FILE_MAX_AGE` before `now`, if given -- that step 8 doesn't know
-    of yet; as `load_incomplete_files` gives files. A capture's .jpg is sized
+    `PLANNED_FILE_MAX_AGE` before `now`, if given -- that `downlinked_files`
+    doesn't have yet; as `load_incomplete_files` gives files. A capture's .jpg is sized
     by its mode (`PLANNED_JPG_BYTES`), any other like the median known file of
     the same extension.
     """
@@ -1358,7 +1358,7 @@ def downlink_ranges(
 
 def missing_chunk_targets(files: pl.DataFrame, chunk_bytes: int) -> list[str]:
     """Bulk downlink targets ("<path>;<start>;<length>") covering each
-    (partly downlinked) file's missing bytes, from step 8's
+    (partly downlinked) file's missing bytes, from
     `downlinked_files` rows, in row order.
     """
     targets: list[str] = []
@@ -1415,7 +1415,7 @@ DELETE_FILE_COMMAND: Final = "CTS1+fs_delete_file({path})"
 def load_deletable_files(
     data_dir: Path, commands: Iterable[dict[str, Any]]
 ) -> pl.DataFrame:
-    """Step 8's files that are safe to delete from the satellite: every byte
+    """The files that are safe to delete from the satellite: every byte
     downlinked and reassembled, and matching the satellite's SHA-256 -- but
     ones most likely deleted already, or with an fs_delete_file in the plan
     (`commands`); by path. Columns: file_path, file_size, last_downlinked_at.
@@ -1469,8 +1469,8 @@ LISTING_SPACING_SEC: Final = 10
 def load_directory_entries(data_dir: Path) -> dict[str, int]:
     """How many entries listing each known satellite directory ("" = root)
     gives: its files (but ones most likely deleted), subdirectories, and the
-    `./` and `../` entries; from step 7's files and the subdirectories in
-    step 4's listing responses, by path.
+    `./` and `../` entries; from `satellite_files` and the subdirectories in
+    the listing responses, by path.
     """
     path = data_dir / step_7_pipeline.OUTPUT_FILENAME
     if not path.exists():
@@ -1518,7 +1518,7 @@ def list_directory_rows(
     `load_directory_entries` gives them) a page of `page` entries at a time,
     times left to fill in; each repeats every 10 s x the number of rows, so
     started 10 s apart they take turns. Each directory gets an extra page,
-    in case up to `page` entries were added since step 7 last saw it.
+    in case up to `page` entries were added since it was last listed.
     """
     if page <= 0:
         msg = f"Entries per listing must be positive, not {page}."
@@ -1545,10 +1545,10 @@ def list_directory_rows(
 
 
 def _read_satnogs_schedule(data_dir: Path) -> pl.DataFrame:
-    """Source step 2's schedule.
+    """The SatNOGS schedule.
 
     Raises:
-        LookupError: If source step 2 hasn't fetched it yet.
+        LookupError: If it hasn't been fetched yet.
     """
     path = data_dir / source_step_2_pipeline.OUTPUT_FILENAME
     if not path.exists():
@@ -1561,11 +1561,11 @@ def load_satnogs_windows(
     data_dir: Path, start: datetime, end: datetime
 ) -> list[tuple[datetime, datetime, str]]:
     """`(start, end, note)` of each time SatNOGS stations are scheduled to
-    listen between `start` and `end`, clipped to them, from source step 2's
+    listen between `start` and `end`, clipped to them, from the SatNOGS
     schedule.
 
     Raises:
-        LookupError: If source step 2 hasn't fetched the schedule yet.
+        LookupError: If the SatNOGS schedule hasn't been fetched yet.
     """
     return [
         (
@@ -1580,14 +1580,14 @@ def load_satnogs_windows(
 def _satnogs_coverage(
     data_dir: Path, start: datetime, end: datetime
 ) -> list[CoverageWindow]:
-    """Source step 2's schedule's coverage windows overlapping `start`-`end`."""
+    """The SatNOGS schedule's coverage windows overlapping `start`-`end`."""
     observations = [
         {
             "start": r["start"].isoformat(),
             "end": r["end"].isoformat(),
             "ground_station": r["ground_station_id"],
             "id": r["observation_id"],
-            # Not in a schedule fetched before source step 2 kept them.
+            # Not in a schedule fetched before these were kept.
             "station_lat": r.get("station_lat"),
             "station_lng": r.get("station_lng"),
         }
@@ -1607,7 +1607,7 @@ def satnogs_window_table(
     them: stations, start, end, duration and the stations' countries.
 
     Raises:
-        LookupError: If source step 2 hasn't fetched the schedule yet.
+        LookupError: If the SatNOGS schedule hasn't been fetched yet.
     """
     windows = _satnogs_coverage(data_dir, start, end)
     rows: list[dict[str, Any]] = []

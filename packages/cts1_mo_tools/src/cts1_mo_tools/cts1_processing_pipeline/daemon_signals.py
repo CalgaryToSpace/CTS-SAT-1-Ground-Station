@@ -312,7 +312,7 @@ class DaemonStatus:
     """When the next requery is due, while sleeping. None otherwise."""
 
     last_run_finished_at: datetime | None = None
-    """When the most recent full steps-1-through-4 run finished."""
+    """When the most recent full run of every step finished."""
 
     pid: int | None = None
     """The daemon process's PID, for matching a status file against a

@@ -352,7 +352,7 @@ def _show_analyses(collection: dict[str, Any], analyses: pl.DataFrame) -> None:
         ui.notify(
             "No on-board analysis for this collection."
             if collection.get("analysis_action") is None
-            else "No analysis details -- rerun step 11 to write mpi_analyses.parquet."
+            else "No analysis details -- rerun the pipeline for mpi_analyses.parquet."
         )
         return
     with ui.dialog() as dialog, ui.card().classes("w-full max-w-5xl"):

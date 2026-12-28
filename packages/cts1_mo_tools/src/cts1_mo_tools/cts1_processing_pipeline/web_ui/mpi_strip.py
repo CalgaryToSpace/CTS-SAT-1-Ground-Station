@@ -64,7 +64,7 @@ if TYPE_CHECKING:
 # against a background fitted each run or a stored one; or its raw counts
 # with the instrument's re-zeroing undone, alone or minus that pixel's median
 # over the collection -- which takes out each pixel's own baseline, so a
-# signal stands out from the background (from step 10 -- see
+# signal stands out from the background (see
 # `step_10_clean_mpi_frames.cleaning`, `.night_reference`,
 # `.fixed_calibration` and `.levels_restored`).
 IntensityMode = Literal[
@@ -77,7 +77,7 @@ IntensityMode = Literal[
     "levels_restored",
     "levels_restored_minus_median",
 ]
-# The step 10 column each cleaned mode shows.
+# The `mpi_frames_cleaned` column each cleaned mode shows.
 CLEANED_MODE_COLUMNS: dict[IntensityMode, str] = dict(
     zip(
         (
@@ -97,7 +97,7 @@ CLEANED_MODE_COLUMNS: dict[IntensityMode, str] = dict(
         strict=True,
     )
 )
-# The step 10 signal moment column for each mode that has one.
+# The `mpi_frames_cleaned` signal moment column for each mode that has one.
 MOMENT_MODE_COLUMNS: dict[IntensityMode, str] = {
     "levels_restored_minus_median": step_10_pipeline.MOMENT_COLUMNS[
         step_10_pipeline.LEVELS_RESTORED_COLUMN
@@ -228,8 +228,8 @@ def load_collection_frames(
 ) -> pl.DataFrame:
     """Every frame in `collection` -- one row of `mpi_collections.parquet`,
     `collections` being all of them -- oldest frame collection first, then by
-    frame counter. From step 10's `mpi_frames_cleaned.parquet`, with the
-    cleaned pixels; or, until step 10 has run, step 9's `mpi_frames.parquet`,
+    frame counter. From `mpi_frames_cleaned.parquet`, with the
+    cleaned pixels; or, until that's there, `mpi_frames.parquet`,
     without them. Empty if neither has.
     """
     path = data_dir / step_10_pipeline.OUTPUT_FILENAME
@@ -452,7 +452,7 @@ class PreparedFrames:
     raw_pixels: npt.NDArray[np.float64]
     # Laid out likewise, the pixels after each cleaning step, by its
     # `CLEANED_MODE_COLUMNS` mode -- all NaN when the frames came without
-    # them (step 10 hasn't run yet).
+    # them (they haven't been cleaned yet).
     cleaned_pixels: dict[IntensityMode, npt.NDArray[np.float64]]
     # Each of `BANDS`' values per frame -- NaN where a frame has none.
     band_values: tuple[npt.NDArray[np.float64], ...]

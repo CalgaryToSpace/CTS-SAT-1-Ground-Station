@@ -1,7 +1,7 @@
 """Step 7: list every file known to exist on the satellite.
 
 Nothing downlinks a file system snapshot, so the satellite's files are
-pieced together from every telecommand response (reassembled by step 4)
+pieced together from every (reassembled) telecommand response
 that names one:
 
   - Directory listings (`fs_list_directory_json`, the firmware's
@@ -34,7 +34,7 @@ the path exactly as given in the downlink telecommand (see the firmware's
 `extended_beacon_blob`), which the header echoes back as its `file` -- so
 each mention also keeps its `raw_path`, and a file's
 `path_sha256_prefixes` cover every form a header named it by, along with
-its normalized one (`path_sha256_prefix`). Step 8 uses those to tell which
+its normalized one (`path_sha256_prefix`). Those tell which
 file a downlink is of.
 
 Listing quirks (from the firmware's `LFS_list_directory_json_dict`):
@@ -53,19 +53,19 @@ Listing quirks (from the firmware's `LFS_list_directory_json_dict`):
     like are normalized away (`normalize_path`).
   - An entry of a type other than file/directory still emits its `,`, so a
     listing isn't guaranteed to be valid JSON: entries are matched one by
-    one, and whether a listing is complete comes from step 4 (every frame
+    one, and whether a listing is complete comes from `is_complete` (every frame
     arrived), not from parsing it.
   - A listing that overflows the response buffer, or of a directory that
     doesn't exist, comes back as a plain-text error instead, and is
     ignored.
 
-A response with a frame that never arrived has that frame filled with `?`s
-by step 4, so everything here is parsed tolerantly (see
+A response with a frame that never arrived has that frame filled with `?`s,
+so everything here is parsed tolerantly (see
 `file_reassembly.parse_response_properties`), and a path with a `?` in it
 is dropped as garbled. Only a complete listing counts towards whether a
 file is still listed.
 
-Reads step 4's output only; parquet-in-parquet-out, recomputed from
+Reads `reassembled_tcmd_responses.parquet` only; parquet-in-parquet-out, recomputed from
 scratch on every run.
 """
 
@@ -143,7 +143,7 @@ _ACTION_SOURCES: tuple[tuple[str, MentionSource], ...] = (
     ("analyze_mpi_data", MentionSource.MPI_ANALYSIS),
 )
 
-# Sources that are a file being downlinked -- what step 8 reads as the
+# Sources that are a file being downlinked -- what's read as the
 # header of the chunks that follow.
 DOWNLINK_HEADER_SOURCES = frozenset(
     {MentionSource.BULK_DOWNLINK_HEADER, MentionSource.ADCS_FILE_HEADER}
@@ -412,8 +412,8 @@ def _action_mention(text: str, base: dict[str, Any]) -> dict[str, Any] | None:
 def extract_file_mentions(
     tcmd_responses: pl.DataFrame, *, include_directories: bool = False
 ) -> pl.DataFrame:
-    """Every file named in `tcmd_responses` (step 4's
-    `reassembled_tcmd_responses.parquet`), one row per (response, file),
+    """Every file named in `tcmd_responses`
+    (`reassembled_tcmd_responses.parquet`), one row per (response, file),
     oldest first -- see the module docstring for which responses count.
     `include_directories` adds the subdirectories in listings, their
     `raw_path` ending in `/`.
@@ -622,7 +622,7 @@ def _write_parquet_atomic(df: pl.DataFrame, path: Path) -> None:
 
 def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
     """Recompute `satellite_file_mentions.parquet` and
-    `satellite_files.parquet` from step 4's output, in `data_dir`.
+    `satellite_files.parquet` from the telecommand responses in `data_dir`.
     """
     tcmd_path = data_dir / step_4_pipeline.OUTPUT_FILENAME
     if not tcmd_path.exists():

@@ -7,8 +7,8 @@ file's content (`bulk_data_hex`) -- see
 "file id" in the packet itself, so nothing in this module decides *which*
 file a chunk belongs to -- that's the caller's job: the web UI's File
 Reassembler lets the user pick one or more `received_at` time ranges that
-isolate a single download, and step 8
-(`step_8_reassemble_downlinked_files`) attributes chunks to files from the
+isolate a single download, and
+`step_8_reassemble_downlinked_files` attributes chunks to files from the
 download headers and beacons around them. What this module does is:
 
   - `reassemble_bulk_chunks()`: given whatever chunks the caller selected,
@@ -41,10 +41,10 @@ download headers and beacons around them. What this module does is:
     sha256, ...), but that header can just as easily arrive late, be
     interleaved with the data packets, or be missing outright. A descriptor
     is usually longer than one `TCMD_RESPONSE` frame's 186 bytes, so it's
-    read from step 4's reassembled responses (every frame of one response
+    read from the reassembled responses (every frame of one response
     already joined back together) rather than from raw packets. A response
-    with a frame that never arrived has that frame filled with `?`s by step
-    5, so parsing stays tolerant of broken JSON: a fully-parseable response
+    with a frame that never arrived has that frame filled with `?`s,
+    so parsing stays tolerant of broken JSON: a fully-parseable response
     gives up every property it has, and a broken one gives up whatever
     recognizable `"key": value` pairs survived around the gap. Either way,
     the result is surfaced to the user as candidates to cross-check
@@ -1021,7 +1021,7 @@ def parse_crc16_map(text: str, size: int | None) -> list[tuple[int, int, int]]:
 # -- Header candidates --------------------------------------------------------
 
 # Deliberately not *only* a JSON parser: a response with a frame that never
-# arrived has that frame's bytes replaced by `?`s in step 4's output (see
+# arrived has that frame's bytes replaced by `?`s when reassembled (see
 # `step_4_reassemble_tcmd_responses`), which can land anywhere -- mid-value,
 # mid-key, or over the closing brace. So each `"key": value` pair is pulled
 # out independently, and a broken one just comes back missing rather than
@@ -1161,7 +1161,7 @@ class BulkHeaderCandidate:
     present, or it was lost to a missing frame (`sha256` may also come back
     as a < 64-hex-char prefix of the real hash in that case). `properties`
     holds *every* property that could be parsed, well-known or not, and
-    `raw_text` the response exactly as step 4 reassembled it, so nothing the
+    `raw_text` the response exactly as reassembled, so nothing the
     satellite sent is hidden behind the fields this module happens to know
     about.
     """
@@ -1209,7 +1209,7 @@ def find_header_candidates(
     """Every reassembled `TCMD_RESPONSE` in `tcmd_responses` that looks like
     a bulk-download file descriptor, oldest first.
 
-    `tcmd_responses` is (a slice of) step 4's
+    `tcmd_responses` is (a slice of)
     `reassembled_tcmd_responses.parquet`: it must have `first_received_at`,
     `tcmd_sent_at`, `is_complete`, and `tcmd_response_text` columns.
     """

@@ -1,14 +1,14 @@
 """Step 11: summarize MPI collections, alongside the satellite's own
 analyses of its MPI data files.
 
-Step 9 recovers MPI frames from bulk file downlinks and labels each with
+`mpi_frames` has the MPI frames from bulk file downlinks, each labelled with
 its MPI collection (`step_9_pipeline.assign_mpi_collections`): runs of
 frames from one recording, each identified by its first frame. This step
 summarizes each collection from its frames: its start/end, frames present
 vs expected from the counters, and its largest gap.
 
 The satellite can also summarize an MPI data file itself, on board, with
-the `analyze_mpi_data` telecommand: its response (reassembled by step 4)
+the `analyze_mpi_data` telecommand: its (reassembled) response
 gives the file's name, size, SHA-256, frame counts, `earliest`/`latest`
 timestamps, and the strong signals above a DN threshold. Every distinct
 one is written to `mpi_analyses.parquet` (`extract_all_mpi_analyses`),
@@ -22,15 +22,15 @@ Every frame collection overlapping an analysis's `earliest`..`latest` is
 merged into it, and the collection is then timed by the analysis -- the
 whole file on board, not just the frames that happened to be downlinked --
 with the file's metadata alongside. But not when both name their files
-(the frames' `file_path` from step 9, and the analysis's `file`) and they
+(the frames' `file_path`, and the analysis's `file`) and they
 differ: two recordings a minute apart overlap each other's analysis. An
 analysis with no frames downlinked yet is still a collection. Each
 collection also gets the integration period(s), file(s) and board
 temperature range its frames reported, and where the
 satellite was at its start/end and whether it was sunlit, propagated from
-source step 1's TLE history (see `orbit.py`), and what the beacons around
+the TLE history (see `orbit.py`), and what the beacons around
 it said -- ADCS modes, attitude range, any slew, clock and time sync --
-from step 5's telemetry (see `beacons.py`). The result is
+from `satellite_telemetry` (see `beacons.py`). The result is
 `mpi_collections.parquet` (`summarize_mpi_collections`).
 
 This step reads the output of steps 4, 5 and 9 and source step 1 (all but
@@ -122,16 +122,16 @@ _FRAME_COLLECTIONS_SCHEMA = {
     # array, e.g. "[260]".
     "integration_periods": pl.String,
     # Every distinct source of the time sync the frames' times were taken
-    # under (step 9's `time_sync_source`: the firmware's letter for it, e.g.
+    # under (`mpi_frames`' `time_sync_source`: the firmware's letter for it, e.g.
     # "G" for GNSS over UART or "E" for the EPS's RTC), as a JSON array,
     # e.g. '["E","G"]'.
     "time_sync_sources": pl.String,
-    # Every file on the satellite the frames were downlinked from (step 9's
+    # Every file on the satellite the frames were downlinked from (their
     # `file_path`), as a JSON array, e.g. '["mpi/a.bin"]' -- empty when only
     # their content tied the frames' chunks together.
     "file_paths": pl.String,
     # When the satellite's clock was last set (synced), as of the first and
-    # the last frame received: each frame's `collected_at` minus step 9's
+    # the last frame received: each frame's `collected_at` minus its
     # `ms_since_time_sync`.
     "time_synced_at": pl.Datetime("us", "UTC"),
     "last_time_synced_at": pl.Datetime("us", "UTC"),
@@ -150,7 +150,7 @@ _FRAME_COLLECTIONS_SCHEMA = {
 }
 
 # One `analyze_mpi_data` telecommand response, as `extract_all_mpi_analyses`
-# pulls it out of step 4's output: the satellite's own summary of one MPI
+# pulls it out of the response: the satellite's own summary of one MPI
 # data file, from the full file on board.
 _ANALYSES_SCHEMA = {
     "analysis_started_at": pl.Datetime("us", "UTC"),  # `earliest`
@@ -239,7 +239,7 @@ _COLLECTIONS_SCHEMA = {
     "orbit_tle_epoch": pl.Datetime("us", "UTC"),
     **_FILE_ANALYSES_SCHEMA,
     # What the beacons around the collection said -- see `beacons.py`. Null
-    # until step 3's output is there.
+    # until `satellite_telemetry.parquet` is there.
     **beacon_summary.BEACON_SUMMARY_SCHEMA,
 }
 
@@ -258,7 +258,7 @@ _ANALYSIS_VERSION_RE = re.compile(r"_v(\d+)$")
 # How far outside an MPI analysis's `earliest`..`latest` a frame collection
 # can reach and still be that analysis's: frames are timed from the same
 # timestamps, but may be extrapolated up to a block past them.
-_ANALYSIS_MATCH_TOLERANCE = timedelta(seconds=60)  # Step 9's longest block.
+_ANALYSIS_MATCH_TOLERANCE = timedelta(seconds=60)  # The longest MPI block.
 
 
 def _int_field(value: object) -> int | None:
@@ -342,7 +342,7 @@ def _analysis_row(
 
 def extract_all_mpi_analyses(tcmd_responses: pl.DataFrame) -> pl.DataFrame:
     """Every distinct successful `analyze_mpi_data` response in
-    `tcmd_responses` (step 4's `reassembled_tcmd_responses.parquet`), oldest
+    `tcmd_responses` (`reassembled_tcmd_responses.parquet`), oldest
     first -- see `_ALL_ANALYSES_SCHEMA`.
 
     Only complete responses (every part received), with response code 0,
@@ -504,7 +504,7 @@ def primary_mpi_analyses(all_analyses: pl.DataFrame) -> pl.DataFrame:
 
 
 def extract_mpi_analyses(tcmd_responses: pl.DataFrame) -> pl.DataFrame:
-    """`primary_mpi_analyses` straight from step 4's output."""
+    """`primary_mpi_analyses` straight from `reassembled_tcmd_responses`."""
     return primary_mpi_analyses(extract_all_mpi_analyses(tcmd_responses))
 
 
@@ -639,8 +639,8 @@ def _analysis_key(row: dict[str, Any]) -> tuple[Any, ...]:
 
 
 def frame_collection_extents(frames: pl.LazyFrame) -> pl.DataFrame:
-    """One row per frame collection in `frames` (step 9's or step 10's
-    frames): its `collection_started_at`, `collection_ended_at` (its last
+    """One row per frame collection in `frames` (`mpi_frames` or
+    `mpi_frames_cleaned`): its `collection_started_at`, `collection_ended_at` (its last
     frame's `collected_at`) and `file_paths` -- what `frame_collections_in`
     needs to match it to an analysis as `summarize_mpi_collections` did.
     """
@@ -861,8 +861,8 @@ def summarize_mpi_collections(
     file metadata comes along. Every analysis is a collection, even with no
     frames downlinked yet; every other frame collection stays as it was.
 
-    Each collection is then placed in orbit from `tle_history` (source step 1's
-    `tle_history.parquet`) -- see `_with_orbit`. Without it, the orbit
+    Each collection is then placed in orbit from `tle_history`
+    (`tle_history.parquet`) -- see `_with_orbit`. Without it, the orbit
     columns are null.
     """
     frame_collections = _summarize_frame_collections(frames)
@@ -911,14 +911,12 @@ def _write_parquet_atomic(df: pl.DataFrame, path: Path) -> None:
 
 
 def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
-    """Recompute `mpi_analyses.parquet` and `mpi_collections.parquet` from
-    step 9's (and, if they're there, steps 4 and 5's and source step 1's)
-    output.
+    """Recompute `mpi_analyses.parquet` and `mpi_collections.parquet`.
 
-    Reads `mpi_frames.parquet`, `reassembled_tcmd_responses.parquet` and
-    `tle_history.parquet` from `data_dir` (where steps 9 and 4 and source
-    step 1 write them) and writes the result back into the same directory --
-    parquet-in-parquet-out, no database involved.
+    Reads `mpi_frames.parquet` (and, if they're there,
+    `reassembled_tcmd_responses.parquet`, `satellite_telemetry.parquet` and
+    `tle_history.parquet`) from `data_dir` and writes the
+    result back into the same directory -- parquet-in-parquet-out, no database involved.
     """
     frames_path = data_dir / step_9_pipeline.OUTPUT_FILENAME
     if not frames_path.exists():

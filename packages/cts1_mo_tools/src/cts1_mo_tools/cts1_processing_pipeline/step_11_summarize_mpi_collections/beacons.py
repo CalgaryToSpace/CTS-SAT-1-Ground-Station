@@ -6,7 +6,7 @@ A collection's beacons are those whose own onboard timestamp
 within the collection's start/end -- the MPI data's embedded timestamps --
 widened by `BEACON_WINDOW_MARGIN` either side, so even a short recording
 is bracketed by a beacon. Each beacon counts once, however many times it
-was received (see step 5). Only extended beacons carry
+was received. Only extended beacons carry
 the ADCS and clock fields; basic beacons just add to `beacon_count`.
 """
 
@@ -103,7 +103,7 @@ def _window_ms(started_at: datetime, ended_at: datetime) -> tuple[int, int]:
 
 
 def load_beacons(path: Path, collections: pl.DataFrame) -> pl.DataFrame:
-    """The beacons in step 5's `satellite_telemetry.parquet` (`path`) around
+    """The beacons in `satellite_telemetry.parquet` (`path`) around
     any of `collections` -- just the columns `with_beacon_summary` uses, one
     row per onboard time (`unix_epoch_time_ms`), oldest first.
     """

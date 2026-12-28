@@ -1,6 +1,6 @@
 """Projecting camera images onto a map, for the web UI's Image Map page: where
 each pixel of a picam image looked, from the satellite's position (SGP4 from
-source step 1's TLE history at the image's `file_timestamp`) and its attitude (the
+the TLE history at the image's `file_timestamp`) and its attitude (the
 ADCS roll/pitch/yaw in the image's `file_metadata`).
 
 The camera model -- focal length, and the picture's right edge along the

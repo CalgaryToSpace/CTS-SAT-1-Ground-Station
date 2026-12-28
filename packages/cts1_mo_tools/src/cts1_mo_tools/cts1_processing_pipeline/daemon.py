@@ -202,7 +202,7 @@ def run_all_steps(  # noqa: PLR0913
 
     # The source steps first: they fetch outside data (each only as often as
     # it changes) that steps and the web UI read, and depend on nothing --
-    # source step 1's TLE history is what step 11 places collections by.
+    # the TLE history is what places MPI collections in orbit.
     announce("source_step_1")
     source_step_1_pipeline.run(norad_id=norad_id, data_dir=data_dir)
     # Source step 2 (the SatNOGS schedule, for planning downlinks and for
@@ -210,7 +210,7 @@ def run_all_steps(  # noqa: PLR0913
     announce("source_step_2")
     source_step_2_pipeline.run(norad_id=norad_id, data_dir=data_dir)
     # Source step 3 (GFZ's Kp/Hpo forecasts, for the Space Weather page, and
-    # the Kp history step 8 joins onto files).
+    # the Kp history joined onto downlinked files).
     announce("source_step_3")
     source_step_3_pipeline.run(data_dir=data_dir)
     announce("step_0")

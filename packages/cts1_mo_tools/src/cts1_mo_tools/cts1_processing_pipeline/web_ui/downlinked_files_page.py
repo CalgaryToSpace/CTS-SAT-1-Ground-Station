@@ -1,5 +1,5 @@
 """The "Satellite Files" page: one table of every file known to be on the
-satellite or reassembled from bulk downlinks (step 8's `downlinked_files`),
+satellite or reassembled from bulk downlinks (`downlinked_files`),
 and -- with `?file=<file key>` -- one reassembled file's viewer: its
 image/text/hex preview, byte coverage map, and every downlink of it. Plus
 the "Image Gallery" page, of the images among them. See `downlinked_files`

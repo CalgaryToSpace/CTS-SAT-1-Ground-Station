@@ -420,13 +420,13 @@ def load_reassembled_tcmd_responses(
     *,
     ranges: tuple[tuple[datetime, datetime], ...] = (),
 ) -> pl.DataFrame | None:
-    """Step 4's reassembled telecommand responses (one row per response,
+    """The reassembled telecommand responses (one row per response,
     multi-packet ones already joined back together) whose
     `first_received_at` falls in the union of `ranges`, oldest first -- see
     `load_bulk_file_downlink_packets` for the `ranges` contract.
 
-    Returns None (rather than an empty frame) if step 4 hasn't produced its
-    output yet, so the caller can say so instead of implying there were
+    Returns None (rather than an empty frame) if they haven't been
+    reassembled yet, so the caller can say so instead of implying there were
     simply no responses.
     """
     lf = _scan(path)

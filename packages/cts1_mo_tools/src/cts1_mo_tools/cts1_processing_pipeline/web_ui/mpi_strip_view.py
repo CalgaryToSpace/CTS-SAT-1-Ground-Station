@@ -223,7 +223,7 @@ _NIGHT_REFERENCE_STEP_TEXTS: tuple[tuple[str, str], ...] = (
     ),
     (
         "Subtract the night reference",
-        "Subtracts a background fitted, each time pipeline step 10 runs, from "
+        "Subtracts a background fitted, each time the pipeline cleans the frames, from "
         f"dark frames in past recordings: {_DARK_BACKGROUND_TEXT} "
         f"{_FIXED_CALIBRATION_NAME} subtracts a stored copy of it.",
     ),
@@ -243,7 +243,7 @@ _FIXED_CALIBRATION_STEP_TEXTS: tuple[tuple[str, str], ...] = (
     ),
     (
         "Subtract the stored background",
-        "Subtracts the background stored in pipeline step 10's "
+        "Subtracts the background stored in the pipeline's "
         f"`fixed_calibration.json`: {_DARK_BACKGROUND_TEXT} It's the background "
         f"{_NIGHT_REFERENCE_NAME} fits each run, stored once.",
     ),
@@ -672,7 +672,7 @@ def _moment_chart_option(
     mode: mpi_strip.IntensityMode,
     extent: float,
 ) -> dict[str, Any]:
-    """Each of `frames`' signal moment (step 10's, for `mode`) as a scatter
+    """Each of `frames`' signal moment (for `mode`) as a scatter
     whose x axis runs 0..`extent` strip columns and y axis over the strip's
     pixels, top to bottom as the strip has them, so it lines up with it --
     each point coloured by its frame's signal strength, from the 1st to the
@@ -838,8 +838,8 @@ def _strip_body(  # noqa: PLR0913
     width (None); returns the strip's horizontally-scrolling container.
     """
     fit = zoom is None
-    # The cleaned signal's moment per frame, for a mode step 10 gives one for
-    # (once it's run with them).
+    # The cleaned signal's moment per frame, for a mode that has one
+    # (once the frames are cleaned).
     has_moments = (
         mode in mpi_strip.STRENGTH_MODE_COLUMNS
         and bool(frames)
@@ -1185,7 +1185,7 @@ def _night_reference_explanation() -> None:
     _explanation(
         f"{_NIGHT_REFERENCE_NAME} subtracts a background measured in the "
         "dark, refitted from the dark recordings in the data each time "
-        "pipeline step 10 runs. Without them, it's blank. "
+        "the pipeline cleans the frames. Without them, it's blank. "
         f"{_FIXED_CALIBRATION_NAME} uses a stored copy instead.",
         _NIGHT_REFERENCE_STEP_TEXTS,
         _DARK_BACKGROUND_LIMITS_TEXT,
@@ -1200,7 +1200,7 @@ def _fixed_calibration_explanation() -> None:
         "are in the data.",
         _FIXED_CALIBRATION_STEP_TEXTS,
         f"{_DARK_BACKGROUND_LIMITS_TEXT} The stored background is refitted by "
-        "hand (see step 10's `fixed_calibration.py`).",
+        "hand (see `fixed_calibration.py`).",
     )
 
 
@@ -1517,8 +1517,7 @@ class _MpiStripView:
         with self._list:
             if not rows:
                 ui.markdown(
-                    "No MPI collections yet -- run the pipeline (`step_1` to "
-                    "`step_3`, then `step_9` through `step_10`) first."
+                    "No MPI collections yet -- run the pipeline (steps 0-10) first."
                 ).classes("text-caption text-grey p-2")
             for key, row in self._rows_by_key.items():
                 # NiceGUI passes the click event first; the key's bound after.

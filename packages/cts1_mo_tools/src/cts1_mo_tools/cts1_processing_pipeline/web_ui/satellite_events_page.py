@@ -1,6 +1,6 @@
-"""The "Satellite Events" page: every TX outage (step 12), then every OBC
+"""The "Satellite Events" page: every TX outage, then every OBC
 reboot, EPS reboot, and uplinked-commands event detected from beacon
-counters (step 6), newest first -- see `satellite_events` for the data layer
+counters, newest first -- see `satellite_events` for the data layer
 and `step_6_detect_satellite_events.pipeline`/
 `step_12_detect_tx_outages.pipeline` for the detection logic itself.
 """

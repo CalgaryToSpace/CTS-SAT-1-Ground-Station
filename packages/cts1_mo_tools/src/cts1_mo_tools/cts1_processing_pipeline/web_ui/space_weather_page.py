@@ -3,7 +3,7 @@ geomagnetic indices Kp (3-hourly), Hp30 and Hp60 (half-hourly, hourly), all
 from GFZ Potsdam (CC BY 4.0): history from `kp.gfz.de`'s JSON API, forecasts
 from GFZ's SWIFT-driven forecast products, both fetched when the page loads.
 Above them, the Moon's phase now and over the coming days (computed here).
-Below them, how good past forecasts were: source step 3's archive of every
+Below them, how good past forecasts were: the archive of every
 forecast run, scored against what was then observed.
 """
 
@@ -113,7 +113,7 @@ class _Skill:
 
 @cached(TTLCache(maxsize=2, ttl=_CACHE_TTL_SECONDS), lock=threading.Lock())
 def _load_skill(data_dir: Path) -> _Skill | None:
-    """Source step 3's archive scored against observed values; None if there's
+    """The forecast archive scored against observed values; None if there's
     nothing archived yet."""
     path = data_dir / source_step_3_pipeline.OUTPUT_FILENAME
     if not path.exists():
@@ -336,7 +336,7 @@ def _skill_section(skill: _Skill | None) -> None:
     ui.label("Forecast Skill").classes("text-lg font-bold mt-4")
     if skill is None or skill.scores.is_empty():
         ui.label(
-            "Nothing to score yet: source step 3 of the pipeline archives each new GFZ"
+            "Nothing to score yet: the pipeline archives each new GFZ"
             " forecast run, and scores appear here once their forecast times have"
             " passed."
             + (f" {skill.runs} runs archived so far." if skill is not None else "")
@@ -384,9 +384,7 @@ def build_space_weather_page(data_dir: Path) -> None:
             ui.spinner(size="lg")
         elif "error" in state:
             ui.label("Forecast Skill").classes("text-lg font-bold mt-4")
-            ui.label("Couldn't read source step 3's forecast archive.").classes(
-                "text-negative"
-            )
+            ui.label("Couldn't read the forecast archive.").classes("text-negative")
         else:
             _skill_section(state["skill"])
 

@@ -30,7 +30,7 @@ beacon's own clock has no such ambiguity, so it's used both to order
 beacons and to compute `estimated_event_at`. Beacons with an unset/invalid
 clock (not yet time-synced), so a null `sampled_at`, are excluded.
 
-Step 5 only keeps beacons with a confirmed-valid CSP CRC, which this relies
+`satellite_telemetry` only has beacons with a confirmed-valid CSP CRC, which this relies
 on: a bit-flipped beacon that still happens to decode into *some* fixed-size
 struct can carry near-random counter values, indistinguishable from a
 genuine reset, and would flood the output with false events.
@@ -189,7 +189,7 @@ def compute_satellite_events(telemetry: pl.DataFrame) -> pl.DataFrame:
     """Pure computation: `satellite_telemetry` -> one row per detected event.
 
     Args:
-        telemetry: `satellite_telemetry.parquet`, as written by step 5.
+        telemetry: `satellite_telemetry.parquet`.
 
     Returns:
         One row per detected OBC reboot / EPS reboot / uplinked-commands
@@ -213,10 +213,10 @@ def _write_parquet_atomic(df: pl.DataFrame, path: Path) -> None:
 
 
 def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
-    """Recompute `satellite_events_from_beacons.parquet` from step 5's output.
+    """Recompute `satellite_events_from_beacons.parquet`.
 
-    Reads `satellite_telemetry.parquet` from `data_dir` (where step 5
-    writes it) and writes the result back into the same directory --
+    Reads `satellite_telemetry.parquet` from `data_dir`
+    and writes the result back into the same directory --
     parquet-in-parquet-out, no database involved. The read itself is a lazy
     scan, so the whole filter/sort/diff computation runs as one query plan
     straight off disk rather than materializing the full table first.

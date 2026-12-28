@@ -341,7 +341,7 @@ def collection_cells(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def other_fields(row: dict[str, Any]) -> dict[str, Any]:
-    """`row`'s non-null fields no group shows -- e.g. one step 11 has added
+    """`row`'s non-null fields no group shows -- e.g. one the pipeline has added
     since the groups were last updated -- so nothing's left out.
     """
     shown = {

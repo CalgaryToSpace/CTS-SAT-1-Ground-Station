@@ -277,7 +277,7 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "One row per bulk downlink packet: the file it was tied to (by "
             "its header or the beacons' path hash) and how, its downlink, "
             "and whether its bytes are part of that file's reassembly "
-            "(`in_file`) -- what step 9 rebuilds MPI data files from."
+            "(`in_file`) -- what MPI data files are rebuilt from."
         ),
         filename=step_8_pipeline.CHUNK_ATTRIBUTIONS_OUTPUT_FILENAME,
         time_column="sent_at",
@@ -438,7 +438,7 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
         step="Source step 3 -- Archive Geomagnetic Forecasts",
         description=(
             "Observed GFZ Kp since a month before launch, one row per 3-hour "
-            "interval: its start and Kp. Step 8 joins it onto each file."
+            "interval: its start and Kp. Joined onto each file in downlinked_files."
         ),
         filename=source_step_3_pipeline.KP_HISTORY_FILENAME,
         time_column="time",

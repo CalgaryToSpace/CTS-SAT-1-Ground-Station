@@ -1,8 +1,8 @@
-"""Loading `mpi_collections.parquet` (step 11's per-collection summary) for
+"""Loading `mpi_collections.parquet` (the per-collection summary) for
 the web UI's MPI Data page.
 
 Pure data layer: no NiceGUI/rendering concerns live here, just polars -- see
-`satellite_events.py` for the analogous loader over step 6's output.
+`satellite_events.py` for the analogous loader over `satellite_events_from_beacons`.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 
 def load_collections(data_dir: Path) -> pl.DataFrame:
-    """Every MPI collection, newest first -- empty if step 11 hasn't run yet."""
+    """Every MPI collection, newest first -- empty if there's no file yet."""
     path = data_dir / step_11_pipeline.COLLECTIONS_OUTPUT_FILENAME
     if not path.exists():
         return pl.DataFrame()
@@ -48,7 +48,7 @@ def load_collections(data_dir: Path) -> pl.DataFrame:
 
 def collection_starts_for_file(data_dir: Path, file_path: str) -> list[datetime]:
     """When each MPI collection recorded to `file_path` (a satellite file
-    path, normalized as step 7 does) started, oldest first."""
+    path, normalized as in `satellite_files`) started, oldest first."""
     collections = load_collections(data_dir)
     if "analysis_file" not in collections.columns:
         return []
@@ -63,8 +63,8 @@ def collection_starts_for_file(data_dir: Path, file_path: str) -> list[datetime]
 
 
 def load_analyses(data_dir: Path) -> pl.DataFrame:
-    """Every distinct MPI analysis (step 11's `mpi_analyses.parquet`) --
-    empty if step 11 hasn't run (since analyses were added) yet.
+    """Every distinct MPI analysis (`mpi_analyses.parquet`) --
+    empty if there's no file yet.
     """
     path = data_dir / step_11_pipeline.ANALYSES_OUTPUT_FILENAME
     if not path.exists():
@@ -200,7 +200,7 @@ def time_sync_sources_text(sources_json: str | None) -> str:
 
 
 def response_properties(response_text: str) -> dict[str, Any]:
-    """Every property of an analysis's raw `analysis_response_text` (which
-    step 11 already checked is a JSON object), as sent.
+    """Every property of an analysis's raw `analysis_response_text` (already
+    checked to be a JSON object), as sent.
     """
     return cast("dict[str, Any]", orjson.loads(response_text))

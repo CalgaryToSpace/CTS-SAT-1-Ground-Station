@@ -24,7 +24,7 @@ seconds apart. Two things around a chunk name its file:
     (`bulk_downlink_file_path_sha256_prefix`), or nothing when no downlink
     is running. Stored ones too, replayed from the satellite's store long
     after: each is placed at its own stamp (plus the time a beacon takes to
-    go out), as are live ones. Step 7's `satellite_files.parquet` maps the
+    go out), as are live ones. `satellite_files.parquet` maps the
     prefix back to a path.
 
 Each chunk is attributed, in order, by the header it fits (`header`); else
@@ -93,16 +93,16 @@ whole file's, else every range's it reported (`ExpectedChecksums.check`) --
 and which bytes any checksum vouches for found (`confirmed_ranges`)
 (`downlinked_files.parquet`, with the bytes themselves). Chunks of no
 named file -- a prefix matching no known path, or unattributed and not
-rescued -- are left out of both outputs. Every file step 7 knows of but that
+rescued -- are left out of both outputs. Every file in `satellite_files` that
 was never downlinked gets a row too (no bytes), and every row carries
-step 7's listing and mention columns -- so it's the one list of files.
+`satellite_files`' listing and mention columns -- so it's the one list of files.
 Every chunk's attribution is kept too (`bulk_chunk_attributions.parquet`),
-with `in_file` marking the chunks whose bytes went into their file: step 9
-rebuilds MPI data files from them.
+with `in_file` marking the chunks whose bytes went into their file: MPI
+data files are rebuilt from them.
 A file's `file_timestamp` is the capture time in its own bytes, else the one
-step 7 has from the satellite's responses (see `file_metadata`). A camera
+`satellite_files` has from the satellite's responses (see `file_metadata`). A camera
 image's embedded metadata JSON is kept as `file_metadata`, and the Kp
-observed then (source step 3's `kp_history.parquet`, if there yet) as `kp`.
+observed then (`kp_history.parquet`, if there yet) as `kp`.
 
 Only CRC-valid packets are used. Reads steps 3, 5 and 7's, and source step
 3's, outputs; parquet-in-parquet-out, recomputed from scratch on every run.
@@ -373,7 +373,7 @@ _FILES_SCHEMA = {
     # where the data is the image itself, or isn't one.
     "preview_image": pl.Binary,
     "data": pl.Binary,  # missing bytes are zeros; null if never downlinked
-    # Step 7's `satellite_files` columns -- null for a file it doesn't know.
+    # `satellite_files` columns -- null for a file it doesn't know.
     "reported_sha256": pl.String,  # its `sha256`: the latest one reported
     "listing_status": pl.String,
     "sources": pl.String,
@@ -383,7 +383,7 @@ _FILES_SCHEMA = {
     "last_listed_at": pl.Datetime("us", "UTC"),
 }
 
-# Step 7's columns carried into `_FILES_SCHEMA`, as named there.
+# `satellite_files` columns carried into `_FILES_SCHEMA`, as named there.
 _SATELLITE_FILE_COLUMNS = {
     "sha256": "reported_sha256",
     "listing_status": "listing_status",
@@ -404,7 +404,7 @@ _CHUNK_COLUMNS = (
 
 
 def _headers(mentions: pl.DataFrame) -> pl.DataFrame:
-    """Every downlink header in step 7's mentions, oldest first by when it
+    """Every downlink header in `mentions`, oldest first by when it
     was sent (`h_at`: `sent_at` if `mentions` has it, else `seen_at`).
     """
     sources = [s.value for s in step_7_pipeline.DOWNLINK_HEADER_SOURCES]
@@ -431,7 +431,7 @@ def _headers(mentions: pl.DataFrame) -> pl.DataFrame:
 
 
 def _prefix_paths(files: pl.DataFrame) -> pl.DataFrame:
-    """Path SHA-256 prefix -> path, from step 7's `satellite_files`. On
+    """Path SHA-256 prefix -> path, from `satellite_files`. On
     the (24-bit) chance two paths share a prefix, the one mentioned last
     wins, with a warning.
     """
@@ -506,9 +506,9 @@ def attribute_chunks(
         beacons: CRC-valid `BEACON_EXTENDED_V5PLUS` rows, live or stored:
             `sent_at` (else `received_at`) and
             `bulk_downlink_file_path_sha256_prefix`.
-        mentions: step 7's `satellite_file_mentions`, plus `sent_at` for
+        mentions: `satellite_file_mentions`, plus `sent_at` for
             when each was sent (else `seen_at` is used).
-        files: step 7's `satellite_files`.
+        files: `satellite_files`.
 
     Returns:
         `chunks`, oldest sent first, plus `attribution`, `path_sha256_prefix`,
@@ -957,7 +957,7 @@ def _file_size_and_sha256s(
     file_key: str, chunks: pl.DataFrame, known: dict[str, dict[str, Any]]
 ) -> tuple[int | None, ExpectedChecksums]:
     """A file's size as last reported, and every checksum the satellite
-    reported for it -- from step 7, and the headers it came down under
+    reported for it -- from `satellite_files`, and the headers it came down under
     (only those naming it: another chunk's `h_*` is some other file's).
     """
     row = known.get(file_key) or {}
@@ -1460,7 +1460,7 @@ def reassemble_downlinked_files(
     attributed: pl.DataFrame, files: pl.DataFrame
 ) -> pl.DataFrame:
     """One row per named file in `attribute_chunks`' output (`file_key`),
-    plus one per file in step 7's `files` never downlinked (no `data`, zero
+    plus one per file in `files` never downlinked (no `data`, zero
     downlinks) -- newest downlink first, then newest mentioned. See
     `_FILES_SCHEMA`. Downlinks with a `rejected_reason` (see
     `reject_inconsistent_downlinks`) are left out.
@@ -1497,7 +1497,7 @@ def reassemble_downlinked_files(
         _sha256s=pl.col("sha256s_seen"),
         _range_checksums=pl.col("range_checksums_seen"),
     )
-    never = pl.col("file_key").is_null()  # in step 7, but never downlinked
+    never = pl.col("file_key").is_null()  # known of, but never downlinked
     return (
         downlinked.join(satellite, on="file_path", how="full", coalesce=True)
         .with_columns(
@@ -1574,7 +1574,7 @@ def _with_sent_at(packets: pl.DataFrame, offsets: pl.DataFrame) -> pl.DataFrame:
 
 def with_kp(files: pl.DataFrame, kp_history: pl.DataFrame) -> pl.DataFrame:
     """`files` plus `kp`: the Kp of the 3-hour interval its `file_timestamp`
-    falls in (source step 3's `kp_history`: `time` is each interval's
+    falls in (`kp_history`: `time` is each interval's
     start); null with no timestamp or no Kp for it yet."""
     kp = kp_history.select("time", kp="value").sort("time")
     return (

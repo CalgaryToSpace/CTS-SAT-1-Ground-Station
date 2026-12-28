@@ -5,13 +5,13 @@ Pure data layer: no NiceGUI/rendering concerns live here, just polars. Every
 time here is self-reported (or, for MPI frames, reassembled from
 self-reported timestamps), never when the ground station received it:
 
-  - Beacons: the OBC's time when it built the beacon (step 5's `sampled_at`).
+  - Beacons: the OBC's time when it built the beacon (`sampled_at`).
     Ones stamped before launch are left out: early in the mission, before
     its clock was first set, the OBC stamped beacons with stale
     pre-launch times.
-  - MPI frames: step 9's `collected_at` (interpolated/extrapolated from the
+  - MPI frames: `collected_at` (interpolated/extrapolated from the
     MPI file's own timestamps).
-  - GNSS samples: the receiver's own solution time (step 5's `sampled_at`).
+  - GNSS samples: the receiver's own solution time (`sampled_at`).
 
 Something downlinked many times (a re-sent beacon, a GNSS sample in more
 than one ring buffer dump) still only has one collection time, so each

@@ -1,6 +1,6 @@
 """Step 10: clean MPI frames' pixels, as simple_sat_ops' MPI viewer does.
 
-Reads step 9's `mpi_frames.parquet` and writes `mpi_frames_cleaned.parquet`:
+Reads `mpi_frames.parquet` and writes `mpi_frames_cleaned.parquet`:
 the same rows and columns, plus the frame's pixels after each of the
 cleaning steps (see `cleaning.py` for what each does), as JSON arrays like
 `pixels` and on the same pixel indices:
@@ -41,10 +41,10 @@ Each pixel column is null for a frame that has no value at that step. A frame's 
 values depend on its neighbours (back to its range's background estimate, up
 to 256 frames before it, and the sweeps either side), so they can change as
 more of a recording is downlinked: the whole file is recomputed every run,
-like step 9's. The night reference's also change if more of the recordings
+like `mpi_frames`. The night reference's also change if more of the recordings
 it's measured on is downlinked; the fixed calibration's don't.
 
-Each frame collection (`collection_started_at`, from step 9) is cleaned on
+Each frame collection (`collection_started_at`) is cleaned on
 its own, as the frame counter restarts with every recording.
 """
 
@@ -397,9 +397,9 @@ def _write_parquet_atomic(df: pl.DataFrame, path: Path) -> None:
 
 
 def run(*, data_dir: Path = DEFAULT_DATA_DIR) -> None:
-    """Recompute `mpi_frames_cleaned.parquet` from step 9's output.
+    """Recompute `mpi_frames_cleaned.parquet` from `mpi_frames.parquet`.
 
-    Reads `mpi_frames.parquet` from `data_dir` (where step 9 writes it) and
+    Reads `mpi_frames.parquet` from `data_dir` and
     writes the result back into the same directory -- parquet-in-parquet-out,
     no database involved.
     """

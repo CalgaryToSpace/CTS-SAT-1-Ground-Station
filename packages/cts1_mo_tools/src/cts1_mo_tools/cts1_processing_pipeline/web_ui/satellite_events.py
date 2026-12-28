@@ -1,5 +1,5 @@
-"""Loading `satellite_events_from_beacons.parquet` (step 6's output) and
-`tx_outages.parquet` (step 12's) for the web UI's Satellite Events page.
+"""Loading `satellite_events_from_beacons.parquet` and
+`tx_outages.parquet` for the web UI's Satellite Events page.
 
 Pure data layer: no NiceGUI/rendering concerns live here, just polars -- see
 `pipeline_status.py` for the analogous loader over step 1/2/3's outputs.
@@ -27,7 +27,7 @@ FILENAME = step_6_pipeline.OUTPUT_FILENAME
 
 
 def load_events(data_dir: Path) -> pl.DataFrame:
-    """Every detected event, newest first -- empty if step 6 hasn't run yet."""
+    """Every detected event, newest first -- empty if there's no file yet."""
     path = data_dir / FILENAME
     if not path.exists():
         return pl.DataFrame()
@@ -35,7 +35,7 @@ def load_events(data_dir: Path) -> pl.DataFrame:
 
 
 def load_tx_outages(data_dir: Path) -> pl.DataFrame:
-    """Every detected TX outage, newest first -- empty if step 12 hasn't run."""
+    """Every detected TX outage, newest first -- empty if there's no file yet."""
     path = data_dir / step_12_pipeline.OUTPUT_FILENAME
     if not path.exists():
         return pl.DataFrame()

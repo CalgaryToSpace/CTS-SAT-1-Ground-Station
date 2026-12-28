@@ -1,5 +1,5 @@
 """Overpass prediction for the web UI's Overpasses page: loads the
-satellite's latest TLE from source step 1's TLE history (`tle_history.parquet`),
+satellite's latest TLE from the TLE history (`tle_history.parquet`),
 propagates it with SGP4 (via `satkit`), and finds every window where it's
 above a ground station's horizon.
 
@@ -74,7 +74,7 @@ RAO: Final = GroundStation(
 
 @dataclass(frozen=True, slots=True)
 class Tle:
-    """One TLE: a row of source step 1's `tle_history.parquet` (see
+    """One TLE: a row of `tle_history.parquet` (see
     `source_step_1_pipeline.TLE_HISTORY_SCHEMA`).
     """
 
@@ -124,8 +124,7 @@ def load_latest_tle(
     data_dir: Path, norad_id: str, before: datetime | None = None
 ) -> Tle:
     """The TLE with the latest epoch (up to `before`, if given: the one current
-    then) for `norad_id` in `data_dir`'s `tle_history.parquet` (written by
-    source step 1).
+    then) for `norad_id` in `data_dir`'s `tle_history.parquet`.
 
     Raises:
         LookupError: If there's no TLE history yet, or no TLE in it for

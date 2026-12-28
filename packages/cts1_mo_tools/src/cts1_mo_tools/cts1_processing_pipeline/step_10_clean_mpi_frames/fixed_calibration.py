@@ -13,7 +13,7 @@ output exactly. The same limits apply: pixels 48-112, integration periods
 an extrapolation.
 
 To refit it (e.g. once more dark recordings are downlinked, or if
-`night_reference.DARK_WINDOWS` changes), with step 9's output in the data
+`night_reference.DARK_WINDOWS` changes), with `mpi_frames.parquet` in the data
 directory, run this module (the command's in the pipeline README):
 
     uv run python -m <this module's dotted path> [DATA_DIR]

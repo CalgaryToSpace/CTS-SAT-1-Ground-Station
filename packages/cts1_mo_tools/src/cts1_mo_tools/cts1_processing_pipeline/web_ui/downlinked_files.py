@@ -1,5 +1,5 @@
-"""Loading step 8's `downlinked_files` -- every file on the satellite, and
-what's been reassembled of it from bulk downlinks -- and step 7's mentions,
+"""Loading `downlinked_files` -- every file on the satellite, and
+what's been reassembled of it from bulk downlinks -- and `satellite_file_mentions`,
 for the web UI's Satellite Files and Image Gallery pages; and serving a
 reassembled file's bytes and preview image over HTTP.
 
@@ -115,14 +115,14 @@ def _files_path(data_dir: Path) -> Path:
 
 def load_downlinked_files(data_dir: Path) -> pl.DataFrame:
     """Every file -- reassembled, or known of but never downlinked --
-    newest downlink first, without its bytes; empty if step 8 hasn't run
-    yet.
+    newest downlink first, without its bytes; empty if there's no
+    `downlinked_files.parquet` yet.
     """
     path = _files_path(data_dir)
     if not path.exists():
         return pl.DataFrame()
     files = pl.scan_parquet(path).drop(_BULKY_COLUMNS).collect()
-    # Until step 8 next runs after a deploy.
+    # Until the pipeline next runs after a deploy.
     if "file_timestamp" not in files.columns:
         files = files.with_columns(
             file_timestamp=pl.lit(None, pl.Datetime("us", "UTC"))

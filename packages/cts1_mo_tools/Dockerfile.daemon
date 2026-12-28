@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# Runs the CTS-SAT-1 processing pipeline's `daemon` subcommand (steps 1-3
+# Runs the CTS-SAT-1 processing pipeline's `daemon` subcommand (every step
 # on a loop -- see src/cts1_mo_tools/cts1_processing_pipeline/README.md and
 # ../DEPLOY.md), writing to `CTS1_DATA_DIR`.
 

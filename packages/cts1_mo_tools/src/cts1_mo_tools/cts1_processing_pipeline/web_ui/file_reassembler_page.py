@@ -2,8 +2,8 @@
 `BULK_FILE_DOWNLINK` packet chunks over one or more selected UTC time
 ranges -- see `file_reassembly` for the actual reassembly/decoding logic.
 
-The chunks come from step 3's `everything_decoded.parquet`; the file
-descriptor headers they're cross-checked against come from step 4's
+The chunks come from `everything_decoded.parquet`; the file
+descriptor headers they're cross-checked against come from
 `reassembled_tcmd_responses.parquet`, so a header spanning several
 `TCMD_RESPONSE` frames is read whole.
 """
@@ -803,7 +803,7 @@ def _raw_text_variants(group: _HeaderGroup) -> list[dict[str, Any]]:
 # expandable-row pattern (custom header/body slots) rather than a separate
 # `ui.expansion` per group -- keeps every group in the one table. Expanding
 # shows every property the header carried (not just the columns above) and
-# its raw text, exactly as step 4 reassembled it.
+# its raw text, exactly as reassembled.
 _HEADER_TABLE_HEADER_SLOT = r"""
     <q-tr :props="props">
         <q-th auto-width />
@@ -1072,7 +1072,7 @@ def _reassembler_results(
         ui.label("Header candidates").classes("text-lg font-bold")
         if tcmd_responses is None:
             ui.label(
-                f"Step 4 hasn't produced {step_4_pipeline.OUTPUT_FILENAME} yet, "
+                f"The pipeline hasn't produced {step_4_pipeline.OUTPUT_FILENAME} yet, "
                 "so there are no reassembled TCMD_RESPONSE headers to show."
             ).classes("text-caption text-warning")
         else:
