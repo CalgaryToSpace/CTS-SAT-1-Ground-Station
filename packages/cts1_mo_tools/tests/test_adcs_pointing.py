@@ -37,3 +37,15 @@ def test_look_angles() -> None:
     # Vectorised over satellite positions.
     many = p.geodetic_to_ecef_m(np.zeros(3), np.array([0, 5, 10]), 500e3)
     assert np.all(np.diff(p.off_nadir_deg(many, target)) > 0)
+
+
+def test_tracked_point_inverts_tracking_target() -> None:
+    for point in ((53.5, -113.5, 0.0), (76.32, 87.84, 110e3), (-60.0, 179.0, 200e3)):
+        lat, lon, h_m = p.tracked_point(*p.tracking_target(*point))
+        assert _close(lat, point[0], 1e-6)
+        assert _close(lon, point[1], 1e-6)
+        assert _close(h_m, point[2], 0.1)
+    # As in an image's metadata: aimed at the aurora's layer.
+    lat, _, h_m = p.tracked_point(-8.69, 65.33, 92326)
+    assert _close(lat, 65.47, 0.01)
+    assert _close(h_m, 110e3, 100)

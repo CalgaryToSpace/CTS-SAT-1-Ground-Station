@@ -14,10 +14,12 @@ The ADCS angles are about the orbit frame (x along the track, y to its right,
 z down): positive pitch looks forward and positive roll to the left of the
 track. Their order and signs were fitted to the target-tracking images, whose
 metadata says what the camera was aimed at (median miss 2.3 deg, worst 6 deg,
-over 20 images); yaw's sign isn't constrained by that fit (and is under 4 deg
-in every image so far). The picture is also turned `CAMERA_ROTATION_DEG` about
-the boresight, and its roll offset by `ROLL_OFFSET_DEG`, both measured from
-landmarks (see those constants).
+over 20 images). That fit doesn't constrain yaw's sign (yaw is under 4 deg in
+every image so far), but simple_sat_ops' check against the ADCS's own logs does,
+and agrees with the order and signs here: 0.13 deg median off the logged
+quaternions, over 551 records (its src/orbit/attitude.h). The picture is also
+turned `CAMERA_ROTATION_DEG` about the boresight, and its roll offset by
+`ROLL_OFFSET_DEG`, both measured from landmarks (see those constants).
 
 A night image is projected onto the aurora's emission layer
 (`EMISSION_HEIGHT_KM["aurora"]`), unless asked to put it on the ground (where
@@ -47,7 +49,9 @@ __all__ = [
     "PROJECTIONS",
     "ROLL_OFFSET_DEG",
     "Camera",
+    "CaptureLook",
     "camera_at",
+    "capture_look",
     "footprint_bounds",
     "grid_lines",
     "image_map_overlay_url",
@@ -62,6 +66,8 @@ __all__ = [
 
 import io
 from dataclasses import dataclass
+from datetime import timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlencode
@@ -75,6 +81,7 @@ from loguru import logger
 from PIL import Image
 
 from cts1_mo_tools import adcs_pointing as pointing
+from cts1_mo_tools.cts1_decode_satnogs_packets import ecef_to_geodetic
 from cts1_mo_tools.cts1_processing_pipeline import orbit
 from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
     pipeline as source_step_1_pipeline,
@@ -515,14 +522,17 @@ def reproject(
     return out.getvalue()
 
 
+def _adcs(metadata_json: str | None) -> dict[str, Any]:
+    """The ADCS's state in an image's metadata ({} if it has none)."""
+    if metadata_json is None:
+        return {}
+    adcs = cast("dict[str, Any]", orjson.loads(metadata_json)).get("adcs")
+    return cast("dict[str, Any]", adcs) if isinstance(adcs, dict) else {}
+
+
 def _rpy_deg(metadata_json: str | None) -> tuple[float, float, float] | None:
     """The ADCS's (roll, pitch, yaw) from an image's metadata, if it has them."""
-    if metadata_json is None:
-        return None
-    adcs = cast("dict[str, Any]", orjson.loads(metadata_json)).get("adcs")
-    if not isinstance(adcs, dict):
-        return None
-    rpy = cast("dict[str, Any]", adcs).get("rpy_deg")
+    rpy = _adcs(metadata_json).get("rpy_deg")
     if not (isinstance(rpy, list) and len(cast("list[Any]", rpy)) == 3):  # noqa: PLR2004
         return None
     roll, pitch, yaw = (float(a) for a in cast("list[Any]", rpy))
@@ -553,6 +563,112 @@ def _geometry(
     night = sun_elevation_deg is not None and sun_elevation_deg < 0
     on_aurora = night and not night_on_ground
     return camera, AURORA_HEIGHT_M if on_aurora else 0.0, rpy is None
+
+
+# ADCS control modes that point the camera at the tracking target.
+_TARGET_TRACKING_MODES = (7, 15)
+
+# Geodetic latitude and longitude (deg), and height above the ellipsoid (m).
+Point = tuple[float, float, float]
+
+
+def _target(metadata_json: str | None) -> Point | None:
+    """The point the ADCS was tracking, if it was in a target-tracking mode."""
+    adcs = _adcs(metadata_json)
+    target = adcs.get("target")
+    if adcs.get("ctrl_mode") not in _TARGET_TRACKING_MODES or not isinstance(
+        target, dict
+    ):
+        return None
+    target = cast("dict[str, Any]", target)
+    if "err" in target:
+        return None
+    return pointing.tracked_point(target["lon_deg"], target["lat_deg"], target["alt_m"])
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureLook:
+    """Where the satellite was for an image, and where it looked."""
+
+    satellite: Point
+    has_attitude: bool
+    # Where the picture's centre meets the ground, by the ADCS's attitude; None
+    # without one, or if it's past the horizon.
+    centre: Point | None
+    # And by night, where it meets the aurora's layer.
+    aurora_centre: Point | None
+    target: Point | None
+    # How far (deg) ahead of straight down the camera looked along the track, and
+    # to its left; None without an attitude.
+    ahead_left_deg: tuple[float, float] | None
+    # The picture's edges on the ground, the top one first, each a list of
+    # points; the parts past the horizon (or `_MAX_RANGE_M`) are left out.
+    edges: list[list[Point]]
+    # The ground track up to `time`, and on from it.
+    track_before: list[Point]
+    track_after: list[Point]
+
+
+def _edges(camera: Camera) -> list[list[Point]]:
+    """See `CaptureLook.edges`."""
+    right, bottom = WIDTH_PX - 1, HEIGHT_PX - 1
+    corners = [(0, 0), (right, 0), (right, bottom), (0, bottom), (0, 0)]
+    edges: list[list[Point]] = []
+    for (u0, v0), (u1, v1) in pairwise(corners):
+        points = _ray_to_layer(
+            camera, np.linspace(u0, u1, 33), np.linspace(v0, v1, 33), 0.0
+        )
+        seen = points[~np.isnan(points[:, 0])]
+        lat, lon = pointing.ecef_to_lat_lon_deg(seen)
+        edges.append([(float(a), float(b), 0.0) for a, b in zip(lat, lon, strict=True)])
+    return edges
+
+
+_TRACK_STEPS_S = range(0, 301, 15)
+
+
+def _track(tle_history: pl.DataFrame, time: datetime, direction: int) -> list[Point]:
+    """The ground track from `time`, for 5 min on (`direction` 1) or back (-1)."""
+    times = [time + timedelta(seconds=direction * s) for s in _TRACK_STEPS_S]
+    track = orbit.ephemeris(tle_history, times).drop_nulls("tle_epoch")
+    return [
+        (lat, lon, 0.0)
+        for lat, lon in track.select("latitude_deg", "longitude_deg").iter_rows()
+    ]
+
+
+def capture_look(
+    data_dir: Path,
+    time: datetime | None,
+    metadata_json: str | None,
+    sun_elevation_deg: float | None,
+) -> CaptureLook | None:
+    """None without a time or a TLE before it."""
+    tle_history = _load_tle_history(data_dir)
+    geometry = _geometry(tle_history, time, metadata_json, sun_elevation_deg)
+    if time is None or geometry is None:
+        return None
+    camera, height_m, assumed_nadir = geometry
+    rpy = _rpy_deg(metadata_json)
+
+    def centre_at(layer_m: float) -> Point | None:
+        x, y, z = pointing.ray_to_ellipsoid_m(camera.position, camera.bore, layer_m)
+        if assumed_nadir or np.isnan(x):
+            return None
+        return ecef_to_geodetic(float(x), float(y), float(z))
+
+    sat_x, sat_y, sat_z = camera.position
+    return CaptureLook(
+        satellite=ecef_to_geodetic(float(sat_x), float(sat_y), float(sat_z)),
+        has_attitude=not assumed_nadir,
+        centre=centre_at(0.0),
+        aurora_centre=centre_at(height_m) if height_m else None,
+        target=_target(metadata_json),
+        ahead_left_deg=None if rpy is None else (rpy[1], rpy[0] + ROLL_OFFSET_DEG),
+        edges=[] if assumed_nadir else _edges(camera),
+        track_before=_track(tle_history, time, -1),
+        track_after=_track(tle_history, time, 1),
+    )
 
 
 def load_map_images(

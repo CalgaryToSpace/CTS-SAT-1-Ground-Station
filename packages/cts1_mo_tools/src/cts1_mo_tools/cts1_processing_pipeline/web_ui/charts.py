@@ -28,7 +28,7 @@ import polars as pl
 
 from cts1_mo_tools.cts1_decode_satnogs_packets import TIME_SYNC_SOURCE_MAP
 
-from .data import BEACON_TIME_COLUMN
+from .data import BEACON_TIME_COLUMN, COARSE_SUN_SENSORS
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -383,18 +383,9 @@ BEACON_CHART_GROUPS: list[tuple[str, list[ChartSpec]]] = [
             ),
             ChartSpec(
                 "Raw Coarse Sun Sensors",
-                [
-                    "adcs_raw_css_1",
-                    "adcs_raw_css_2",
-                    "adcs_raw_css_3",
-                    "adcs_raw_css_4",
-                    "adcs_raw_css_5",
-                    "adcs_raw_css_6",
-                    "adcs_raw_css_7",
-                    "adcs_raw_css_9",
-                ],
+                list(COARSE_SUN_SENSORS),
                 unit="raw",
-                labels=["css1", "css2", "css3", "css4", "css5", "css6", "css7", "css9"],
+                labels=list(COARSE_SUN_SENSORS.values()),
             ),
         ],
     ),
@@ -553,7 +544,13 @@ def chart_option(spec: ChartSpec, df: pl.DataFrame) -> dict[str, Any] | None:
             "bottom": 30,
         },
         "tooltip": {"trigger": "axis"},
-        "legend": {"show": len(available) > 1, "top": 26},
+        # One scrolling row: long names would wrap over the plot.
+        "legend": {
+            "show": len(available) > 1,
+            "top": 26,
+            "type": "scroll",
+            "width": "70%",  # Clear of the y-axis labels.
+        },
         "xAxis": {"type": "time"},
         "yAxis": y_axes if has_right_axis else y_axes[0],
         "dataZoom": [{"type": "inside"}],

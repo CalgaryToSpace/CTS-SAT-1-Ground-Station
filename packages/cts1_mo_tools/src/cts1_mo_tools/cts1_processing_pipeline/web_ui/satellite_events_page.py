@@ -325,10 +325,6 @@ def build_satellite_events_page(data_dir: Path) -> None:
     }
 
     @ui.refreshable
-    def tx_outages() -> None:
-        _tx_outages_table(satellite_events.load_tx_outages(data_dir))
-
-    @ui.refreshable
     def content() -> None:
         events = satellite_events.load_events(data_dir)
         enabled = [et for et, checked in selected_types.items() if checked]
@@ -337,13 +333,7 @@ def build_satellite_events_page(data_dir: Path) -> None:
         _events_table(events)
 
     with page_shell():
-        with ui.row().classes("w-full items-center justify-between"):
-            ui.label("Satellite Events").classes("text-2xl font-bold")
-            ui.button(
-                "Refresh",
-                icon="refresh",
-                on_click=lambda: (tx_outages.refresh(), content.refresh()),
-            )
+        ui.label("Satellite Events").classes("text-2xl font-bold")
         with ui.card().classes("w-full"):
             ui.label("Satellite Events").classes("text-lg font-bold")
             ui.label(
@@ -354,4 +344,4 @@ def build_satellite_events_page(data_dir: Path) -> None:
             ).classes("text-caption text-grey")
             _event_type_filter(selected_types, on_change=content.refresh)
             content()
-        tx_outages()
+        _tx_outages_table(satellite_events.load_tx_outages(data_dir))

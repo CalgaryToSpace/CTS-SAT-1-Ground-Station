@@ -350,9 +350,7 @@ def load_series(
             .sort(_TIME)
             .collect()
         )
-    if df.height > MAX_POINTS_PER_SOURCE:
-        df = df.gather_every(-(-df.height // MAX_POINTS_PER_SOURCE))
-    return df
+    return beacon_data.thin_rows(df, MAX_POINTS_PER_SOURCE)
 
 
 def load_fields(

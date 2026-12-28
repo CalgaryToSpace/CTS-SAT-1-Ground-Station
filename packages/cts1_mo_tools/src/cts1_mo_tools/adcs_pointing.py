@@ -3,7 +3,7 @@
 `CTS1+adcs_set_tracking_controller_target_reference(lon,lat,alt)` takes the
 target's *geocentric* latitude (not the geodetic latitude maps and GPS use)
 and its altitude above the *equatorial radius* (not above the ellipsoid);
-`tracking_target` converts a map point to those.
+`tracking_target` converts a map point to those, and `tracked_point` back.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ __all__ = [
     "horizon_off_nadir_deg",
     "off_nadir_deg",
     "ray_to_ellipsoid_m",
+    "tracked_point",
     "tracking_reference_command",
     "tracking_target",
     "up_vector",
@@ -29,6 +30,8 @@ import math
 from typing import Final
 
 import numpy as np
+
+from cts1_mo_tools.cts1_decode_satnogs_packets import ecef_to_geodetic
 
 WGS84_A_M: Final = 6_378_137.0
 """Equatorial radius (m)."""
@@ -109,6 +112,19 @@ def tracking_target(
     x, y, z = (float(v) for v in geodetic_to_ecef_m(lat_deg, lon_deg, h_m))
     rxy = math.hypot(x, y)
     return lon_deg, math.degrees(math.atan2(z, rxy)), math.hypot(rxy, z) - WGS84_A_M
+
+
+def tracked_point(
+    lon_deg: float, lat_gc_deg: float, alt_m: float
+) -> tuple[float, float, float]:
+    """`tracking_target`'s inverse: the geodetic (lat, lon, height above the
+    ellipsoid in m) of a tracking reference."""
+    r, lat, lon = WGS84_A_M + alt_m, math.radians(lat_gc_deg), math.radians(lon_deg)
+    return ecef_to_geodetic(
+        r * math.cos(lat) * math.cos(lon),
+        r * math.cos(lat) * math.sin(lon),
+        r * math.sin(lat),
+    )
 
 
 def tracking_reference_command(

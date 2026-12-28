@@ -23,6 +23,7 @@ __all__ = [
     "BEACON_EXTENDED_PACKET_TYPES",
     "BEACON_PACKET_TYPES",
     "BEACON_TIME_COLUMN",
+    "COARSE_SUN_SENSORS",
     "DEFAULT_PARQUET_PATH",
     "DEFAULT_REASSEMBLED_TCMD_PATH",
     "MAGNETIC_FIELD_COLUMNS",
@@ -42,6 +43,7 @@ __all__ = [
     "local_max_index",
     "newest_rows",
     "round_down_datetime",
+    "thin_rows",
     "v5plus_receive_delay_vs_time_since_sync",
 ]
 
@@ -95,6 +97,19 @@ MAGNETIC_FIELD_COLUMNS = (
     "adcs_magnetic_field_y_uT",
     "adcs_magnetic_field_z_uT",
 )
+# The raw coarse sun sensor readings (0-255) -- also extended beacons only -- and
+# their names, with faces as in the firmware's `camera_capture_blob_main.c`.
+# Sensors 8 (dead) and 10 (not fitted) aren't in the beacon.
+COARSE_SUN_SENSORS = {
+    "adcs_raw_css_1": "CSS1 (MPI)",
+    "adcs_raw_css_2": "CSS2 (MPI)",
+    "adcs_raw_css_3": "CSS3 (anti-normal)",
+    "adcs_raw_css_4": "CSS4 (normal)",
+    "adcs_raw_css_5": "CSS5 (zenith)",
+    "adcs_raw_css_6": "CSS6 (antenna)",
+    "adcs_raw_css_7": "CSS7 (nadir)",
+    "adcs_raw_css_9": "CSS9 (antenna)",
+}
 # Carried alongside each attitude frame, but not what makes a row a frame.
 ATTITUDE_MODE_COLUMNS = ("adcs_attitude_estimation_mode", "adcs_control_mode")
 
@@ -143,6 +158,11 @@ def round_down_datetime(dt: datetime, step: timedelta) -> datetime:
     same across repeat loads, and they hit the loaders' cache.
     """
     return dt - (dt - datetime.min.replace(tzinfo=dt.tzinfo)) % step
+
+
+def thin_rows(df: pl.DataFrame, max_rows: int) -> pl.DataFrame:
+    """Every nth row of `df`, with the smallest n that leaves at most `max_rows`."""
+    return df.gather_every(max(1, -(-df.height // max_rows)))
 
 
 def _scan(path: Path) -> pl.LazyFrame | None:
@@ -306,11 +326,16 @@ def load_attitude_window(
 
 
 def load_adcs_between(path: Path, start: datetime, end: datetime) -> pl.DataFrame:
-    """`BEACON_TIME_COLUMN` + `ATTITUDE_COLUMNS` + `MAGNETIC_FIELD_COLUMNS` for
+    """`BEACON_TIME_COLUMN` + `ATTITUDE_COLUMNS` + `MAGNETIC_FIELD_COLUMNS` +
+    `COARSE_SUN_SENSORS` for
     every extended beacon timestamped in [`start`, `end`] that carries any of
     them, oldest first and one per onboard time.
     """
-    columns = (*ATTITUDE_COLUMNS, *MAGNETIC_FIELD_COLUMNS)
+    columns = (
+        *ATTITUDE_COLUMNS,
+        *MAGNETIC_FIELD_COLUMNS,
+        *COARSE_SUN_SENSORS,
+    )
     lf = _scan_beacons(path, packet_types=BEACON_EXTENDED_PACKET_TYPES, since=start)
     if lf is None:
         return pl.DataFrame(
