@@ -36,7 +36,7 @@ __all__ = [
     "check_login",
     "coastline_spots",
     "downlink_all_rows",
-    "downlink_file_counts",
+    "downlink_file_table",
     "downlink_targets",
     "file_made_times",
     "invalid_fields",
@@ -1920,19 +1920,40 @@ def downlink_all_rows(  # noqa: C901, PLR0913
     return sorted(rows, key=lambda r: r["tsexec_start"])
 
 
-def downlink_file_counts(
+def downlink_file_table(
     rows: list[dict[str, Any]], targets: list[tuple[str, int]]
-) -> tuple[int, int, int]:
-    """Of `downlink_all_rows`' `targets` and the `rows` it gave for them, how
-    many files: in `targets`, with any target in `rows`, and with them all.
+) -> list[dict[str, Any]]:
+    """A row per file of `downlink_all_rows`' `targets`, in order, with what the
+    `rows` it gave for them send: its path, the bytes and chunks (targets) to
+    downlink, how many of those chunks are planned, how many downlinks that is
+    with repeats, and when the first starts ("" if none).
     """
-    sent = {r["telecommand"] for r in rows}
-    files: dict[str, list[bool]] = {}
-    for target, _ in targets:
-        files.setdefault(target.split(";", 1)[0], []).append(
-            BULK_DOWNLINK_COMMAND.format(target=target) in sent
+    sent = {r["telecommand"]: r for r in rows}
+    files: dict[str, dict[str, Any]] = {}
+    for target, length in targets:
+        path = target.split(";", 1)[0]
+        f = files.setdefault(
+            path,
+            {
+                "path": path,
+                "bytes": 0,
+                "chunks": 0,
+                "planned": 0,
+                "downlinks": 0,
+                "first": "",
+            },
         )
-    return len(files), sum(map(any, files.values())), sum(map(all, files.values()))
+        f["bytes"] += length
+        f["chunks"] += 1
+        if r := sent.get(BULK_DOWNLINK_COMMAND.format(target=target)):
+            first, last = (
+                parse_stored_time(r[k]) for k in ("tsexec_start", "tsexec_end")
+            )
+            interval = timedelta(seconds=int(r["interval"].removesuffix(" sec")))
+            f["planned"] += 1
+            f["downlinks"] += (last - first) // interval + 1
+            f["first"] = min(f["first"] or r["tsexec_start"], r["tsexec_start"])
+    return list(files.values())
 
 
 def _camera_mode(sun_elevation_deg: float) -> str:

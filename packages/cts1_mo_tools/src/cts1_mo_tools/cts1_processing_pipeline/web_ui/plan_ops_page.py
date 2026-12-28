@@ -2160,7 +2160,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     "Station scores) filled first, with the files listed first. "
                     "Each is repeated more the worse the stations listening are "
                     "at hearing packets, but less (down to Min repeats) if "
-                    "that fits more files."
+                    "that fits more files. Untick files to leave them out."
                 ).classes("text-sm")
                 all_paths = ui.input(
                     "Paths containing (blank = all)", value="camera/"
@@ -2209,6 +2209,29 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         precision=0,
                     ).classes("flex-1")
                     all_overhead = _overhead_number().classes("flex-1")
+                all_table = ui.table(
+                    columns=[
+                        {
+                            "name": k,
+                            "label": label,
+                            "field": k,
+                            "sortable": True,
+                            "align": align,
+                        }
+                        for k, label, align in (
+                            ("path", "File", "left"),
+                            ("bytes", "To downlink (B)", "right"),
+                            ("chunks", "Chunks", "right"),
+                            ("planned", "Chunks that fit", "right"),
+                            ("downlinks", "Downlinks, with repeats", "right"),
+                            ("first", "First downlink (UTC)", "left"),
+                        )
+                    ],
+                    rows=[],
+                    row_key="path",
+                    selection="multiple",
+                ).classes("w-full")
+                all_table.props("dense virtual-scroll").style("height: 20rem")
                 with ui.expansion("Station scores").classes("w-full"):
                     ui.label(
                         "Of the packets other stations heard during a "
@@ -2689,9 +2712,11 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 [f for f, on in picked if on.value] or [files.clear()]
             ).unique("file_path", keep="first", maintain_order=True)
 
-        def _all_targets() -> list[tuple[str, int]]:
-            """What Downlink all tries to fit: the missing files' targets, but
-            ones its path and size inputs leave out."""
+        all_unticked: set[str] = set()  # Paths; kept while filtered out.
+
+        def _matching_targets() -> list[tuple[str, int]]:
+            """The missing files' targets, but ones Downlink all's path and
+            size inputs leave out."""
             return [
                 (target, length)
                 for target, length in plan_ops.downlink_targets(
@@ -2701,6 +2726,33 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 )
                 if (all_paths.value or "") in target.split(";", 1)[0]
             ]
+
+        def _all_targets() -> list[tuple[str, int]]:
+            """What Downlink all tries to fit: the ticked files' targets."""
+            return [
+                t
+                for t in _matching_targets()
+                if t[0].split(";", 1)[0] not in all_unticked
+            ]
+
+        def _show_all_files(rows: list[dict[str, Any]] | None = None) -> None:
+            """The matching files, with what `rows` plan for the ticked ones
+            (blank if not given: not worked out yet)."""
+            try:
+                table = plan_ops.downlink_file_table(rows or [], _matching_targets())
+            except ValueError:  # A bad chunk size: `_count` says so.
+                table = []
+            for f in table:
+                if rows is None or f["path"] in all_unticked:
+                    f.update(planned="", downlinks="", first="")
+            all_table.rows = table
+            all_table.selected = [f for f in table if f["path"] not in all_unticked]
+            all_table.update()
+
+        def _on_all_ticked() -> None:
+            ticked = {f["path"] for f in all_table.selected}
+            all_unticked.difference_update(ticked)
+            all_unticked.update({f["path"] for f in all_table.rows} - ticked)
 
         def _calib_rpy() -> tuple[float, float, float]:
             roll, pitch, yaw = (float(f.value or 0) for f in calib_rpy)
@@ -2938,6 +2990,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 return
             count.text = "Counting rows..."
             count_spinner.set_visibility(True)
+            if _on(all_tab):
+                _show_all_files()
             try:
                 rows = await _build()
                 text = f"Populate will add {plural(len(rows), 'row')}"
@@ -2971,12 +3025,13 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 text += "."
                 if _on(region_photo_tab):
                     text += f"\n{plan_ops.region_photo_moon_note(rows)}"
-                if _on(all_tab):
-                    matching, sent, whole = plan_ops.downlink_file_counts(
-                        rows, _all_targets()
-                    )
+                if _on(all_tab) and mine == generation:
+                    _show_all_files(rows)
+                    table = plan_ops.downlink_file_table(rows, _all_targets())
+                    sent = sum(f["planned"] > 0 for f in table)
+                    whole = sum(f["planned"] == f["chunks"] for f in table)
                     text += (
-                        f" Downlinks {sent} of {plural(matching, 'matching file')}"
+                        f" Downlinks {sent} of {plural(len(table), 'ticked file')}"
                         + (f" ({sent - whole} only partly)" if sent > whole else "")
                         + "."
                     )
@@ -3094,6 +3149,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
         delete_paths.on_value_change(_refresh_deletable)
         delete_paths.on_value_change(_count)
         delete_table.on_select(_count)
+        all_table.on_select(_on_all_ticked)
+        all_table.on_select(_count)
         _refresh_dirs()
         dirs_table.selected = list(dirs_table.rows)  # All ticked at first.
         dirs_table.update()

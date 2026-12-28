@@ -469,15 +469,25 @@ def test_downlink_all_rows() -> None:
     )
 
 
-def test_downlink_file_counts() -> None:
-    targets = [("a;0;0", 9), ("b;0;9", 9), ("b;9;9", 9), ("c;0;0", 9)]
+def test_downlink_file_table() -> None:
+    targets = [("a;0;0", 9), ("b;0;9", 9), ("b;9;5", 5), ("c;0;0", 9)]
     rows = [
-        {"telecommand": plan_ops.BULK_DOWNLINK_COMMAND.format(target=t)}
-        for t in ("a;0;0", "b;9;9")
+        {
+            "tsexec_start": f"2026-07-01 00:0{minute}:00",
+            "tsexec_end": f"2026-07-01 00:0{minute}:{last_sec}",
+            "interval": "20 sec",
+            "telecommand": plan_ops.BULK_DOWNLINK_COMMAND.format(target=t),
+        }
+        for t, minute, last_sec in (("b;9;5", 1, "40"), ("a;0;0", 2, "00"))
     ]
+    table = plan_ops.downlink_file_table(rows, targets)
     # "b" only partly, "c" not at all.
-    assert plan_ops.downlink_file_counts(rows, targets) == (3, 2, 1)
-    assert plan_ops.downlink_file_counts([], []) == (0, 0, 0)
+    assert [tuple(f.values()) for f in table] == [
+        ("a", 9, 1, 1, 1, "2026-07-01 00:02:00"),
+        ("b", 14, 2, 1, 3, "2026-07-01 00:01:00"),
+        ("c", 9, 1, 0, 0, ""),
+    ]
+    assert plan_ops.downlink_file_table([], []) == []
 
 
 def test_downlink_all_rows_waits_for_files_to_be_made() -> None:
