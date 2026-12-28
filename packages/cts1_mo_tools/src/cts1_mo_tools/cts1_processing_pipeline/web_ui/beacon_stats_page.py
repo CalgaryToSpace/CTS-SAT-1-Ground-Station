@@ -73,6 +73,11 @@ UPCOMING_PASSES_LOOKAHEAD = timedelta(days=2)
 # browser to finish mounting its charts before giving up and hiding anyway.
 CHART_MOUNT_TIMEOUT_SEC = 15.0
 
+# shortcut: evenly thins beacons past this (a bit over 7 days' worth) so a long
+# Custom window doesn't crash the page, which can hide short spikes; switch to
+# per-bucket min/max if that matters.
+MAX_CHART_BEACONS = 30_000
+
 # Bucket width for the "SatNOGS Stats" packet-count histogram.
 PACKET_COUNT_WINDOW = timedelta(hours=6)
 
@@ -458,7 +463,14 @@ def _render_chart_group(title: str, options: list[dict[str, Any]]) -> None:
 def _chart_groups(
     path: Path, *, since: datetime | None, until: datetime | None = None
 ) -> None:
-    beacons = beacon_data.load_beacon_window(path, since=since, until=until)
+    all_beacons = beacon_data.load_beacon_window(path, since=since, until=until)
+    beacons = beacon_data.thin_rows(all_beacons, MAX_CHART_BEACONS)
+    if beacons.height < all_beacons.height:
+        ui.label(
+            f"Charts show an evenly spaced {beacons.height:,} of the "
+            f"{all_beacons.height:,} beacons in this window, so short events may "
+            "be missing. Pick a shorter window to see every beacon."
+        ).classes("text-warning")
     packet_counts = beacon_data.load_packet_counts_per_window(
         path, since=since, until=until, every=PACKET_COUNT_WINDOW
     )
@@ -488,7 +500,9 @@ def _chart_groups(
         packet_counts, title="Packets Received per 6h Window, by Packet Type"
     )
     receive_delay = receive_delay_option(
-        beacon_data.beacon_receive_delay_medians(beacons, every=RECEIVE_DELAY_WINDOW),
+        beacon_data.beacon_receive_delay_medians(
+            all_beacons, every=RECEIVE_DELAY_WINDOW
+        ),
         title="Satellite Clock Correction (received_at - utc_time), 1h Median",
     )
     receive_delay_vs_sync = receive_delay_vs_time_since_sync_option(

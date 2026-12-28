@@ -42,6 +42,7 @@ __all__ = [
     "local_max_index",
     "newest_rows",
     "round_down_datetime",
+    "thin_rows",
     "v5plus_receive_delay_vs_time_since_sync",
 ]
 
@@ -143,6 +144,11 @@ def round_down_datetime(dt: datetime, step: timedelta) -> datetime:
     same across repeat loads, and they hit the loaders' cache.
     """
     return dt - (dt - datetime.min.replace(tzinfo=dt.tzinfo)) % step
+
+
+def thin_rows(df: pl.DataFrame, max_rows: int) -> pl.DataFrame:
+    """Every nth row of `df`, with the smallest n that leaves at most `max_rows`."""
+    return df.gather_every(max(1, -(-df.height // max_rows)))
 
 
 def _scan(path: Path) -> pl.LazyFrame | None:

@@ -22,6 +22,7 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.data import (
     latest_local_max_pending_tcmd_count,
     load_attitude_window,
     load_beacon_window,
+    thin_rows,
     v5plus_receive_delay_vs_time_since_sync,
 )
 
@@ -505,3 +506,11 @@ def test_v5plus_receive_delay_vs_time_since_sync(tmp_path: Path) -> None:
     ]
     empty = v5plus_receive_delay_vs_time_since_sync(pl.DataFrame())
     assert receive_delay_vs_time_since_sync_option(empty, title="drift") is None
+
+
+def test_thin_rows_caps_rows_evenly() -> None:
+    df = pl.DataFrame({"i": range(11)})
+    assert thin_rows(df, 11)["i"].to_list() == list(range(11))
+    assert thin_rows(df, 10)["i"].to_list() == [0, 2, 4, 6, 8, 10]
+    assert thin_rows(df, 5)["i"].to_list() == [0, 3, 6, 9]
+    assert thin_rows(pl.DataFrame(), 5).is_empty()
