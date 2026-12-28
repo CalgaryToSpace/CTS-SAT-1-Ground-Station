@@ -6,6 +6,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import polars as pl
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.beacon_stats_page import (
+    _filesystem_readout,  # pyright: ignore[reportPrivateUsage]
+)
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.charts import (
     BEACON_CHART_GROUPS,
     chart_option,
@@ -196,6 +199,23 @@ def test_filesystem_usage_is_charted_from_its_own_rows(tmp_path: Path) -> None:
         [_ms(_NOW - timedelta(hours=3)), 80.0],
         [_ms(_NOW - timedelta(hours=1)), 81.74],
     ]
+
+
+def test_filesystem_readout_is_the_latest_reading_however_old(tmp_path: Path) -> None:
+    path = tmp_path / "satellite_telemetry.parquet"
+    assert _filesystem_readout(path) is None
+    pl.DataFrame(
+        {
+            "sampled_at": [_NOW - timedelta(days=d) for d in (40, 41, 39)],
+            "source": ["filesystem_stats", "filesystem_stats", "beacon"],
+            "fs_used_percent": [81.74, 80.0, None],
+        }
+    ).write_parquet(path)
+    readout = _filesystem_readout(path)
+    assert readout is not None
+    assert readout.startswith(
+        f"Latest: 81.74% used at {_NOW - timedelta(days=40):%Y-%m-%d %H:%M:%S} UTC"
+    )
 
 
 def test_v5_fields_charted() -> None:

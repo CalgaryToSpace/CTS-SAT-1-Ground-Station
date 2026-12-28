@@ -422,8 +422,25 @@ async def _wait_for_charts_mounted(grid: ui.element, count: int) -> None:
         await ui.run_javascript(js, timeout=CHART_MOUNT_TIMEOUT_SEC + 1)
 
 
-def _render_chart_group(title: str, options: list[dict[str, Any]]) -> None:
-    """One collapsible chart group, with charts mounted lazily on first expand.
+def _filesystem_readout(telemetry_path: Path) -> str | None:
+    """The latest filesystem usage reading ever received, whatever the chart
+    window: there are only a few a day at most."""
+    readings = beacon_data.load_filesystem_stats(telemetry_path)
+    if readings.is_empty():
+        return None
+    row = readings.drop_nulls("fs_used_percent").tail(1).to_dicts()
+    if not row:
+        return None
+    return f"Latest: {row[0]['fs_used_percent']:.2f}% used at " + _beacon_time_caption(
+        row[0]
+    )
+
+
+def _render_chart_group(
+    title: str, options: list[dict[str, Any]], *, readout: str | None = None
+) -> None:
+    """One collapsible chart group, with charts mounted lazily on first expand,
+    under `readout` (shown even with no charts to go with it).
 
     An `ui.echart` is a real ECharts instance in the browser (its own canvas,
     its own render loop) -- mounting all ~47 of them up front, even behind a
@@ -433,10 +450,10 @@ def _render_chart_group(title: str, options: list[dict[str, Any]]) -> None:
     user currently has expanded. That first open can take a moment, so a
     loading indicator stays up until the browser has actually drawn them.
     """
-    if not options:
+    if not options and readout is None:
         return
 
-    built = False
+    built = not options
 
     async def _on_toggle(e: events.ValueChangeEventArguments) -> None:
         nonlocal built
@@ -460,6 +477,8 @@ def _render_chart_group(title: str, options: list[dict[str, Any]]) -> None:
     with ui.expansion(title, value=False, on_value_change=_on_toggle).classes(
         "w-full border rounded"
     ):
+        if readout is not None:
+            ui.label(readout).classes("text-base font-medium p-2")
         container = ui.column().classes("w-full")
 
 
@@ -503,7 +522,13 @@ def _chart_groups(
         how="diagonal",
     )
     for title, specs in BEACON_CHART_GROUPS:
-        _render_chart_group(title, _chart_options(specs, charted))
+        _render_chart_group(
+            title,
+            _chart_options(specs, charted),
+            readout=_filesystem_readout(telemetry_path)
+            if title == "OBC Filesystem"
+            else None,
+        )
 
     # Right after the loop, so it sits with the ADCS groups that end it.
     adcs_errors = channel_states_option(
