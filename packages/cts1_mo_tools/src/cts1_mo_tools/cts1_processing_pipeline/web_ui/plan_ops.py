@@ -83,6 +83,7 @@ import json
 import math
 import re
 import sqlite3
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, fields
@@ -1780,7 +1781,7 @@ def _ceil_second(t: datetime) -> datetime:
     return whole if whole == t else whole + timedelta(seconds=1)
 
 
-def downlink_all_rows(  # noqa: PLR0913
+def downlink_all_rows(  # noqa: C901, PLR0913
     schedule: list[tuple[int, datetime, datetime]],
     scores: dict[int, float],
     targets: list[tuple[str, int]],
@@ -1799,10 +1800,13 @@ def downlink_all_rows(  # noqa: PLR0913
     apart, each only while at least `min_stations` of `schedule`'s
     `(station_id, start, end)` observations are listening throughout, and
     repeated as often as `repeats_needed` says for the stations listening (by
-    their `scores`). The best listening is filled first -- the times all the
-    stations listening are least likely to miss a packet (by their `scores`) --
-    with the first targets. A target that doesn't fit there makes way for the
-    next one that does; targets that never fit are left out. A target whose
+    their `scores`) at its peak: the best moment during its repeats. If some
+    targets don't fit, tries lower `max_repeats` too (down to `min_repeats`), and
+    keeps the highest that fits the most. The best listening is filled first --
+    the times all the stations listening are least likely to miss a packet (by
+    their `scores`) -- with the first targets. A target that doesn't fit
+    there makes way for the next one that does; targets that never fit are left
+    out. A target whose
     one pass outlasts every stretch of `min_stations` listening throughout is
     started just once, in its turn, and gets however far it gets. A target's
     file in `made_at` (by path, as `file_made_times` gives them) is only
@@ -1815,6 +1819,7 @@ def downlink_all_rows(  # noqa: PLR0913
     def listening_at(t: datetime) -> list[int]:
         return [s for s, a, b in schedule if a <= t < b]
 
+    @functools.cache
     def miss_chance(t: datetime) -> float:
         """Of one packet, by every station listening at `t`."""
         return math.prod(
@@ -1841,6 +1846,18 @@ def downlink_all_rows(  # noqa: PLR0913
         ends = sorted((b for _, a, b in schedule if a <= t < b), reverse=True)
         return (min(ends[min_stations - 1], end) - t).total_seconds()
 
+    def repeats_from(t: datetime, length: int, interval: int) -> int:
+        """The fewest repeats from `t` that are enough for the best listening
+        during them."""
+        for repeats in range(min_repeats, max_repeats):
+            done = t + timedelta(seconds=repeats * interval)
+            during = events[bisect_right(events, t) : bisect_left(events, done)]
+            heard = 1 - min(map(miss_chance, [t, *during]))
+            packets = math.ceil(length / BULK_PACKET_BYTES)
+            if repeats_needed([heard], packets, min_repeats, max_repeats) <= repeats:
+                return repeats
+        return max_repeats
+
     longest_sec = max(map(heard_sec, stretches), default=0)
     queue = list(targets)
     rows: list[dict[str, Any]] = []
@@ -1851,8 +1868,7 @@ def downlink_all_rows(  # noqa: PLR0913
             if inside := next((b for a, b in busy if a <= t < b), None):
                 t = inside  # noqa: PLW2901 -- past a downlink already placed.
                 continue
-            listening = listening_at(t)
-            enough = len(listening) >= min_stations
+            enough = len(listening_at(t)) >= min_stations
             # The latest a downlink from `t` can end: at all, and heard throughout.
             done_by = min(
                 [end, *(a - timedelta(seconds=gap_sec) for a, _ in busy if a > t)]
@@ -1863,18 +1879,9 @@ def downlink_all_rows(  # noqa: PLR0913
                     continue  # Not made yet.
                 interval = downlink_interval_sec(length, overhead_sec)
                 too_long = interval > longest_sec  # Never fully heard: start once.
-                # shortcut: repeats are for the stations listening at the start,
-                # some of whom may stop sooner; fine while min_stations is high.
-                repeats = (
-                    1
-                    if too_long
-                    else repeats_needed(
-                        (scores.get(s, UNSCORED_STATION_SCORE) for s in listening),
-                        math.ceil(length / BULK_PACKET_BYTES),
-                        min_repeats,
-                        max_repeats,
-                    )
-                )
+                # shortcut: repeats are for the peak, though fewer may hear the
+                # others; sum each repeat's own chance if files come down gappy.
+                repeats = 1 if too_long else repeats_from(t, length, interval)
                 done = t + timedelta(seconds=repeats * interval)
                 if done <= done_by and (too_long or done <= heard_until):
                     break
@@ -1894,6 +1901,22 @@ def downlink_all_rows(  # noqa: PLR0913
             queue.remove((target, length))
             busy.append((t, done + timedelta(seconds=gap_sec)))
             t = done + timedelta(seconds=gap_sec)  # noqa: PLW2901
+    if queue and max_repeats > min_repeats:
+        fewer = downlink_all_rows(
+            schedule,
+            scores,
+            targets,
+            start,
+            end,
+            min_stations=min_stations,
+            gap_sec=gap_sec,
+            min_repeats=min_repeats,
+            max_repeats=max_repeats - 1,
+            made_at=made_at,
+            overhead_sec=overhead_sec,
+        )
+        if len(fewer) > len(rows):
+            return fewer
     return sorted(rows, key=lambda r: r["tsexec_start"])
 
 
