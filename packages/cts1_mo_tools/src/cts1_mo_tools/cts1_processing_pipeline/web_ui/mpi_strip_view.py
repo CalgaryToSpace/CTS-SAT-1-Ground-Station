@@ -1363,10 +1363,9 @@ MPI_VIS_PATH = "/mpi-vis"
 # Dispatched on the page's URL-sync element when the browser's back/forward
 # buttons change the URL -- see `_MpiStripView`.
 _URL_CHANGE_EVENT = "strip_url_change"
-# The page's strip area fills the window under the header and the page's
-# title row, so the collections list and the strip scroll separately. Those and
-# the page's padding take 169px: any less here, and the page scrolls too.
-_VIEW_HEIGHT = "calc(100vh - 169px)"
+# The page fills the window under the header (57px) and within NiceGUI's page
+# padding (2rem), so the collections list and the strip scroll separately.
+_PAGE_HEIGHT = "calc(100vh - 57px - 2rem)"
 
 
 def collection_key(started_at: datetime) -> str:
@@ -1471,11 +1470,13 @@ class _MpiStripView:
             </script>"""
         )
 
-        with (
-            ui.row()
-            .classes("w-full no-wrap gap-4 min-h-0")
-            .style(f"height: {_VIEW_HEIGHT}")
-        ):
+        with ui.row().classes("w-full items-center gap-x-4 gap-y-0"):
+            # As wide as the list below, so the title starts above the strip.
+            ui.label("MPI Vis").classes("text-2xl font-bold w-64")
+            self._title = ui.label().classes("text-lg font-bold")
+            self._summary = ui.label().classes("text-caption text-grey")
+            self._file = ui.row()
+        with ui.row().classes("w-full no-wrap gap-4 grow min-h-0"):
             with ui.column().classes(
                 "w-64 flex-none h-full overflow-y-auto gap-0 border-r pr-2"
             ):
@@ -1485,15 +1486,17 @@ class _MpiStripView:
                     ui.spinner(size="sm")
                     ui.label("Loading...").classes("text-grey")
             with ui.column().classes("grow min-w-0 h-full overflow-y-auto gap-2"):
-                self._title = ui.label().classes("text-lg font-bold")
-                self._summary = ui.label().classes("text-caption text-grey")
                 with ui.row().classes("items-end gap-4 flex-wrap"):
                     with _labelled("Time Scale"):
                         zoom_toggle = ui.toggle(_ZOOMS, value=_DEFAULT_ZOOM)
                     zoom_toggle.props("dense no-caps").classes(_TOGGLE_CLASS)
                     controls = _ValueControls()
-                controls.add_explanations()
-                self._metadata = ui.column().classes("w-full gap-0")
+                with ui.element("div").classes(
+                    "w-full grid grid-cols-1 xl:grid-cols-2 gap-2 items-start"
+                ):
+                    with ui.column().classes("gap-0 min-w-0"):
+                        controls.add_explanations()
+                    self._metadata = ui.column().classes("gap-0 min-w-0")
                 self._body = ui.column().classes("w-full gap-2")
         self._viewer = _StripViewer(
             body=self._body,
@@ -1566,9 +1569,11 @@ class _MpiStripView:
             f"MPI Collection Started {started_at:%Y-%m-%d %H:%M:%S} UTC"
         )
         self._summary.set_text("")
+        self._file.clear()
+        with self._file:
+            _file_link(row)
         self._metadata.clear()
         with self._metadata:
-            _file_link(row)
             _recording_metadata(row)
         self._viewer.clear_strip()
         with self._body, ui.row().classes("items-center gap-2 p-2"):
@@ -1810,8 +1815,11 @@ def build_mpi_vis_page(data_dir: Path, *, collection: str | None = None) -> None
             }}
         }});
     </script>""")
-    with page_shell():
-        ui.label("MPI Vis").classes("text-2xl font-bold")
+    with (
+        page_shell()
+        .classes(remove="p-4 gap-4", add="px-4 gap-2")
+        .style(f"height: {_PAGE_HEIGHT}")
+    ):
         view = _MpiStripView(data_dir)
 
     async def _load() -> None:
