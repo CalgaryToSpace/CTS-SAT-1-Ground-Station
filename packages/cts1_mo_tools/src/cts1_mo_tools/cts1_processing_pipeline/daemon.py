@@ -81,6 +81,7 @@ from .step_8_extract_mpi_frames import pipeline as step_8_pipeline
 from .step_9_clean_mpi_frames import pipeline as step_9_pipeline
 from .step_10_summarize_mpi_collections import pipeline as step_10_pipeline
 from .step_11_detect_tx_outages import pipeline as step_11_pipeline
+from .step_12_collect_satellite_telemetry import pipeline as step_12_pipeline
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -107,6 +108,7 @@ STEP_NAMES = {
     "step_9": "clean MPI frames",
     "step_10": "summarize MPI collections",
     "step_11": "detect TX outages",
+    "step_12": "collect satellite telemetry",
 }
 
 # How often the sleep between requeries wakes up to check for a trigger
@@ -235,9 +237,9 @@ def run_all_steps(  # noqa: PLR0913
     step_4_pipeline.run(data_dir=data_dir)
     # Steps 4 and 5 both only read step 3's output, step 6 step 5's, step 7
     # steps 3 and 6's, step 8 steps 3 and 7's, step 9 step 8's, step 10
-    # steps 3, 5 and 8's and source step 1's, and step 11 steps 1 and 3's:
-    # each runs after what it reads, one at a time to keep the daemon
-    # single-threaded.
+    # steps 3, 5 and 8's and source step 1's, step 11 steps 1 and 3's, and
+    # step 12 steps 3 and 5's: each runs after what it reads, one at a time
+    # to keep the daemon single-threaded.
     announce("step_5")
     step_5_pipeline.run(data_dir=data_dir)
     announce("step_6")
@@ -252,6 +254,8 @@ def run_all_steps(  # noqa: PLR0913
     step_10_pipeline.run(data_dir=data_dir)
     announce("step_11")
     step_11_pipeline.run(data_dir=data_dir)
+    announce("step_12")
+    step_12_pipeline.run(data_dir=data_dir)
     finish_current_step()
 
     logger.info(f"Finished all {len(STEP_NAMES)} steps -- {run_label}.")

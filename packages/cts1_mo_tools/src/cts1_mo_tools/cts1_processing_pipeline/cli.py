@@ -22,6 +22,7 @@ Usage (uv):
     uv run cts1_processing_pipeline step_9
     uv run cts1_processing_pipeline step_10
     uv run cts1_processing_pipeline step_11
+    uv run cts1_processing_pipeline step_12
     uv run cts1_processing_pipeline source_step_1
     uv run cts1_processing_pipeline source_step_2
     uv run cts1_processing_pipeline source_step_3
@@ -81,6 +82,9 @@ from .step_10_summarize_mpi_collections import (
     pipeline as step_10_summarize_mpi_collections,
 )
 from .step_11_detect_tx_outages import pipeline as step_11_detect_tx_outages
+from .step_12_collect_satellite_telemetry import (
+    pipeline as step_12_collect_satellite_telemetry,
+)
 
 DEFAULT_DATA_DIR = step_0_list_observations.DEFAULT_DATA_DIR
 
@@ -213,6 +217,14 @@ class Step11Args:
 
 
 @dataclass(frozen=True, slots=True)
+class Step12Args:
+    """Step 12: collect the beacons and GNSS samples in everything_decoded and
+    the filesystem stats in reassembled_tcmd_responses into
+    satellite_telemetry, each onboard sample once however many times it was
+    received."""
+
+
+@dataclass(frozen=True, slots=True)
 class SourceStep1Args:
     """Source step 1: fetch the satellite's TLE history (Space-Track's, via
     Hugging Face) into tle_history -- at most every 6 hours."""
@@ -239,7 +251,7 @@ class SourceStep3Args:
 
 @dataclass(frozen=True, slots=True)
 class ParquetStepsArgs:
-    """Run every parquet-in-parquet-out step (2-11) once, in order --
+    """Run every parquet-in-parquet-out step (2-12) once, in order --
     e.g. to regenerate their outputs after changing one of them. Unlike the
     daemon, this doesn't list, download or fetch anything (steps 0 and 1,
     and the source steps): step 10 uses whatever tle_history is already in
@@ -304,6 +316,7 @@ Command = (
     | Annotated[Step9Args, tyro.conf.subcommand(name="step_9", prefix_name=False)]
     | Annotated[Step10Args, tyro.conf.subcommand(name="step_10", prefix_name=False)]
     | Annotated[Step11Args, tyro.conf.subcommand(name="step_11", prefix_name=False)]
+    | Annotated[Step12Args, tyro.conf.subcommand(name="step_12", prefix_name=False)]
     | Annotated[
         SourceStep1Args, tyro.conf.subcommand(name="source_step_1", prefix_name=False)
     ]
@@ -336,6 +349,7 @@ _DATA_DIR_ONLY_STEPS: dict[
         | Step9Args
         | Step10Args
         | Step11Args
+        | Step12Args
     ],
     tuple[str, Callable[..., None]],
 ] = {
@@ -349,6 +363,7 @@ _DATA_DIR_ONLY_STEPS: dict[
     Step9Args: ("step_9", step_9_clean_mpi_frames.run),
     Step10Args: ("step_10", step_10_summarize_mpi_collections.run),
     Step11Args: ("step_11", step_11_detect_tx_outages.run),
+    Step12Args: ("step_12", step_12_collect_satellite_telemetry.run),
 }
 
 
@@ -434,6 +449,7 @@ def main() -> None:
                 Step9Args,
                 Step10Args,
                 Step11Args,
+                Step12Args,
             ),
         ):
             _, run = _DATA_DIR_ONLY_STEPS[type(args.command)]

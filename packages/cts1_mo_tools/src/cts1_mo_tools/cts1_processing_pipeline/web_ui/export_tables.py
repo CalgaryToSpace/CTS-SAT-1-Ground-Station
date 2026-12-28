@@ -82,6 +82,9 @@ from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections im
 from cts1_mo_tools.cts1_processing_pipeline.step_11_detect_tx_outages import (
     pipeline as step_11_pipeline,
 )
+from cts1_mo_tools.cts1_processing_pipeline.step_12_collect_satellite_telemetry import (
+    pipeline as step_12_pipeline,
+)
 
 from . import pipeline_status
 
@@ -380,6 +383,19 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
         filename=step_11_pipeline.OUTPUT_FILENAME,
         time_column="last_good_packet_at",
         has_packet_type=False,
+    ),
+    TableSpec(
+        key="satellite_telemetry",
+        step="Step 12 -- Collect Satellite Telemetry",
+        description=(
+            "Every beacon, GNSS sample and filesystem stats reading, one row "
+            "per onboard sample however many times it was received: when it "
+            "was taken (sampled_at), its source, how many times and when it "
+            "was received, and its decoded fields."
+        ),
+        filename=step_12_pipeline.OUTPUT_FILENAME,
+        time_column="sampled_at",
+        has_packet_type=True,
     ),
     TableSpec(
         key="tle_history",

@@ -59,6 +59,9 @@ from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections im
 from cts1_mo_tools.cts1_processing_pipeline.step_11_detect_tx_outages import (
     pipeline as step_11_pipeline,
 )
+from cts1_mo_tools.cts1_processing_pipeline.step_12_collect_satellite_telemetry import (
+    pipeline as step_12_pipeline,
+)
 from loguru import logger
 
 # ---------------------------------------------------------------------------
@@ -408,6 +411,7 @@ def test_every_step_announces_itself(
         step_6_pipeline,
         step_7_pipeline,
         step_11_pipeline,
+        step_12_pipeline,
         source_step_2_pipeline,
         source_step_3_pipeline,
     ):

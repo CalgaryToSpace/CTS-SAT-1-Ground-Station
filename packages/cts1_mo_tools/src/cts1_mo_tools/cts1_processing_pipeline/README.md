@@ -111,6 +111,12 @@ The numbered steps form a chain, each reading what the steps before it wrote; ea
 * Logic: a station is "reliable" if at least 60% of its 50+ decoded observations got a good packet (`rs_correctable` and `csp_crc_valid`; Laplace-smoothed). An observation only counts as decoded if an audio decoder ran on it without an error -- not `satnogs_client_live_data` alone, which succeeds even when the audio couldn't be downloaded. A gap of 3h+ between consecutive good packets (from any station), or since the latest one (up to the end of the latest decoded observation), is a TX outage if reliable stations' observations wholly inside it all missed, from at least 2 different stations. Hit rates are then re-estimated without the outages' observations, and the outages found again. `probability_by_chance` is the product of the missed observations' station miss rates (assumes independent misses, so it's a rough guide). See `step_11_detect_tx_outages/pipeline.py`.
 * Output: `tx_outages.parquet` -- one row per outage, newest first: `last_good_packet_at`, `last_uncorrectable_packet_at` (latest packet failing Reed-Solomon after the last good one and before the first missed pass; null if none), `first_good_packet_after_at` (null while `is_ongoing`), `gap_duration_ms`, `missed_observation_count`/`missed_station_count`/`missed_stations` (`name (#station id)`)/`missed_observation_ids`, `probability_by_chance`, and the first beacon within 1h of recovery (`recovery_beacon_at`, `recovery_obc_uptime_sec`, `recovery_eps_uptime_sec`, `recovery_obc_reboot_reason`, `recovery_eps_reboot_reason`; null while ongoing). The web UI's Satellite Events page shows it.
 
+### Step 12: Collect satellite telemetry
+
+* Read `everything_decoded.parquet` (CRC-valid beacons and `GNSS_BESTXYZB_SAMPLE`s) from step 3, and `reassembled_tcmd_responses.parquet` from step 5.
+* Logic: keep each onboard sample once, however many times it was transmitted (stored beacons are replayed, and GNSS samples downlinked again from their ring buffer): beacons by onboard time (preferring a live copy), GNSS samples by the BESTXYZB log's bytes, and every complete `fs_get_filesystem_stats_json` response. Filesystem stats get their own sparse rows, not filled forward onto the others.
+* Output: `satellite_telemetry.parquet` -- one row per sample, newest first: `sampled_at` (the satellite's/GNSS receiver's time, null if a GNSS log has none; for filesystem stats, when the response was sent), `source` (`beacon`, `gnss` or `filesystem_stats`), `packet_type`, `receive_count`, `first_received_at`/`last_received_at`, `packet_id` (the copy kept), then step 3's beacon and `gnss_*` fields, and `fs_used_percent`, `fs_used_size_bytes`, `fs_total_size_bytes`.
+
 ## Source steps
 
 Each fetches outside data some numbered step or the web UI reads, and doesn't depend on any other step. The daemon runs them at the start of each run, before the numbered steps; each one's CLI subcommand is `source_step_<n>`.
@@ -138,7 +144,7 @@ Each fetches outside data some numbered step or the web UI reads, and doesn't de
 
 ### Parquet steps
 
-* `cts1_processing_pipeline parquet_steps` runs every parquet-in-parquet-out step (2-11) once, in order -- e.g. to regenerate their outputs after changing one of them.
+* `cts1_processing_pipeline parquet_steps` runs every parquet-in-parquet-out step (2-12) once, in order -- e.g. to regenerate their outputs after changing one of them.
 * Unlike the daemon, it doesn't list, download or fetch anything (steps 0 and 1, and the source steps), and runs once rather than continuously. Step 10 uses whatever `tle_history.parquet` is already in `--data-dir`.
 
 ### Partitioned outputs and incremental runs
@@ -150,7 +156,7 @@ Each fetches outside data some numbered step or the web UI reads, and doesn't de
 
 ### Daemon
 
-* Runs every step continuously instead of one-off: an initial backfill of `--start` (default: 24h), then a rerun of every step every `--interval` minutes (default: 15). Each run is the source steps, then steps 0-11 in order.
+* Runs every step continuously instead of one-off: an initial backfill of `--start` (default: 24h), then a rerun of every step every `--interval` minutes (default: 15). Each run is the source steps, then steps 0-12 in order.
 * `--start` is resolved to an absolute time once, at startup, and every run covers the same span: step 0 only re-lists the tail of the listing windows that haven't settled yet (about the last hour of observations), and step 1 only decodes observations not already recorded in `decoder_runs`. So a SatNOGS observation that was still uploading during one run is picked up by the next.
 * With `--idle-backfill` (or `CTS1_IDLE_BACKFILL=1`), the time between runs is spent backfilling steps 0 and 1 for the history before `--start`, back to the satellite's first observations: one 12h listing window at a time, newest first, picking only windows step 0 hasn't listed or with observations step 1 hasn't decoded. A trigger request or the next scheduled run is honoured between windows. Steps 2 onwards pick up the backfilled packets on the next run.
 * Runs until interrupted (Ctrl+C).

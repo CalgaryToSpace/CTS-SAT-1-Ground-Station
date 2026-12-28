@@ -80,6 +80,9 @@ flowchart TD
     decoder_runs --> step11
     everything_decoded --> step11
     step11 --> tx_outages[("tx_outages")]
+    everything_decoded --> step12["Step 12\\nCollect Satellite Telemetry"]
+    reassembled_tcmd_responses --> step12
+    step12 --> satellite_telemetry[("satellite_telemetry")]
     satnogs --> source2["Source step 2\\nFetch SatNOGS Schedule"]
     source2 --> satnogs_schedule[("satnogs_schedule")]
     gfz[("GFZ Potsdam\\nKp/Hpo Forecasts,\\nKp History")]
@@ -96,7 +99,7 @@ flowchart TD
     classDef output fill:#c8e6c9,stroke:#2e7d32,color:#1b5e20
     class satnogs,huggingface,gfz source
     class step0,step1,step2,step3,step4,step5,step6,step7 step
-    class step8,step9,step10,step11,source1,source2,source3 step
+    class step8,step9,step10,step11,step12,source1,source2,source3 step
     class raw_observations,observation_listing_windows output
     class observation_listing_history,raw_packets,decoder_runs output
     class distinct_packets,everything_decoded output
@@ -104,6 +107,7 @@ flowchart TD
     class mpi_collections,mpi_analyses,mpi_frames_cleaned output
     class satellite_files,satellite_file_mentions,bulk_chunk_attributions output
     class file_downlink_time_periods,downlinked_files,tx_outages output
+    class satellite_telemetry output
     class satnogs_schedule,geomag_forecasts,kp_history output
 """
 
