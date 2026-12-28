@@ -1,8 +1,8 @@
-"""Loading `mpi_collections.parquet` (step 10's per-collection summary) for
+"""Loading `mpi_collections.parquet` (the per-collection summary) for
 the web UI's MPI Data page.
 
 Pure data layer: no NiceGUI/rendering concerns live here, just polars -- see
-`satellite_events.py` for the analogous loader over step 4's output.
+`satellite_events.py` for the analogous loader over `satellite_events_from_beacons`.
 """
 
 from __future__ import annotations
@@ -26,11 +26,11 @@ from typing import TYPE_CHECKING, Any, cast
 import orjson
 import polars as pl
 
-from cts1_mo_tools.cts1_processing_pipeline.step_6_list_satellite_files import (
-    pipeline as step_6_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_7_list_satellite_files import (
+    pipeline as step_7_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections import (
-    pipeline as step_10_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_11_summarize_mpi_collections import (
+    pipeline as step_11_pipeline,
 )
 
 if TYPE_CHECKING:
@@ -39,8 +39,8 @@ if TYPE_CHECKING:
 
 
 def load_collections(data_dir: Path) -> pl.DataFrame:
-    """Every MPI collection, newest first -- empty if step 10 hasn't run yet."""
-    path = data_dir / step_10_pipeline.COLLECTIONS_OUTPUT_FILENAME
+    """Every MPI collection, newest first -- empty if there's no file yet."""
+    path = data_dir / step_11_pipeline.COLLECTIONS_OUTPUT_FILENAME
     if not path.exists():
         return pl.DataFrame()
     return pl.read_parquet(path).sort("collection_started_at", descending=True)
@@ -48,7 +48,7 @@ def load_collections(data_dir: Path) -> pl.DataFrame:
 
 def collection_starts_for_file(data_dir: Path, file_path: str) -> list[datetime]:
     """When each MPI collection recorded to `file_path` (a satellite file
-    path, normalized as step 6 does) started, oldest first."""
+    path, normalized as in `satellite_files`) started, oldest first."""
     collections = load_collections(data_dir)
     if "analysis_file" not in collections.columns:
         return []
@@ -58,15 +58,15 @@ def collection_starts_for_file(data_dir: Path, file_path: str) -> list[datetime]
             "analysis_file", "collection_started_at"
         ).iter_rows(named=True)
         if row["analysis_file"]
-        and step_6_pipeline.normalize_path(row["analysis_file"]) == file_path
+        and step_7_pipeline.normalize_path(row["analysis_file"]) == file_path
     )
 
 
 def load_analyses(data_dir: Path) -> pl.DataFrame:
-    """Every distinct MPI analysis (step 10's `mpi_analyses.parquet`) --
-    empty if step 10 hasn't run (since analyses were added) yet.
+    """Every distinct MPI analysis (`mpi_analyses.parquet`) --
+    empty if there's no file yet.
     """
-    path = data_dir / step_10_pipeline.ANALYSES_OUTPUT_FILENAME
+    path = data_dir / step_11_pipeline.ANALYSES_OUTPUT_FILENAME
     if not path.exists():
         return pl.DataFrame()
     return pl.read_parquet(path)
@@ -77,7 +77,7 @@ def analyses_of(
 ) -> list[dict[str, Any]]:
     """Every distinct analysis in `analyses` of `collection`'s file (one row
     of `mpi_collections.parquet`), the one the collection uses first -- see
-    `step_10_pipeline.sort_mpi_analyses_by_preference`.
+    `step_11_pipeline.sort_mpi_analyses_by_preference`.
     """
     if analyses.is_empty() or collection.get("analysis_action") is None:
         return []
@@ -89,7 +89,7 @@ def analyses_of(
         else pl.col("analysis_file").is_null()
         & (pl.col("analysis_received_at") == collection["analysis_received_at"])
     )
-    return step_10_pipeline.sort_mpi_analyses_by_preference(matching).to_dicts()
+    return step_11_pipeline.sort_mpi_analyses_by_preference(matching).to_dicts()
 
 
 def strong_signal_counts_text(counts_json: str | None) -> str:
@@ -200,7 +200,7 @@ def time_sync_sources_text(sources_json: str | None) -> str:
 
 
 def response_properties(response_text: str) -> dict[str, Any]:
-    """Every property of an analysis's raw `analysis_response_text` (which
-    step 10 already checked is a JSON object), as sent.
+    """Every property of an analysis's raw `analysis_response_text` (already
+    checked to be a JSON object), as sent.
     """
     return cast("dict[str, Any]", orjson.loads(response_text))

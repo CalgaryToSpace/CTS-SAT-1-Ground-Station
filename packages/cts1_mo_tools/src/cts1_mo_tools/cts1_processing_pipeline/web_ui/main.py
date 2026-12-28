@@ -1,6 +1,6 @@
 """CTS-SAT-1 Processing Pipeline Web UI.
 
-A NiceGUI dashboard over `everything_decoded.parquet` (step 3's output):
+A NiceGUI dashboard over `everything_decoded.parquet`:
 recent beacon(s) at a glance, plus line/scatter charts for every field in
 the basic and extended beacon packets, grouped by subsystem -- see
 `beacon_stats_page`, `time_series_page`, `packet_browser_page`,

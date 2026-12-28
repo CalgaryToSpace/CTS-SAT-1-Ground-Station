@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pytest
-from cts1_mo_tools.cts1_processing_pipeline.step_10_summarize_mpi_collections.pipeline import (  # noqa: E501
+from cts1_mo_tools.cts1_processing_pipeline.step_11_summarize_mpi_collections.pipeline import (  # noqa: E501
     frame_collections_in,
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import mpi_data_page, mpi_strip
@@ -213,7 +213,7 @@ def test_thumbnails_one_per_collection_with_frames(tmp_path: Path) -> None:
         tmp_path, collections, width=100, modes=("raw", "clean_step_3")
     )
     assert first is not None
-    assert first_cleaned is not None  # Blank without step 9, but drawn.
+    assert first_cleaned is not None  # Blank without step 10, but drawn.
     assert second is not None
     assert none is None
     assert none_cleaned is None

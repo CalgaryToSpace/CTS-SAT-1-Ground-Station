@@ -1,8 +1,8 @@
-"""The "Satellite Events" page: every TX outage (step 11), then every OBC
+"""The "Satellite Events" page: every TX outage, then every OBC
 reboot, EPS reboot, and uplinked-commands event detected from beacon
-counters (step 4), newest first -- see `satellite_events` for the data layer
-and `step_4_detect_satellite_events.pipeline`/
-`step_11_detect_tx_outages.pipeline` for the detection logic itself.
+counters, newest first -- see `satellite_events` for the data layer
+and `step_6_detect_satellite_events.pipeline`/
+`step_12_detect_tx_outages.pipeline` for the detection logic itself.
 """
 
 # pyright: standard
@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 import polars as pl
 from nicegui import ui
 
-from cts1_mo_tools.cts1_processing_pipeline.step_4_detect_satellite_events.pipeline import (  # noqa: E501
+from cts1_mo_tools.cts1_processing_pipeline.step_6_detect_satellite_events.pipeline import (  # noqa: E501
     EVENT_SPECS,
 )
 from cts1_mo_tools.plural import plural
@@ -43,7 +43,7 @@ DEFAULT_ENABLED_EVENT_TYPES = frozenset(EVENT_TYPES) - {"Uplinked Commands"}
 def _events_table(events: pl.DataFrame) -> None:
     if events.is_empty():
         ui.label(
-            "No events detected yet -- run the pipeline (step_1..step_4) first."
+            "No events detected yet -- run the pipeline (step_1..step_6) first."
         ).classes("text-caption text-grey mt-2")
         return
 
@@ -174,7 +174,7 @@ def _tx_outages_table(outages: pl.DataFrame) -> None:
         ).classes("text-caption text-grey")
 
         if outages.is_empty():
-            ui.label("No TX outages detected (or step_11 hasn't run yet).").classes(
+            ui.label("No TX outages detected (or step_12 hasn't run yet).").classes(
                 "text-caption text-grey mt-2"
             )
             return

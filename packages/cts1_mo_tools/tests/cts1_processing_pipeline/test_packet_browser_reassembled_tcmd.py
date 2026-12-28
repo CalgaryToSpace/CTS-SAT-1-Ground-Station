@@ -3,8 +3,8 @@ from pathlib import Path
 from typing import Any
 
 import polars as pl
-from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses import (
-    pipeline as step_5_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_4_reassemble_tcmd_responses import (
+    pipeline as step_4_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import packet_browser
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.packet_browser import (
@@ -48,9 +48,9 @@ def _row(  # noqa: PLR0913
     }
 
 
-def _write_data_dir(tmp_path: Path, *, run_step_5: bool = True) -> Path:
+def _write_data_dir(tmp_path: Path, *, run_step_4: bool = True) -> Path:
     """A 2-part response (received out of order), a 1-part response, and a
-    log message, written as step 3's output (plus step 5's, if asked).
+    log message, written as step 3's output (plus step 4's, if asked).
     """
     pl.DataFrame(
         [
@@ -81,8 +81,8 @@ def _write_data_dir(tmp_path: Path, *, run_step_5: bool = True) -> Path:
             ),
         ]
     ).write_parquet(tmp_path / "everything_decoded.parquet")
-    if run_step_5:
-        step_5_pipeline.run(data_dir=tmp_path)
+    if run_step_4:
+        step_4_pipeline.run(data_dir=tmp_path)
     return tmp_path / "everything_decoded.parquet"
 
 
@@ -138,14 +138,14 @@ def test_reassembled_view_export(tmp_path: Path) -> None:
     assert b"part-one-part-two" in result.csv_bytes
 
 
-def test_reassembled_view_falls_back_to_raw_without_step_5(tmp_path: Path) -> None:
-    path = _write_data_dir(tmp_path, run_step_5=False)
+def test_reassembled_view_falls_back_to_raw_without_step_4(tmp_path: Path) -> None:
+    path = _write_data_dir(tmp_path, run_step_4=False)
     assert not reassembled_tcmd_responses_available(path)
     page = load_page(path, _REASSEMBLED, offset=0)
     assert page.total_rows == 4
 
 
-def test_availability_reflects_step_5_output(tmp_path: Path) -> None:
+def test_availability_reflects_step_4_output(tmp_path: Path) -> None:
     path = _write_data_dir(tmp_path)
     assert reassembled_tcmd_responses_available(path)
     assert packet_browser.packet_type_options(path) == [

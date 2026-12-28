@@ -1,7 +1,7 @@
 """Where the satellite was, and whether it was sunlit, at given times.
 
 Each time is propagated (SGP4, with satkit) from the TLE published right
-before it -- the latest one in source step 1's TLE history with an epoch at or
+before it -- the latest one in the TLE history with an epoch at or
 before that time, picked with a backward `join_asof` -- so a time months
 ago isn't propagated from today's TLE. A time before the first TLE in the
 history gets nulls.
@@ -120,7 +120,7 @@ def _propagate(tle: sk.TLE, times: list[datetime]) -> list[tuple[float, float, f
 
 def ephemeris(tle_history: pl.DataFrame, times: Sequence[datetime]) -> pl.DataFrame:
     """The satellite's position and lighting at each of `times` (UTC), from
-    `tle_history` (source step 1's `tle_history.parquet`) -- see `EPHEMERIS_SCHEMA`.
+    `tle_history` (`tle_history.parquet`) -- see `EPHEMERIS_SCHEMA`.
     """
     if not times or tle_history.is_empty():
         return pl.DataFrame(

@@ -148,7 +148,7 @@ def station_scores(data_dir: Path, since: datetime | None = None) -> StationScor
     during its observations since `since` (default `STATION_SCORE_HISTORY` ago).
 
     Raises:
-        LookupError: If source step 1 hasn't fetched the TLE history yet.
+        LookupError: If the TLE history hasn't been fetched yet.
     """
     since = since or datetime.now(UTC) - STATION_SCORE_HISTORY
     observations = (
@@ -247,8 +247,8 @@ def hearing_chance(
     sent at `start`, and every `STEP_SEC` after it until `end`.
 
     Raises:
-        LookupError: If source step 1 or 2 hasn't fetched the TLE history or the
-            schedule yet.
+        LookupError: If the TLE history or the SatNOGS schedule hasn't been
+            fetched yet.
     """
     path = data_dir / source_step_2_pipeline.OUTPUT_FILENAME
     if not path.exists():

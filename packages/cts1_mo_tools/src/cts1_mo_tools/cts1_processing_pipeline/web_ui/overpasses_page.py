@@ -1,6 +1,6 @@
 """The "Overpasses" page: recent and upcoming passes of the satellite over
 the uplink ground station (RAO by default), predicted from the latest TLE in
-source step 1's TLE history -- see `overpasses` for the data layer.
+the TLE history -- see `overpasses` for the data layer.
 
 Past passes also show how many telecommands were uplinked during them, from
 the beacons around each one -- see `uplinks.tcmds_uplinked_per_pass`.
@@ -31,8 +31,8 @@ import polars as pl
 from loguru import logger
 from nicegui import app, events, run, ui
 
-from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
-    pipeline as step_3_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_5_collect_satellite_telemetry import (
+    pipeline as step_5_pipeline,
 )
 from cts1_mo_tools.time_str import age_str, duration_str
 
@@ -662,7 +662,7 @@ def _tle_card(prediction: _Prediction) -> None:
         ui.label(
             f"{tle.name} -- epoch {tle.epoch:%Y-%m-%d %H:%M:%S} UTC "
             f"({duration_str(now - tle.epoch)} old), source: Space-Track.org "
-            "(via source step 1's TLE history)."
+            "(via the pipeline's TLE history)."
         ).classes("text-caption text-grey")
         ui.code("\n".join(tle.lines()), language="text").classes("w-full")
 
@@ -712,7 +712,7 @@ def _fetch_and_predict(  # noqa: PLR0913
     """
     tle = overpasses.load_latest_tle(data_dir, norad_id)
     passes = overpasses.cached_overpasses(tle, station, start, end)
-    tcmds = _tcmds_per_pass(data_dir / step_3_pipeline.OUTPUT_FILENAME, passes)
+    tcmds = _tcmds_per_pass(data_dir / step_5_pipeline.OUTPUT_FILENAME, passes)
     shown = [
         (p, t)
         for p, t in zip(passes, tcmds, strict=True)

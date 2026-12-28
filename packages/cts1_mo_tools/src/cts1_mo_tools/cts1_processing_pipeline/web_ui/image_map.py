@@ -1,6 +1,6 @@
 """Projecting camera images onto a map, for the web UI's Image Map page: where
 each pixel of a picam image looked, from the satellite's position (SGP4 from
-source step 1's TLE history at the image's `file_timestamp`) and its attitude (the
+the TLE history at the image's `file_timestamp`) and its attitude (the
 ADCS roll/pitch/yaw in the image's `file_metadata`).
 
 The camera model -- focal length, and the picture's right edge along the
@@ -86,8 +86,8 @@ from cts1_mo_tools.cts1_processing_pipeline import orbit
 from cts1_mo_tools.cts1_processing_pipeline.source_step_1_fetch_tle_history import (
     pipeline as source_step_1_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_7_reassemble_downlinked_files import (
-    pipeline as step_7_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_8_reassemble_downlinked_files import (
+    pipeline as step_8_pipeline,
 )
 
 from . import downlinked_files
@@ -742,9 +742,9 @@ def register_image_map_routes(app: FastAPI, data_dir: Path) -> None:
             raise HTTPException(
                 status_code=422, detail=f"No projection {projection!r}."
             )
-        path = data_dir / step_7_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
+        path = data_dir / step_8_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME
         if not path.exists():
-            raise HTTPException(status_code=404, detail="Run step_7 first.")
+            raise HTTPException(status_code=404, detail="Run step_8 first.")
         rows = (
             pl.scan_parquet(path)
             .filter(

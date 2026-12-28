@@ -82,7 +82,7 @@ def test_duckdb_bootstrap_sql_filters() -> None:
         has_packet_type=True,
         lineage_columns=("sources",),
     )
-    untimed = TableSpec("untimed", "Step 4", "", "", None, has_packet_type=False)
+    untimed = TableSpec("untimed", "Step 6", "", "", None, has_packet_type=False)
     columns = {typed: ["received_at", "packet_type", "sources"], untimed: ["x"]}
     urls = {"typed": ["/t.parquet"], "untimed": ["/u.parquet"]}
     start = datetime(2026, 12, 1, tzinfo=UTC)

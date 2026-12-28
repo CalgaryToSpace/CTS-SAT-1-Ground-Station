@@ -36,11 +36,9 @@ from typing import TYPE_CHECKING
 import polars as pl
 from cachetools import TTLCache, cached
 
-from cts1_mo_tools.cts1_decode_satnogs_packets import MAX_VALID_EPOCH_MS
-
 from .data import (
     BEACON_PACKET_TYPES,
-    DEFAULT_PARQUET_PATH,
+    DEFAULT_TELEMETRY_PATH,
     local_max_index,
     round_down_datetime,
 )
@@ -210,15 +208,12 @@ def _finished_uplinks_since(path: Path, since: datetime) -> pl.DataFrame:
         pl.scan_parquet(path)
         .filter(
             pl.col("packet_type").is_in(BEACON_PACKET_TYPES)
-            & pl.col("csp_crc_valid")
-            # The beacon's own clock, not `received_at`: stored (replayed)
-            # beacons arrive hours after they were recorded.
-            & pl.col("unix_epoch_time_ms").is_between(
-                int(since.timestamp() * 1000), MAX_VALID_EPOCH_MS
-            )
+            # The beacon's own clock, not when it was received: stored
+            # (replayed) beacons arrive hours after they were recorded.
+            & (pl.col("sampled_at") >= since)
         )
         .select(
-            "utc_time",
+            pl.col("sampled_at").alias("utc_time"),
             "uptime_sec",
             "total_tcmd_queued_count",
             "duration_since_last_uplink_ms",
@@ -229,7 +224,7 @@ def _finished_uplinks_since(path: Path, since: datetime) -> pl.DataFrame:
 
 
 def latest_finished_uplink(
-    path: Path = DEFAULT_PARQUET_PATH, *, window: timedelta = timedelta(hours=24)
+    path: Path = DEFAULT_TELEMETRY_PATH, *, window: timedelta = timedelta(hours=24)
 ) -> FinishedUplink | None:
     """The newest row of `detect_finished_uplinks` over beacons timestamped
     (onboard clock) in the last `window`, or None if no pass finished in that time.
@@ -270,8 +265,7 @@ def _load_beacon_tcmd_counts_since(path: Path, since: datetime) -> pl.DataFrame:
     }
     if not path.exists():
         return pl.DataFrame(schema=schema)
-    since_ms = int(since.timestamp() * 1000)
-    epoch_ms = pl.col("unix_epoch_time_ms")
+    epoch_ms = pl.col("sampled_at").dt.epoch("ms")
     count = pl.col("total_tcmd_queued_count").cast(pl.Int64)
     count_since_ms = (
         pl.when(count > 0)
@@ -282,15 +276,11 @@ def _load_beacon_tcmd_counts_since(path: Path, since: datetime) -> pl.DataFrame:
         pl.scan_parquet(path)
         .filter(
             pl.col("packet_type").is_in(BEACON_PACKET_TYPES)
-            & pl.col("csp_crc_valid")
-            # Also drops beacons that aren't time-synced yet (epoch 0).
-            & (epoch_ms >= since_ms)
-            & (epoch_ms <= MAX_VALID_EPOCH_MS)
+            # Also drops beacons that aren't time-synced yet (null).
+            & (pl.col("sampled_at") >= since)
         )
         .select(
-            beacon_utc_time=pl.from_epoch(epoch_ms, time_unit="ms")
-            .dt.replace_time_zone("UTC")
-            .cast(schema["beacon_utc_time"]),
+            beacon_utc_time="sampled_at",
             total_tcmd_queued_count=count,
             count_since=pl.from_epoch(count_since_ms, time_unit="ms")
             .dt.replace_time_zone("UTC")
@@ -307,18 +297,16 @@ def _load_beacon_tcmd_counts_since(path: Path, since: datetime) -> pl.DataFrame:
 
 
 def load_beacon_tcmd_counts(
-    path: Path = DEFAULT_PARQUET_PATH, *, first_aos: datetime
+    path: Path = DEFAULT_TELEMETRY_PATH, *, first_aos: datetime
 ) -> pl.DataFrame:
-    """CRC-valid beacons' own clock time (`beacon_utc_time`, from
-    `unix_epoch_time_ms` -- not `received_at`, which some decoders only know
-    to the observation), `total_tcmd_queued_count`, and `count_since` (when
-    that count last changed, on the same clock: the last uplink, or boot if
-    the count is 0; null if unknown), `pending_queued_tcmd_count`, and
-    `distinct_tcmds_pending` (v5+ extended beacons only), oldest first --
-    everything `tcmds_uplinked_per_pass` needs for passes from `first_aos`
-    on. Only those columns (plus the ones filtered on) are read, and only
-    from beacons timestamped in the last `PASS_TCMD_LOOKBACK` before
-    `first_aos - PASS_TCMD_MARGIN` or since.
+    """The beacons' own clock time (`beacon_utc_time` -- not when they were received,
+    which some decoders only know to the observation), `total_tcmd_queued_count`, and
+    `count_since` (when that count last changed, on the same clock: the last uplink, or
+    boot if the count is 0; null if unknown), `pending_queued_tcmd_count`, and
+    `distinct_tcmds_pending` (v5+ extended beacons only), oldest first -- everything
+    `tcmds_uplinked_per_pass` needs for passes from `first_aos` on. Only those columns
+    (plus the ones filtered on) are read, and only from beacons timestamped in the last
+    `PASS_TCMD_LOOKBACK` before `first_aos - PASS_TCMD_MARGIN` or since.
     """
     since = round_down_datetime(
         first_aos - PASS_TCMD_MARGIN - PASS_TCMD_LOOKBACK, timedelta(hours=1)

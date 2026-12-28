@@ -52,7 +52,7 @@ if TYPE_CHECKING:
     from nicegui import events
 
 BEACON = "beacon"
-_EVERYTHING_DECODED = next(s for s in TABLE_SPECS if s.key == "everything_decoded")
+_TELEMETRY = next(s for s in TABLE_SPECS if s.key == "satellite_telemetry")
 _TIME = beacon_data.BEACON_TIME_COLUMN
 
 # Source name -> table; None means beacons.
@@ -164,12 +164,12 @@ CHART_PRESETS: dict[str, list[_PresetChart]] = {
         (["tle_history: altitude_km", "tle_history: bstar"], ["tle_history: bstar"]),
         (
             [
-                "everything_decoded: gnss_latitude_deg",
-                "everything_decoded: gnss_longitude_deg",
+                "satellite_telemetry: gnss_latitude_deg",
+                "satellite_telemetry: gnss_longitude_deg",
             ],
             [],
         ),
-        (["everything_decoded: gnss_num_svs_tracked"], []),
+        (["satellite_telemetry: gnss_num_svs_tracked"], []),
     ],
     "Reboots & Health": [
         (_b("uptime_sec", "eps_uptime_sec"), []),
@@ -185,27 +185,20 @@ CHART_PRESETS: dict[str, list[_PresetChart]] = {
 _BEACON_NOISE = frozenset(
     {
         "bulk_downlink_file_path_sha256_prefix",
-        "csp_crc_source",
-        "csp_header_hex",
-        "data_hex",
-        "data_length_bytes",
-        "decoders",
         "end_version_number",
-        "observation_ids",
-        "packet_count",
         "packet_id",
-        "received_at_source",
+        "receive_count",
         "satellite_name",
-        "sources",
-        "unix_epoch_time_ms",
+        "source",
     }
 )
 # Non-beacon fields shown under "Useful" (on top of every preset field).
 _USEFUL_EXTRAS = frozenset(
     {
-        "everything_decoded: gnss_height_above_ellipsoid_km",
+        "satellite_telemetry: gnss_height_above_ellipsoid_km",
         "mpi_frames: inner_dome_voltage_v",
         "reassembled_tcmd_responses: is_complete",
+        "satellite_telemetry: fs_used_percent",
         "tle_history: eccentricity",
         "tle_history: inclination",
         "tle_history: mean_motion",
@@ -286,7 +279,7 @@ def plottable_columns(spec: TableSpec | None, data_dir: Path) -> list[str]:
     """Columns of the source (`spec`, or beacons if None) that hold a value
     somewhere and can go on a y-axis, sorted by name.
     """
-    table = spec or _EVERYTHING_DECODED
+    table = spec or _TELEMETRY
     path = data_dir / table.filename
     if not path.exists():
         return []
@@ -329,7 +322,7 @@ def load_series(
     """
     if spec is None:
         df = beacon_data.load_beacon_window(
-            data_dir / _EVERYTHING_DECODED.filename, since=start, until=end
+            data_dir / _TELEMETRY.filename, since=start, until=end
         )
         if df.is_empty():
             return df

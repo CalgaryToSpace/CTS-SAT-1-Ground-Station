@@ -46,17 +46,17 @@ import orjson
 import polars as pl
 from nicegui import app, run, ui
 
-from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
-    pipeline as step_3_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_5_collect_satellite_telemetry import (
+    pipeline as step_5_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_6_list_satellite_files import (
-    pipeline as step_6_pipeline,
+from cts1_mo_tools.cts1_processing_pipeline.step_7_list_satellite_files import (
+    pipeline as step_7_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
-    cleaning as step_9_cleaning,
+from cts1_mo_tools.cts1_processing_pipeline.step_10_clean_mpi_frames import (
+    cleaning as step_10_cleaning,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_9_clean_mpi_frames import (
-    night_reference as step_9_night_reference,
+from cts1_mo_tools.cts1_processing_pipeline.step_10_clean_mpi_frames import (
+    night_reference as step_10_night_reference,
 )
 from cts1_mo_tools.plural import plural
 
@@ -137,7 +137,7 @@ _CLEAN_STEPS: dict[mpi_strip.IntensityMode, str] = {
     "clean_step_3": "Steps 1-3",
 }
 _DEFAULT_CLEAN_STEP: mpi_strip.IntensityMode = "clean_step_3"
-_PEDESTAL_TEXT = f"{step_9_cleaning.PEDESTAL:,.0f} DN"
+_PEDESTAL_TEXT = f"{step_10_cleaning.PEDESTAL:,.0f} DN"
 # Each kind of values' name as the controls pick it, for the explanations --
 # from the controls' own labels, so they stay in step.
 _RAW_NAME = f'"{_VALUES["raw"]}"'
@@ -146,8 +146,8 @@ _LOCAL_BACKGROUND_NAME = f'"{_VALUES[_CLEANED]} → {_METHODS[_LOCAL_BACKGROUND]
 _NIGHT_REFERENCE_NAME = f'"{_VALUES[_CLEANED]} → {_METHODS[_NIGHT_REFERENCE]}"'
 _FIXED_CALIBRATION_NAME = f'"{_VALUES[_CLEANED]} → {_METHODS[_FIXED_CALIBRATION]}"'
 _NIGHT_REFERENCE_PIXELS_TEXT = (
-    f"{step_9_night_reference.FIRST_PIXEL}-"
-    f"{step_9_night_reference.FIRST_PIXEL + step_9_night_reference.PIXEL_COUNT - 1}"
+    f"{step_10_night_reference.FIRST_PIXEL}-"
+    f"{step_10_night_reference.FIRST_PIXEL + step_10_night_reference.PIXEL_COUNT - 1}"
 )
 _DOME_SWEEP_WARNING = (
     f"{_LOCAL_BACKGROUND_NAME} only works if the MPI's inner dome voltage "
@@ -196,7 +196,7 @@ _LOCAL_BACKGROUND_STEP_TEXTS: tuple[tuple[str, str], ...] = (
     (
         "Subtract a local background",
         "Subtracts, pixel by pixel, the median of the 0 V frames of the "
-        f"{step_9_cleaning.BACKGROUND_WINDOW_IMAGES} nearest sweeps, then adds "
+        f"{step_10_cleaning.BACKGROUND_WINDOW_IMAGES} nearest sweeps, then adds "
         f"{_PEDESTAL_TEXT}.",
     ),
 )
@@ -223,7 +223,7 @@ _NIGHT_REFERENCE_STEP_TEXTS: tuple[tuple[str, str], ...] = (
     ),
     (
         "Subtract the night reference",
-        "Subtracts a background fitted, each time pipeline step 9 runs, from "
+        "Subtracts a background fitted, each time the pipeline cleans the frames, from "
         f"dark frames in past recordings: {_DARK_BACKGROUND_TEXT} "
         f"{_FIXED_CALIBRATION_NAME} subtracts a stored copy of it.",
     ),
@@ -243,7 +243,7 @@ _FIXED_CALIBRATION_STEP_TEXTS: tuple[tuple[str, str], ...] = (
     ),
     (
         "Subtract the stored background",
-        "Subtracts the background stored in pipeline step 9's "
+        "Subtracts the background stored in the pipeline's "
         f"`fixed_calibration.json`: {_DARK_BACKGROUND_TEXT} It's the background "
         f"{_NIGHT_REFERENCE_NAME} fits each run, stored once.",
     ),
@@ -672,7 +672,7 @@ def _moment_chart_option(
     mode: mpi_strip.IntensityMode,
     extent: float,
 ) -> dict[str, Any]:
-    """Each of `frames`' signal moment (step 9's, for `mode`) as a scatter
+    """Each of `frames`' signal moment (for `mode`) as a scatter
     whose x axis runs 0..`extent` strip columns and y axis over the strip's
     pixels, top to bottom as the strip has them, so it lines up with it --
     each point coloured by its frame's signal strength, from the 1st to the
@@ -782,7 +782,7 @@ def _file_link(row: dict[str, Any]) -> None:
     # Imported here: `downlinked_files_page` imports this module.
     from .downlinked_files_page import file_page_url  # noqa: PLC0415
 
-    path = row.get("analysis_file") and step_6_pipeline.normalize_path(
+    path = row.get("analysis_file") and step_7_pipeline.normalize_path(
         row["analysis_file"]
     )
     if path:
@@ -838,8 +838,8 @@ def _strip_body(  # noqa: PLR0913
     width (None); returns the strip's horizontally-scrolling container.
     """
     fit = zoom is None
-    # The cleaned signal's moment per frame, for a mode step 9 gives one for
-    # (once it's run with them).
+    # The cleaned signal's moment per frame, for a mode that has one
+    # (once the frames are cleaned).
     has_moments = (
         mode in mpi_strip.STRENGTH_MODE_COLUMNS
         and bool(frames)
@@ -1185,7 +1185,7 @@ def _night_reference_explanation() -> None:
     _explanation(
         f"{_NIGHT_REFERENCE_NAME} subtracts a background measured in the "
         "dark, refitted from the dark recordings in the data each time "
-        "pipeline step 9 runs. Without them, it's blank. "
+        "the pipeline cleans the frames. Without them, it's blank. "
         f"{_FIXED_CALIBRATION_NAME} uses a stored copy instead.",
         _NIGHT_REFERENCE_STEP_TEXTS,
         _DARK_BACKGROUND_LIMITS_TEXT,
@@ -1200,7 +1200,7 @@ def _fixed_calibration_explanation() -> None:
         "are in the data.",
         _FIXED_CALIBRATION_STEP_TEXTS,
         f"{_DARK_BACKGROUND_LIMITS_TEXT} The stored background is refitted by "
-        "hand (see step 9's `fixed_calibration.py`).",
+        "hand (see `fixed_calibration.py`).",
     )
 
 
@@ -1412,7 +1412,7 @@ def _load_collection(
         return None
     frame_times = frames["collected_at"]
     adcs = beacon_data.load_adcs_between(
-        data_dir / step_3_pipeline.OUTPUT_FILENAME,
+        data_dir / step_5_pipeline.OUTPUT_FILENAME,
         frame_times.min(),  # pyright: ignore[reportArgumentType]
         frame_times.max(),  # pyright: ignore[reportArgumentType]
     )
@@ -1517,8 +1517,7 @@ class _MpiStripView:
         with self._list:
             if not rows:
                 ui.markdown(
-                    "No MPI collections yet -- run the pipeline (`step_1` to "
-                    "`step_3`, then `step_8` through `step_9`) first."
+                    "No MPI collections yet -- run the pipeline (steps 0-10) first."
                 ).classes("text-caption text-grey p-2")
             for key, row in self._rows_by_key.items():
                 # NiceGUI passes the click event first; the key's bound after.
@@ -1745,8 +1744,8 @@ class _StripViewer:
             ) and not strip.has_pixel_values:
                 ui.markdown(
                     "No values for this collection -- "
-                    f"{_NEEDS.get(mode, '')}run pipeline step 9 "
-                    "(`cts1_processing_pipeline step_9`)."
+                    f"{_NEEDS.get(mode, '')}run pipeline step 10 "
+                    "(`cts1_processing_pipeline step_10`)."
                 ).classes("text-caption text-warning")
             self._scroller = _strip_body(
                 strip,

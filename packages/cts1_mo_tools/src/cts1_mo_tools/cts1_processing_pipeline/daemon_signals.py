@@ -215,15 +215,15 @@ def clear_trigger_request(data_dir: Path) -> None:
 
 
 def step_label(step: str) -> str:
-    """How step `step` (its ID, e.g. "step_8", as its CLI subcommand is
-    named) is shown: e.g. "Step 8".
+    """How step `step` (its ID, e.g. "step_9", as its CLI subcommand is
+    named) is shown: e.g. "Step 9".
     """
     return step.replace("_", " ").capitalize()
 
 
 def step_id(label: str) -> str:
     """The ID of the step `step_label` shows as `label` (or as a table's step
-    is labelled: e.g. "Step 8 -- Extract MPI Frames")."""
+    is labelled: e.g. "Step 9 -- Extract MPI Frames")."""
     return label.split(" -- ", maxsplit=1)[0].lower().replace(" ", "_")
 
 
@@ -312,7 +312,7 @@ class DaemonStatus:
     """When the next requery is due, while sleeping. None otherwise."""
 
     last_run_finished_at: datetime | None = None
-    """When the most recent full steps-1-through-4 run finished."""
+    """When the most recent full run of every step finished."""
 
     pid: int | None = None
     """The daemon process's PID, for matching a status file against a

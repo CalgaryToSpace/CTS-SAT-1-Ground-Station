@@ -1,4 +1,5 @@
-"""Loading + shaping `everything_decoded.parquet` for the web UI.
+"""Loading + shaping `satellite_telemetry.parquet` (beacons and filesystem
+stats) and `everything_decoded.parquet` (every other packet) for the web UI.
 
 Pure data layer: no NiceGUI/rendering concerns live here, just polars. Every
 loader here scans the parquet file lazily and pushes its `packet_type`/time
@@ -26,6 +27,7 @@ __all__ = [
     "COARSE_SUN_SENSORS",
     "DEFAULT_PARQUET_PATH",
     "DEFAULT_REASSEMBLED_TCMD_PATH",
+    "DEFAULT_TELEMETRY_PATH",
     "MAGNETIC_FIELD_COLUMNS",
     "adcs_channel_states",
     "adcs_error_states",
@@ -38,6 +40,7 @@ __all__ = [
     "load_attitude_window",
     "load_beacon_window",
     "load_bulk_file_downlink_packets",
+    "load_filesystem_stats",
     "load_packet_counts_per_window",
     "load_reassembled_tcmd_responses",
     "local_max_index",
@@ -60,14 +63,15 @@ from cts1_mo_tools.cts1_decode_satnogs_packets import (
     BEACON_EXTENDED_PACKET_TYPES,
     BEACON_PACKET_TYPES,
     EPS_CHANNEL_MAP,
-    MAX_VALID_EPOCH_MS,
     PACKET_TYPE_ENUM,
 )
-from cts1_mo_tools.cts1_processing_pipeline.common import dedupe_by_beacon_time
 from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
     pipeline as step_3_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses import (
+from cts1_mo_tools.cts1_processing_pipeline.step_4_reassemble_tcmd_responses import (
+    pipeline as step_4_pipeline,
+)
+from cts1_mo_tools.cts1_processing_pipeline.step_5_collect_satellite_telemetry import (
     pipeline as step_5_pipeline,
 )
 
@@ -79,6 +83,10 @@ DEFAULT_PARQUET_PATH = (
     step_3_pipeline.DEFAULT_DATA_DIR / step_3_pipeline.OUTPUT_FILENAME
 )
 DEFAULT_REASSEMBLED_TCMD_PATH = (
+    step_4_pipeline.DEFAULT_DATA_DIR / step_4_pipeline.OUTPUT_FILENAME
+)
+
+DEFAULT_TELEMETRY_PATH = (
     step_5_pipeline.DEFAULT_DATA_DIR / step_5_pipeline.OUTPUT_FILENAME
 )
 
@@ -206,32 +214,24 @@ def _scan_beacons(
     """Lazily scan `packet_types` beacons with a valid onboard-clock time
     at/after `since` (and at/before `until`, if given), with
     `BEACON_TIME_COLUMN` set to that time (a UTC datetime). Every beacon
-    counts -- live or replayed from storage, with or without a valid CRC --
-    as long as its clock is set and plausible.
+    counts once, live or replayed from storage, as long as its clock is set
+    and plausible.
 
-    Filters are on the raw `unix_epoch_time_ms` (the same value the
-    decoder's `utc_time` string is made from), so they push down into the
-    parquet scan.
+    Filters are on the raw `sampled_at`, so they push down into the parquet
+    scan.
     """
     lf = _scan(path)
     if lf is None:
         return None
-    epoch_ms = pl.col("unix_epoch_time_ms")
-    max_ms = min(
-        MAX_VALID_EPOCH_MS,
-        int((datetime.now(UTC) + _MAX_BEACON_CLOCK_AHEAD).timestamp() * 1000),
-    )
+    latest = datetime.now(UTC) + _MAX_BEACON_CLOCK_AHEAD
     if until is not None:
-        max_ms = min(max_ms, int(until.timestamp() * 1000))
-    min_ms = 1 if since is None else int(since.timestamp() * 1000)
-    return lf.filter(
-        pl.col("packet_type").is_in(packet_types) & epoch_ms.is_between(min_ms, max_ms)
-    ).with_columns(
-        pl.from_epoch(epoch_ms, time_unit="ms")
-        .dt.replace_time_zone("UTC")
-        .cast(_BEACON_TIME_DTYPE)
-        .alias(BEACON_TIME_COLUMN)
+        latest = min(latest, until)
+    lf = lf.filter(
+        pl.col("packet_type").is_in(packet_types) & (pl.col("sampled_at") <= latest)
     )
+    if since is not None:
+        lf = lf.filter(pl.col("sampled_at") >= since)
+    return lf.with_columns(pl.col("sampled_at").alias(BEACON_TIME_COLUMN))
 
 
 @cached(TTLCache(maxsize=3, ttl=_CACHE_TTL_SECONDS), lock=threading.Lock())
@@ -277,14 +277,9 @@ def load_packet_counts_per_window(
     )
 
 
-def _dedupe_by_beacon_time(lf: pl.LazyFrame) -> pl.LazyFrame:
-    """See `common.dedupe_by_beacon_time`."""
-    return dedupe_by_beacon_time(lf, BEACON_TIME_COLUMN)
-
-
 @cached(TTLCache(maxsize=3, ttl=_CACHE_TTL_SECONDS), lock=threading.Lock())
 def load_beacon_window(
-    path: Path = DEFAULT_PARQUET_PATH,
+    path: Path = DEFAULT_TELEMETRY_PATH,
     *,
     since: datetime | None = None,
     until: datetime | None = None,
@@ -292,7 +287,7 @@ def load_beacon_window(
     """Beacon packets (any beacon type, live or stored) whose onboard clock
     (`BEACON_TIME_COLUMN`) is at/after `since` (and at/before `until`, if
     given), oldest first, one row per
-    onboard time (see `_dedupe_by_beacon_time`).
+    onboard time.
 
     Both the packet-type and time filters are applied on the lazy frame
     before `.collect()`, so only beacon rows in the requested window are ever
@@ -301,12 +296,38 @@ def load_beacon_window(
     lf = _scan_beacons(path, since=since, until=until)
     if lf is None:
         return pl.DataFrame()
-    return _dedupe_by_beacon_time(lf).collect()
+    return lf.sort(BEACON_TIME_COLUMN).collect()
+
+
+def load_filesystem_stats(
+    path: Path = DEFAULT_TELEMETRY_PATH,
+    *,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> pl.DataFrame:
+    """`BEACON_TIME_COLUMN` (when each was read) + `fs_used_percent` of the
+    satellite's filesystem stats readings at/after `since` (and at/before
+    `until`, if given), oldest first. Only a few a day at most: they're
+    responses to a telecommand, not in beacons.
+    """
+    lf = _scan(path)
+    if lf is None:
+        return pl.DataFrame()
+    lf = lf.filter(pl.col("source") == "filesystem_stats")
+    if since is not None:
+        lf = lf.filter(pl.col("sampled_at") >= since)
+    if until is not None:
+        lf = lf.filter(pl.col("sampled_at") <= until)
+    return (
+        lf.select(pl.col("sampled_at").alias(BEACON_TIME_COLUMN), "fs_used_percent")
+        .sort(BEACON_TIME_COLUMN)
+        .collect()
+    )
 
 
 @cached(TTLCache(maxsize=3, ttl=_CACHE_TTL_SECONDS), lock=threading.Lock())
 def load_attitude_window(
-    path: Path = DEFAULT_PARQUET_PATH, *, since: datetime | None = None
+    path: Path = DEFAULT_TELEMETRY_PATH, *, since: datetime | None = None
 ) -> pl.DataFrame:
     """`BEACON_TIME_COLUMN` + `ATTITUDE_COLUMNS` + `ATTITUDE_MODE_COLUMNS` for
     every extended beacon timestamped at/after `since` that carries any
@@ -319,8 +340,8 @@ def load_attitude_window(
         return pl.DataFrame()
     lf = lf.filter(pl.any_horizontal(pl.col(c).is_not_null() for c in ATTITUDE_COLUMNS))
     return (
-        _dedupe_by_beacon_time(lf)
-        .select(BEACON_TIME_COLUMN, *ATTITUDE_COLUMNS, *ATTITUDE_MODE_COLUMNS)
+        lf.select(BEACON_TIME_COLUMN, *ATTITUDE_COLUMNS, *ATTITUDE_MODE_COLUMNS)
+        .sort(BEACON_TIME_COLUMN)
         .collect()
     )
 
@@ -343,10 +364,10 @@ def load_adcs_between(path: Path, start: datetime, end: datetime) -> pl.DataFram
             | dict.fromkeys(columns, pl.Float64)
         )
     lf = lf.filter(
-        (pl.col("unix_epoch_time_ms") <= int(end.timestamp() * 1000))
+        (pl.col("sampled_at") <= end)
         & pl.any_horizontal(pl.col(c).is_not_null() for c in columns)
     )
-    return _dedupe_by_beacon_time(lf).select(BEACON_TIME_COLUMN, *columns).collect()
+    return lf.select(BEACON_TIME_COLUMN, *columns).sort(BEACON_TIME_COLUMN).collect()
 
 
 def _filter_to_ranges(
@@ -399,13 +420,13 @@ def load_reassembled_tcmd_responses(
     *,
     ranges: tuple[tuple[datetime, datetime], ...] = (),
 ) -> pl.DataFrame | None:
-    """Step 5's reassembled telecommand responses (one row per response,
+    """The reassembled telecommand responses (one row per response,
     multi-packet ones already joined back together) whose
     `first_received_at` falls in the union of `ranges`, oldest first -- see
     `load_bulk_file_downlink_packets` for the `ranges` contract.
 
-    Returns None (rather than an empty frame) if step 5 hasn't produced its
-    output yet, so the caller can say so instead of implying there were
+    Returns None (rather than an empty frame) if they haven't been
+    reassembled yet, so the caller can say so instead of implying there were
     simply no responses.
     """
     lf = _scan(path)
@@ -417,7 +438,7 @@ def load_reassembled_tcmd_responses(
 
 @cached(TTLCache(maxsize=3, ttl=_CACHE_TTL_SECONDS), lock=threading.Lock())
 def latest_beacons(
-    path: Path = DEFAULT_PARQUET_PATH,
+    path: Path = DEFAULT_TELEMETRY_PATH,
     n: int = 10,
     *,
     packet_types: tuple[str, ...] = BEACON_PACKET_TYPES,
@@ -440,12 +461,12 @@ def latest_beacons(
     # The raw column `BEACON_TIME_COLUMN` is derived from (same order): a filter
     # on the derived one can't push into the scan, so it decodes every column
     # of every beacon in the mission.
-    return newest_rows(lf, n, column="unix_epoch_time_ms")
+    return newest_rows(lf, n, column="sampled_at")
 
 
 @cached(TTLCache(maxsize=3, ttl=_CACHE_TTL_SECONDS), lock=threading.Lock())
 def latest_friendly_message(
-    path: Path = DEFAULT_PARQUET_PATH,
+    path: Path = DEFAULT_TELEMETRY_PATH,
     *,
     at: datetime,
     max_age: timedelta = FRIENDLY_MESSAGE_FILL_FORWARD,
@@ -488,7 +509,7 @@ def local_max_index(newest_first: pl.Expr) -> pl.Expr:
 
 
 def latest_local_max_pending_tcmd_count(
-    path: Path = DEFAULT_PARQUET_PATH,
+    path: Path = DEFAULT_TELEMETRY_PATH,
 ) -> tuple[int, datetime] | None:
     """The most recent local maximum of `pending_queued_tcmd_count`, and the
     onboard-clock time (`BEACON_TIME_COLUMN`) of the beacon that reported it.
@@ -635,16 +656,16 @@ _TIME_SINCE_SYNC_CLAMP_SEC = 65535
 
 
 def _live_receive_delays(beacons: pl.DataFrame) -> pl.DataFrame:
-    """The live beacons in `beacons` with a `received_at`, plus `delay_sec`
-    (`received_at - BEACON_TIME_COLUMN`, seconds) and `time_sync_source`
+    """The live beacons in `beacons` with a `first_received_at`, plus `delay_sec`
+    (`first_received_at - BEACON_TIME_COLUMN`, seconds) and `time_sync_source`
     (`last_time_sync_source`, `"UNKNOWN"` where missing).
 
     Stored beacons are left out: they're replayed hours after they were
     recorded, so their delay says nothing about the clock.
     """
-    if beacons.is_empty() or "received_at" not in beacons.columns:
+    if beacons.is_empty() or "first_received_at" not in beacons.columns:
         return pl.DataFrame()
-    live = beacons.filter(pl.col("received_at").is_not_null())
+    live = beacons.filter(pl.col("first_received_at").is_not_null())
     if "is_stored_beacon" in live.columns:
         live = live.filter(~pl.col("is_stored_beacon").fill_null(value=False))
     source = (
@@ -655,7 +676,7 @@ def _live_receive_delays(beacons: pl.DataFrame) -> pl.DataFrame:
     return live.with_columns(
         time_sync_source=source.fill_null("UNKNOWN"),
         delay_sec=(
-            pl.col("received_at") - pl.col(BEACON_TIME_COLUMN)
+            pl.col("first_received_at") - pl.col(BEACON_TIME_COLUMN)
         ).dt.total_microseconds()
         / 1e6,
     )
