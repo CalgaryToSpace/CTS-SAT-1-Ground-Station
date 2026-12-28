@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import ANY
 
+import numpy as np
 import openpyxl
 import polars as pl
 import pytest
@@ -32,7 +33,6 @@ from cts1_mo_tools.cts1_processing_pipeline.web_ui.plan_ops import (
     place_photo_rows,
     region_photo_moon_note,
     region_photo_rows,
-    repeats_needed,
     satnogs_downlink_rows,
     satnogs_window_rows,
     table_rows,
@@ -384,89 +384,63 @@ def test_downlink_targets() -> None:
     assert [t for t, _ in downlink_targets(tiny, 30_000, 800)] == ["big.mpi;0;0"]
 
 
-def test_repeats_needed() -> None:
-    # Many good stations: the minimum. Few or poor ones: more, up to the max.
-    assert repeats_needed([0.5] * 20, 150, 3, 10) == 3
-    assert repeats_needed([0.5] * 3, 150, 3, 10) == 4
-    assert repeats_needed([0.1], 150, 3, 10) == 10
-    assert repeats_needed([], 150, 3, 10) == 10  # Nobody listening.
-    assert repeats_needed([1.0], 150, 3, 10) == 3
+def _planned(
+    chance: list[float], targets: list[tuple[str, int]], **options: Any
+) -> list[tuple[str, int, int]]:
+    """`downlink_all_rows`' (path, start, repeats), the start in s from AOS."""
+    rows = downlink_all_rows(
+        np.array(chance),
+        targets,
+        AOS,
+        AOS + timedelta(seconds=10 * len(chance)),
+        **options,
+    )
+    return [
+        (
+            r["telecommand"].rsplit(",", 1)[1].split(";")[0],
+            int((parse_stored_time(r["tsexec_start"]) - AOS).total_seconds()),
+            f["downlinks"],
+        )
+        for r in rows
+        for f in plan_ops.downlink_file_table([r], targets)
+        if f["planned"]
+    ]
 
 
 def test_downlink_all_rows() -> None:
-    def at(minutes: float) -> datetime:
-        return AOS + timedelta(minutes=minutes)
+    # 6000 B: 10 + 5 s a repeat, so 2 steps.
+    a, b = ("a;0;0", 6000), ("b;0;0", 6000)
+    # One repeat while every packet's heard; more when some are missed.
+    assert _planned([0.0] * 6 + [1.0] * 6, [a]) == [("a", 60, 1)]
+    ((_, _, repeats),) = _planned([0.8] * 60, [a])
+    assert repeats > 1
+    assert _planned([0.8] * 60, [a], max_repeats=1) == [("a", 0, 1)]
+    # Only where the chance is enough throughout.
+    assert _planned([0.1] * 60, [a]) == []
+    tiny = ("a;0;0", 195)  # One packet: worth trying even so.
+    assert _planned([0.1] * 60, [tiny]) == []
+    assert _planned([0.1] * 60, [tiny], min_chance=0.05, max_repeats=1) != []
+    assert _planned([1.0, 0.0] * 30, [("a;0;0", 3000)]) == [("a", 0, 1)]
+    # The best listening goes first, then the next best; never overlapping.
+    chance = [0.9] * 3 + [0.0] * 3 + [1.0] * 2
+    assert _planned(chance, [a, b], max_repeats=1, gap_sec=0) == [
+        ("b", 0, 1),
+        ("a", 60, 1),
+    ]
+    assert _planned([1.0] * 5, [a, b], gap_sec=5) == [("a", 0, 1), ("b", 20, 1)]
+    assert _planned([1.0] * 5, [a, b], gap_sec=20) == [("a", 0, 1)]
+    assert _planned([], [a]) == []
 
-    # Two stations listen 0-10 min, a third joins 2-10 min.
-    schedule = [(1, at(0), at(10)), (2, at(0), at(10)), (3, at(2), at(10))]
-    scores = {1: 0.9, 2: 0.9, 3: 0.9}
-    targets = [("a;0;0", 7500), ("big;0;30000", 30_000), ("b;0;0", 750)]
-    rows = downlink_all_rows(
-        schedule,
-        scores,
-        targets,
-        at(-5),
-        at(9),
-        min_stations=3,
-        gap_sec=20,
-        overhead_sec=5,
-    )
-    assert [
-        (
-            r["tsexec_start"],
-            r["tsexec_end"],
-            r["interval"],
-            r["telecommand"].rsplit(",", 1)[1],
-        )
-        for r in rows
-    ] == [
-        # Waits for the 3rd station; 3 repeats of 10 + 5 s, then a 20 s gap.
-        ("2026-10-25 17:12:00", "2026-10-25 17:12:30", "15 sec", "a;0;0)"),
-        ("2026-10-25 17:13:05", "2026-10-25 17:14:35", "45 sec", "big;0;30000)"),
-        ("2026-10-25 17:15:40", "2026-10-25 17:15:52", "6 sec", "b;0;0)"),
+
+def test_downlink_all_rows_starts_too_long_once() -> None:
+    # 60 kB takes 105 s, but anyone listens for just 60 s: started once, where
+    # the most is heard, out of the way of what does fit.
+    chance = [0.0] * 6 + [1.0] * 6 + [0.0] * 12
+    assert _planned(chance, [("huge;0;60000", 60_000)]) == [("huge", 60, 1)]
+    assert _planned(chance, [("huge;0;60000", 60_000), ("a;0;0", 6000)]) == [
+        ("a", 60, 1),
+        ("huge", 80, 1),
     ]
-    # "big" (3 x 40 s) no longer fits before 9 min, so "b" goes first.
-    late = downlink_all_rows(
-        schedule,
-        scores,
-        targets,
-        at(7),
-        at(9),
-        min_stations=3,
-        gap_sec=20,
-        overhead_sec=5,
-    )
-    assert [r["telecommand"].rsplit(",", 1)[1] for r in late] == [
-        "a;0;0)",
-        "b;0;0)",
-    ]
-    # Poor stations get more repeats, and the first file goes when the most
-    # are listening; too few stations, no rows.
-    (poor,) = downlink_all_rows(
-        schedule,
-        {},
-        targets[:1],
-        at(0),
-        at(10),
-        min_stations=2,
-        gap_sec=20,
-        overhead_sec=5,
-    )
-    assert (poor["tsexec_start"], poor["tsexec_end"]) == (  # 10 x 15 s
-        "2026-10-25 17:12:00",
-        "2026-10-25 17:14:15",
-    )
-    assert "notes" not in poor
-    assert not downlink_all_rows(
-        schedule,
-        scores,
-        targets,
-        at(0),
-        at(10),
-        min_stations=4,
-        gap_sec=20,
-        overhead_sec=5,
-    )
 
 
 def test_downlink_file_table() -> None:
@@ -507,24 +481,19 @@ def test_downlink_all_rows_waits_for_files_to_be_made() -> None:
         [*commands, {"uplink_aos": None, "tsexec_start": "", "telecommand": cmd}]
     )
     assert made == {"c/late.jpg": at(5) + timedelta(seconds=25), "m/a.mpi": at(8)}
-    schedule = [(1, at(0), at(30))]
     targets = [("c/late.jpg;0;0", 750), ("m/a.mpi;0;0", 750), ("seen;0;0", 750)]
     rows = downlink_all_rows(
-        schedule,
-        {},
+        np.ones(180),
         targets,
         at(0),
         at(30),
-        min_stations=1,
         gap_sec=0,
-        overhead_sec=5,
-        min_repeats=1,
         max_repeats=1,
         made_at=made,
     )
     assert [(r["tsexec_start"], r["telecommand"].rsplit(",", 1)[1]) for r in rows] == [
         ("2026-10-25 17:10:00", "seen;0;0)"),  # Not planned: straight away.
-        ("2026-10-25 17:15:25", "c/late.jpg;0;0)"),
+        ("2026-10-25 17:15:30", "c/late.jpg;0;0)"),
         ("2026-10-25 17:18:00", "m/a.mpi;0;0)"),
     ]
 
@@ -559,132 +528,6 @@ def test_check_command_downlink_before_made() -> None:
     )
 
 
-def test_downlink_all_rows_fills_best_listening_first() -> None:
-    def at(minutes: float) -> datetime:
-        return AOS + timedelta(minutes=minutes)
-
-    # Two poor stations 0-5 min; then many good ones 20-21 min.
-    schedule = [(1, at(0), at(5)), (2, at(0), at(5))] + [
-        (s, at(20), at(21)) for s in range(10, 20)
-    ]
-    scores = {1: 0.2, 2: 0.2} | dict.fromkeys(range(10, 20), 0.9)
-    targets = [("first;0;0", 750), ("second;0;0", 750), ("third;0;0", 750)]
-    rows = downlink_all_rows(
-        schedule,
-        scores,
-        targets,
-        at(0),
-        at(30),
-        min_stations=2,
-        gap_sec=20,
-        overhead_sec=5,
-    )
-    # 3 x 6 s each, 20 s apart: two fit in the good minute, the third doesn't.
-    assert [(r["tsexec_start"], r["telecommand"].rsplit(",", 1)[1]) for r in rows] == [
-        ("2026-10-25 17:10:00", "third;0;0)"),
-        ("2026-10-25 17:30:00", "first;0;0)"),
-        ("2026-10-25 17:30:38", "second;0;0)"),
-    ]
-
-
-def test_downlink_all_rows_repeats_for_peak_listening() -> None:
-    def at(minutes: float) -> datetime:
-        return AOS + timedelta(minutes=minutes)
-
-    # A poor station, then good ones from 1 min: too late to start the file.
-    schedule = [(s, at(1 if s else 0), at(1.5)) for s in range(10)]
-    scores = {0: 0.1} | dict.fromkeys(range(1, 10), 0.9)
-    (row,) = downlink_all_rows(
-        schedule,
-        scores,
-        [("a;0;0", 7500)],
-        at(0),
-        at(1.5),
-        min_stations=1,
-        gap_sec=20,
-        overhead_sec=5,
-    )
-    # Not the 10 the poor one needs: just until the 5th is as the good ones join.
-    assert (row["tsexec_start"], row["tsexec_end"]) == (
-        "2026-10-25 17:10:00",
-        "2026-10-25 17:11:00",
-    )
-
-
-def test_downlink_all_rows_repeats_less_to_fit_more() -> None:
-    def rows(min_repeats: int) -> list[tuple[str, str]]:
-        return [
-            (r["tsexec_start"], r["tsexec_end"])
-            for r in downlink_all_rows(
-                [(1, AOS, AOS + timedelta(seconds=200))],
-                {1: 0.1},
-                [("a;0;0", 7500), ("b;0;0", 7500)],
-                AOS,
-                AOS + timedelta(hours=1),
-                min_stations=1,
-                gap_sec=20,
-                min_repeats=min_repeats,
-                overhead_sec=5,
-            )
-        ]
-
-    # One poor station: 10 repeats of 15 s fit one file, 6 (the most) fit both.
-    assert rows(3) == [
-        ("2026-10-25 17:10:00", "2026-10-25 17:11:15"),
-        ("2026-10-25 17:11:50", "2026-10-25 17:13:05"),
-    ]
-    # Fewer than the minimum would fit both: one, with all its repeats.
-    assert rows(7) == [("2026-10-25 17:10:00", "2026-10-25 17:12:15")]
-
-
-def test_downlink_all_rows_starts_too_long_once() -> None:
-    def at(minutes: float) -> datetime:
-        return AOS + timedelta(minutes=minutes)
-
-    # Three stations for just one minute: a 100 kB pass can never be heard whole.
-    schedule = [(s, at(0), at(1)) for s in range(3)]
-    targets = [("huge;0;100000", 100_000), ("small;0;0", 750)]
-    rows = downlink_all_rows(
-        schedule, {}, targets, at(0), at(30), min_stations=3, gap_sec=20, overhead_sec=5
-    )
-    # "huge" started once, in its turn, however far it gets; "small" then no
-    # longer fits in the minute.
-    assert [
-        (r["tsexec_start"], r["tsexec_end"], r["telecommand"].rsplit(",", 1)[1])
-        for r in rows
-    ] == [
-        ("2026-10-25 17:10:00", "2026-10-25 17:10:00", "huge;0;100000)"),
-    ]
-
-
-def test_station_scores(tmp_path: Path) -> None:
-    pl.DataFrame(
-        {
-            "id": [1, 2, 3],
-            "ground_station": [10, 20, 30],
-            "station_name": ["a", "b", "c"],
-            "start": [AOS, AOS, AOS + timedelta(hours=1)],
-            "end": [AOS + timedelta(minutes=10)] * 2 + [AOS + timedelta(hours=2)],
-        }
-    ).write_parquet(tmp_path / "raw_observations.parquet")
-    # 200 packets heard by both 1 and 2, 200 more by 1 alone; 3 is alone.
-    ids = ["[1,2]"] * 200 + ["[1]"] * 200 + ["[3]"] * 500
-    pl.DataFrame(
-        {
-            "received_at": [AOS + timedelta(seconds=1)] * 400
-            + [AOS + timedelta(hours=1, seconds=1)] * 500,
-            "observation_ids": ids,
-            "csp_crc_valid": [True] * 900,
-        }
-    ).write_parquet(tmp_path / "everything_decoded.parquet")
-    scores = plan_ops.station_scores(tmp_path, since=AOS - timedelta(days=1))
-    assert scores.select("ground_station", "score").rows() == [
-        (10, 1.0),  # Heard all 200 that 2 did; its solo ones don't count.
-        (20, 0.5),  # Heard 200 of the 400 that 1 did.
-        (30, None),  # Alone: no way to tell.
-    ]
-
-
 def test_satnogs_rows() -> None:
     windows = [
         (AOS + timedelta(hours=i), AOS + timedelta(hours=i, minutes=9), "2 stations")
@@ -701,7 +544,7 @@ def test_satnogs_rows() -> None:
     assert {r["telecommand"] for r in rows} == {
         "CTS1+exec_blob_from_fs(blobs/bulk_downlink_start_v3.blob,0,x.mpi;468000;30000)"
     }
-    assert {r["interval"] for r in rows} == {"50 sec"}  # 30000 B / 750 B/s + 10 s
+    assert {r["interval"] for r in rows} == {"55 sec"}  # 30000 B / 600 B/s + 5 s
     assert satnogs_downlink_rows(windows, "x;0;1000", 5)[0]["interval"] == "7 sec"
 
 
