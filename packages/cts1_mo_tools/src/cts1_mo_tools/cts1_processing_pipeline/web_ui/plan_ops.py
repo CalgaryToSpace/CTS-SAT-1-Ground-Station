@@ -36,7 +36,7 @@ __all__ = [
     "check_login",
     "coastline_spots",
     "downlink_all_rows",
-    "downlink_file_counts",
+    "downlink_file_table",
     "downlink_targets",
     "file_made_times",
     "invalid_fields",
@@ -45,7 +45,6 @@ __all__ = [
     "load_directory_entries",
     "load_incomplete_files",
     "load_planned_files",
-    "load_satnogs_schedule",
     "load_satnogs_windows",
     "load_users",
     "missing_chunk_targets",
@@ -60,11 +59,9 @@ __all__ = [
     "place_photo_rows",
     "region_photo_moon_note",
     "region_photo_rows",
-    "repeats_needed",
     "reset_training_plan",
     "satnogs_downlink_rows",
     "satnogs_window_rows",
-    "station_scores",
     "table_rows",
     "telecommand_issues",
     "to_tsv",
@@ -83,7 +80,6 @@ import json
 import math
 import re
 import sqlite3
-from bisect import bisect_left, bisect_right
 from collections import Counter
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, fields
@@ -106,9 +102,6 @@ from cts1_mo_tools.cts1_processing_pipeline.file_reassembly import ByteStatus
 from cts1_mo_tools.cts1_processing_pipeline.source_step_2_fetch_satnogs_schedule import (  # noqa: E501
     pipeline as source_step_2_pipeline,
 )
-from cts1_mo_tools.cts1_processing_pipeline.step_3_decode_packets import (
-    pipeline as step_3_pipeline,
-)
 from cts1_mo_tools.cts1_processing_pipeline.step_5_reassemble_tcmd_responses import (
     pipeline as step_5_pipeline,
 )
@@ -119,6 +112,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_7_reassemble_downlinked_files i
     pipeline as step_7_pipeline,
 )
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import coastline
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.station_scores import STEP_SEC
 from cts1_mo_tools.cts1_satnogs_interval import (
     CoverageWindow,
     build_coverage_windows,
@@ -1157,10 +1151,11 @@ BULK_DOWNLINK_COMMAND: Final = (
 DEFAULT_CHUNK_BYTES: Final = 30_000
 """How much a missing-chunk downlink sends, unless reconfigured."""
 
-DOWNLINK_BYTES_PER_SEC: Final = 750
-"""Bulk downlink rate."""
+DOWNLINK_BYTES_PER_SEC: Final = 600
+"""Bulk downlink rate, with COMMS_bulk_downlink_delay_per_packet_ms at 250
+(measured: 600-650 B/s)."""
 
-DOWNLINK_OVERHEAD_SEC: Final = 10
+DOWNLINK_OVERHEAD_SEC: Final = 5
 """Each downlink's time on top of sending its bytes (running the command,
 its response), unless reconfigured."""
 
@@ -1562,19 +1557,6 @@ def _read_satnogs_schedule(data_dir: Path) -> pl.DataFrame:
     return pl.read_parquet(path)
 
 
-def load_satnogs_schedule(data_dir: Path) -> list[tuple[int, datetime, datetime]]:
-    """`(station_id, start, end)` of each scheduled SatNOGS observation.
-
-    Raises:
-        LookupError: If source step 2 hasn't fetched the schedule yet.
-    """
-    return list(
-        _read_satnogs_schedule(data_dir)
-        .select("ground_station_id", "start", "end")
-        .iter_rows()
-    )
-
-
 def load_satnogs_windows(
     data_dir: Path, start: datetime, end: datetime
 ) -> list[tuple[datetime, datetime, str]]:
@@ -1684,96 +1666,8 @@ def satnogs_downlink_rows(
     ]
 
 
-STATION_SCORE_HISTORY: Final = timedelta(days=30)
-"""How far back `station_scores` looks: stations change."""
-
-MIN_SCORED_PACKETS: Final = 100
-"""A station whose observations the network heard fewer packets in has no
-score yet -- it's planned as `UNSCORED_STATION_SCORE`."""
-
-UNSCORED_STATION_SCORE: Final = 0.05
-
 BULK_PACKET_BYTES: Final = 195
 """Bulk-downlink data per packet."""
-
-MISSED_PACKETS_TARGET: Final = 0.05
-"""`repeats_needed` aims for fewer expected packets of a downlink missed by
-every station on every repeat."""
-
-
-def station_scores(data_dir: Path, since: datetime | None = None) -> pl.DataFrame:
-    """Each SatNOGS station's score: of the distinct packets other stations
-    heard during its observations (since `since`, default
-    `STATION_SCORE_HISTORY` ago), the share it heard too -- its chance of
-    hearing any one packet sent, as no station alone can tell. Best first;
-    null where others heard under `MIN_SCORED_PACKETS`.
-    """
-    since = since or datetime.now(UTC) - STATION_SCORE_HISTORY
-    observations = (
-        pl.scan_parquet(data_dir / "raw_observations.parquet")
-        .filter(pl.col("end") >= since)
-        .select("id", "ground_station", "station_name", "start", "end")
-        .collect()
-    )
-    packets = (
-        pl.scan_parquet(data_dir / step_3_pipeline.OUTPUT_FILENAME)
-        .filter(pl.col("csp_crc_valid"), pl.col("received_at") >= since)
-        .select("received_at", "observation_ids")
-        .collect()
-    )
-    heard_at = np.sort(packets["received_at"].dt.epoch("us").to_numpy())
-    got = (
-        packets.select(id=pl.col("observation_ids").str.json_decode(pl.List(pl.Int64)))
-        .with_columns(solo=pl.col("id").list.len() == 1)
-        .explode("id", empty_as_null=False)
-        .group_by("id")
-        .agg(got=pl.len(), solo=pl.col("solo").sum())
-    )
-    return (
-        observations.with_columns(
-            heard=pl.Series(
-                np.searchsorted(
-                    heard_at, observations["end"].dt.epoch("us"), side="right"
-                )
-                - np.searchsorted(
-                    heard_at, observations["start"].dt.epoch("us"), side="left"
-                )
-            )
-        )
-        .join(got, on="id", how="left")
-        .fill_null(0)
-        .group_by("ground_station")
-        .agg(
-            pl.col("station_name").last(),
-            observations=pl.len(),
-            # Leaving out the packets only it heard.
-            heard=(pl.col("heard") - pl.col("solo")).sum(),
-            got=(pl.col("got") - pl.col("solo")).sum(),
-        )
-        .with_columns(
-            score=pl.when(pl.col("heard") >= MIN_SCORED_PACKETS).then(
-                (pl.col("got") / pl.col("heard")).clip(0, 1)
-            )
-        )
-        .sort("score", "heard", descending=True, nulls_last=True)
-    )
-
-
-def repeats_needed(
-    scores: Iterable[float], packets: int, min_repeats: int, max_repeats: int
-) -> int:
-    """How many times to downlink `packets` packets for stations with
-    `scores` listening, so fewer than `MISSED_PACKETS_TARGET` are expected to
-    be missed by them all every time -- if each station hears each packet by
-    its own chance -- but within `[min_repeats, max_repeats]`.
-    """
-    missed = math.prod(1 - s for s in scores)  # One packet, one repeat.
-    if missed >= 1:
-        return max_repeats
-    if missed <= 0:
-        return min_repeats
-    needed = math.ceil(math.log(MISSED_PACKETS_TARGET / packets) / math.log(missed))
-    return min(max_repeats, max(min_repeats, needed))
 
 
 def _ceil_second(t: datetime) -> datetime:
@@ -1781,158 +1675,168 @@ def _ceil_second(t: datetime) -> datetime:
     return whole if whole == t else whole + timedelta(seconds=1)
 
 
-def downlink_all_rows(  # noqa: C901, PLR0913
-    schedule: list[tuple[int, datetime, datetime]],
-    scores: dict[int, float],
+MIN_HEARING_CHANCE: Final = 0.2
+DOWNLINK_GAP_SEC: Final = 5
+"""Between files, on top of the last repeat's own `DOWNLINK_OVERHEAD_SEC`."""
+
+
+def downlink_all_rows(  # noqa: C901, PLR0913, PLR0915
+    chance: np.ndarray,
     targets: list[tuple[str, int]],
     start: datetime,
     end: datetime,
     *,
-    min_stations: int,
-    gap_sec: int,
-    min_repeats: int = 3,
+    min_chance: float = MIN_HEARING_CHANCE,
+    gap_sec: int = DOWNLINK_GAP_SEC,
     max_repeats: int = 10,
     made_at: dict[str, datetime] | None = None,
     overhead_sec: int = DOWNLINK_OVERHEAD_SEC,
 ) -> list[dict[str, Any]]:
     """An Interval row per bulk downlink `(target, bytes it sends)`, as
     `downlink_targets` gives them, between `start` and `end`, `gap_sec`
-    apart, each only while at least `min_stations` of `schedule`'s
-    `(station_id, start, end)` observations are listening throughout, and
-    repeated as often as `repeats_needed` says for the stations listening (by
-    their `scores`) at its peak: the best moment during its repeats. If some
-    targets don't fit, tries lower `max_repeats` too (down to `min_repeats`), and
-    keeps the highest that fits the most. The best listening is filled first --
-    the times all the stations listening are least likely to miss a packet (by
-    their `scores`) -- with the first targets. A target that doesn't fit
-    there makes way for the next one that does; targets that never fit are left
-    out. A target whose
-    one pass outlasts every stretch of `min_stations` listening throughout is
-    started just once, in its turn, and gets however far it gets. A target's
-    file in `made_at` (by path, as `file_made_times` gives them) is only
-    downlinked once it's made. Repeats `downlink_interval_sec` apart, with
-    `overhead_sec`. In time order.
+    apart, each only while a packet's `chance` of being heard (every `STEP_SEC`
+    from `start`, as `hearing_chance` gives it) is at least `min_chance`
+    throughout.
+
+    Picks, over and over, the target, start and number of repeats (up to
+    `max_repeats`) that are expected to finish the most bytes per second of
+    airtime: the bytes, x the chance that every packet is heard in some repeat,
+    / the time taken. Targets that never fit are left out. A target whose one
+    pass outlasts every stretch of `min_chance` is started just once, where the
+    most of it should be heard of what time the rest leave, and gets however far
+    it gets. A target's file in `made_at` (by path, as `file_made_times` gives
+    them) is only downlinked once it's made. Repeats `downlink_interval_sec`
+    apart, with `overhead_sec`. In time order.
     """
-    made_at = made_at or {}
-    events = sorted({_ceil_second(t) for _, a, b in schedule for t in (a, b)})
+    start = _ceil_second(start)
+    steps = min(len(chance), int((end - start).total_seconds() // STEP_SEC))
+    chance = chance[:steps]
+    missed_before = np.concatenate([[0], np.cumsum(1 - chance)])
+    poor_before = np.concatenate([[0], np.cumsum(chance < min_chance)])
+    # Between poor steps, and the ends.
+    poor_at = np.flatnonzero(np.r_[True, chance < min_chance, True])
+    longest_sec = STEP_SEC * (int(np.diff(poor_at).max()) - 1)
 
-    def listening_at(t: datetime) -> list[int]:
-        return [s for s, a, b in schedule if a <= t < b]
+    def steps_taken(interval: int, repeats: int) -> int:
+        return math.ceil((repeats * interval + gap_sec) / STEP_SEC)
 
-    @functools.cache
-    def miss_chance(t: datetime) -> float:
-        """Of one packet, by every station listening at `t`."""
-        return math.prod(
-            1 - scores.get(s, UNSCORED_STATION_SCORE) for s in listening_at(t)
-        )
+    def rates(length: int, made: int) -> np.ndarray:
+        """The bytes/s expected of each number of repeats (less 1) x start."""
+        interval = downlink_interval_sec(length, overhead_sec)
+        width = math.ceil(interval / STEP_SEC)
+        packets = math.ceil(length / BULK_PACKET_BYTES)
+        table = np.zeros((max_repeats, steps))
+        at = np.arange(made, steps)
+        missed = np.ones(len(at))  # Of one packet, by every repeat so far.
+        for i in range(max_repeats):
+            a = at + i * interval // STEP_SEC
+            fits = a + width <= steps
+            fits[fits] = poor_before[a[fits] + width] == poor_before[a[fits]]
+            at, a = at[fits], a[fits]
+            missed = missed[fits] * (missed_before[a + width] - missed_before[a])
+            missed /= width
+            table[i, at] = (
+                length * np.exp(-packets * missed) / ((i + 1) * interval + gap_sec)
+            )
+        # Rounded, so rounding errors don't pick between equals: the first does.
+        return table.round(6)
 
-    # Each stretch with the same stations listening starts at one of these.
-    stretches = sorted(
-        (
-            t
-            # A file made mid-stretch can start there.
-            for t in {
-                _ceil_second(start),
-                *events,
-                *map(_ceil_second, made_at.values()),
-            }
-            if start <= t < end and len(listening_at(t)) >= min_stations
-        ),
-        key=lambda t: (miss_chance(t), t),
-    )
-
-    def heard_sec(t: datetime) -> float:
-        """How long `min_stations` of those listening at `t` all stay."""
-        ends = sorted((b for _, a, b in schedule if a <= t < b), reverse=True)
-        return (min(ends[min_stations - 1], end) - t).total_seconds()
-
-    def repeats_from(t: datetime, length: int, interval: int) -> int:
-        """The fewest repeats from `t` that are enough for the best listening
-        during them."""
-        for repeats in range(min_repeats, max_repeats):
-            done = t + timedelta(seconds=repeats * interval)
-            during = events[bisect_right(events, t) : bisect_left(events, done)]
-            heard = 1 - min(map(miss_chance, [t, *during]))
-            packets = math.ceil(length / BULK_PACKET_BYTES)
-            if repeats_needed([heard], packets, min_repeats, max_repeats) <= repeats:
-                return repeats
-        return max_repeats
-
-    longest_sec = max(map(heard_sec, stretches), default=0)
-    queue = list(targets)
+    made_step = {
+        path: max(0, math.ceil((t - start).total_seconds() / STEP_SEC))
+        for path, t in (made_at or {}).items()
+    }
+    queue: list[tuple[str, tuple[int, int]]] = []  # The target, its table's key.
+    too_long: list[tuple[str, tuple[int, int]]] = []
+    for target, length in targets:
+        key = (length, made_step.get(target.split(";", 1)[0], 0))
+        fits = downlink_interval_sec(length, overhead_sec) <= longest_sec
+        (queue if fits else too_long).append((target, key))
+    tables = {key: rates(*key) for _, key in queue}
+    best = {key: int(table.argmax()) for key, table in tables.items() if steps}
+    free = np.ones(steps, dtype=bool)
     rows: list[dict[str, Any]] = []
-    busy: list[tuple[datetime, datetime]] = []  # Placed downlinks, gap after included.
-    for t in stretches:
-        stretch_end = next((e for e in events if e > t), end)
-        while queue and t < stretch_end:
-            if inside := next((b for a, b in busy if a <= t < b), None):
-                t = inside  # noqa: PLW2901 -- past a downlink already placed.
-                continue
-            enough = len(listening_at(t)) >= min_stations
-            # The latest a downlink from `t` can end: at all, and heard throughout.
-            done_by = min(
-                [end, *(a - timedelta(seconds=gap_sec) for a, _ in busy if a > t)]
-            )
-            heard_until = t + timedelta(seconds=heard_sec(t)) if enough else t
-            for target, length in queue if enough else []:
-                if made_at.get(target.split(";", 1)[0], t) > t:
-                    continue  # Not made yet.
-                interval = downlink_interval_sec(length, overhead_sec)
-                too_long = interval > longest_sec  # Never fully heard: start once.
-                # shortcut: repeats are for the peak, though fewer may hear the
-                # others; sum each repeat's own chance if files come down gappy.
-                repeats = 1 if too_long else repeats_from(t, length, interval)
-                done = t + timedelta(seconds=repeats * interval)
-                if done <= done_by and (too_long or done <= heard_until):
-                    break
-            else:  # Nothing fits here: on to the next best stretch.
-                break
-            rows.append(
-                {
-                    "mode": "Interval",
-                    "tsexec_start": format_time(t),
-                    "tsexec_end": format_time(done - timedelta(seconds=interval)),
-                    "interval": f"{interval} sec",
-                    "telecommand": BULK_DOWNLINK_COMMAND.format(target=target),
-                    "repeat": "",
-                    "random": "",
-                }
-            )
-            queue.remove((target, length))
-            busy.append((t, done + timedelta(seconds=gap_sec)))
-            t = done + timedelta(seconds=gap_sec)  # noqa: PLW2901
-    if queue and max_repeats > min_repeats:
-        fewer = downlink_all_rows(
-            schedule,
-            scores,
-            targets,
-            start,
-            end,
-            min_stations=min_stations,
-            gap_sec=gap_sec,
-            min_repeats=min_repeats,
-            max_repeats=max_repeats - 1,
-            made_at=made_at,
-            overhead_sec=overhead_sec,
+
+    def add(target: str, length: int, at: int, repeats: int) -> None:
+        interval = downlink_interval_sec(length, overhead_sec)
+        first = start + timedelta(seconds=at * STEP_SEC)
+        rows.append(
+            {
+                "mode": "Interval",
+                "tsexec_start": format_time(first),
+                "tsexec_end": format_time(
+                    first + timedelta(seconds=(repeats - 1) * interval)
+                ),
+                "interval": f"{interval} sec",
+                "telecommand": BULK_DOWNLINK_COMMAND.format(target=target),
+                "repeat": "",
+                "random": "",
+            }
         )
-        if len(fewer) > len(rows):
-            return fewer
+        free[at : at + steps_taken(interval, repeats)] = False
+
+    while queue and steps:
+        target, key = max(queue, key=lambda q: tables[q[1]].flat[best[q[1]]])
+        if tables[key].flat[best[key]] <= 0:
+            break  # Nothing left fits.
+        i, at = divmod(best[key], steps)
+        add(target, key[0], at, i + 1)
+        until = at + steps_taken(downlink_interval_sec(key[0], overhead_sec), i + 1)
+        queue.remove((target, key))
+        # No other start may run into it.
+        for other in {k for _, k in queue}:
+            interval = downlink_interval_sec(other[0], overhead_sec)
+            for j in range(max_repeats):
+                clear_from = max(0, at - steps_taken(interval, j + 1) + 1)
+                tables[other][j, clear_from:until] = 0
+            if tables[other].flat[best[other]] <= 0:
+                best[other] = int(tables[other].argmax())
+    for target, (length, made) in too_long:
+        width = steps_taken(downlink_interval_sec(length, overhead_sec), 1)
+        busy_before = np.concatenate([[0], np.cumsum(~free)])
+        at = np.arange(made, steps - width + 1)
+        at = at[
+            (chance[at] >= min_chance) & (busy_before[at + width] == busy_before[at])
+        ]
+        if len(at):
+            missed = missed_before[at + width] - missed_before[at]
+            add(target, length, int(at[missed.argmin()]), 1)
     return sorted(rows, key=lambda r: r["tsexec_start"])
 
 
-def downlink_file_counts(
+def downlink_file_table(
     rows: list[dict[str, Any]], targets: list[tuple[str, int]]
-) -> tuple[int, int, int]:
-    """Of `downlink_all_rows`' `targets` and the `rows` it gave for them, how
-    many files: in `targets`, with any target in `rows`, and with them all.
+) -> list[dict[str, Any]]:
+    """A row per file of `downlink_all_rows`' `targets`, in order, with what the
+    `rows` it gave for them send: its path, the bytes and chunks (targets) to
+    downlink, how many of those chunks are planned, how many downlinks that is
+    with repeats, and when the first starts ("" if none).
     """
-    sent = {r["telecommand"] for r in rows}
-    files: dict[str, list[bool]] = {}
-    for target, _ in targets:
-        files.setdefault(target.split(";", 1)[0], []).append(
-            BULK_DOWNLINK_COMMAND.format(target=target) in sent
+    sent = {r["telecommand"]: r for r in rows}
+    files: dict[str, dict[str, Any]] = {}
+    for target, length in targets:
+        path = target.split(";", 1)[0]
+        f = files.setdefault(
+            path,
+            {
+                "path": path,
+                "bytes": 0,
+                "chunks": 0,
+                "planned": 0,
+                "downlinks": 0,
+                "first": "",
+            },
         )
-    return len(files), sum(map(any, files.values())), sum(map(all, files.values()))
+        f["bytes"] += length
+        f["chunks"] += 1
+        if r := sent.get(BULK_DOWNLINK_COMMAND.format(target=target)):
+            first, last = (
+                parse_stored_time(r[k]) for k in ("tsexec_start", "tsexec_end")
+            )
+            interval = timedelta(seconds=int(r["interval"].removesuffix(" sec")))
+            f["planned"] += 1
+            f["downlinks"] += (last - first) // interval + 1
+            f["first"] = min(f["first"] or r["tsexec_start"], r["tsexec_start"])
+    return list(files.values())
 
 
 def _camera_mode(sun_elevation_deg: float) -> str:

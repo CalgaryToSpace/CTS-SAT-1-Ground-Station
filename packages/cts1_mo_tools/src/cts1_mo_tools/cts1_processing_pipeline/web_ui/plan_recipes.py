@@ -76,6 +76,11 @@ BUILTIN_RECIPES: Final[list[dict[str, Any]]] = [
                 "Prevent double execution of commands",
             ),
             _single(
+                "LOS + 40s",
+                "config_set_int_var(COMMS_bulk_downlink_delay_per_packet_ms,250)",
+                "Set bulk downlink delay per packet to 250 ms",
+            ),
+            _single(
                 "LOS + 50s",
                 "exec_blob_from_fs(blobs/extended_beacon_v7.blob,0,9000;8)",
                 "Re-enable extended beacon",

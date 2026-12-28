@@ -31,7 +31,7 @@ from cts1_mo_tools.plural import plural
 from cts1_mo_tools.telecommand_spec import FIRMWARE_TAG, TELECOMMANDS
 from cts1_mo_tools.time_str import age_str, duration_str
 
-from . import overpasses, plan_ops, plan_recipes
+from . import overpasses, plan_ops, plan_recipes, station_scores
 from . import telecommand_builder as builder
 from .layout import add_live_times, page_shell
 from .overpasses_page import DEFAULT_MIN_ELEVATION_DEG
@@ -1594,6 +1594,34 @@ def _section_label(text: str) -> None:
     )
 
 
+def _shift_selects_range(table: ui.table) -> None:
+    """Shift-clicking a row's checkbox sets every row from the last one clicked
+    to it, in the order shown (which only the browser knows), the same way."""
+    table.on(
+        "selection",
+        js_handler=f"""({{keys, added, evt}}) => {{
+            if (!evt) return;  // The header's checkbox, or our own below.
+            const t = getElement({table.id}).$refs.qRef;
+            const last = t.$el.dataset.lastClicked;
+            t.$el.dataset.lastClicked = keys[0];
+            if (!evt.shiftKey) return;
+            const shown = t.filteredSortedRows;
+            const key = (row) => row[t.rowKey];
+            const ends = [last, keys[0]].map((k) =>
+                shown.findIndex((row) => key(row) === k));
+            if (ends.includes(-1)) return;  // Filtered out since, or no last.
+            const ticked = new Set(t.selected.map(key));
+            const rows = shown
+                .slice(Math.min(...ends), Math.max(...ends) + 1)
+                .filter((r) => key(r) !== keys[0] && ticked.has(key(r)) !== added);
+            if (rows.length)
+                t.$emit("selection", {{rows, keys: rows.map(key), added}});
+        }}""",
+    )
+    # Else the browser selects the text in between too.
+    table.on("mousedown", js_handler="(e) => e.shiftKey && e.preventDefault()")
+
+
 def _is_coast(where: str | None) -> bool:
     """Whether the Calibration photos tab picks coastline spots."""
     return where == "coast"
@@ -1962,7 +1990,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
     agenda_files = plan_ops.load_planned_files(
         data_dir, [c for c in commands if c["uplink_aos"] == uplink_aos]
     )
-    scores: dict[int, float] | None = None  # Loaded when first needed.
+    scores: station_scores.StationScores | None = None  # Loaded when first needed.
     generation = 0  # Of the row count shown, so a stale count can't land last.
 
     # Inline, to beat Quasar's 560 px cap on dialog width.
@@ -2153,14 +2181,13 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 )
             with ui.tab_panel(all_tab):
                 ui.label(
-                    "Downlinks every matching file -- whole, unless it's "
-                    "over the chunk size: then just its missing chunks -- "
-                    "whenever enough SatNOGS stations are listening throughout, "
-                    "the best listening (least likely to miss a packet, by "
-                    "Station scores) filled first, with the files listed first. "
-                    "Each is repeated more the worse the stations listening are "
-                    "at hearing packets, but less (down to Min repeats) if "
-                    "that fits more files."
+                    "Downlinks every ticked file -- whole, unless it's over the "
+                    "chunk size: then just its missing chunks -- whenever a "
+                    "packet is likely enough to be heard: by one good station "
+                    "with the satellite high in its sky, or by several poorer "
+                    "ones (see Station scores). Files, times and repeats are "
+                    "picked to finish the most bytes per second of airtime. "
+                    "Untick files to leave them out."
                 ).classes("text-sm")
                 all_paths = ui.input(
                     "Paths containing (blank = all)", value="camera/"
@@ -2189,16 +2216,28 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         step=1000,
                         precision=0,
                     ).classes("flex-1")
-                    min_stations = ui.number(
-                        "Min stations listening", value=5, min=1, precision=0
-                    ).classes("flex-1")
+                    min_chance = (
+                        ui.number(
+                            "Min chance to hear a packet",
+                            value=round(plan_ops.MIN_HEARING_CHANCE * 100),
+                            min=1,
+                            max=100,
+                            precision=0,
+                            suffix="%",
+                        )
+                        .classes("flex-1")
+                        .tooltip(
+                            "By any station listening. Higher sends fewer "
+                            "telecommands, but takes longer to get every file."
+                        )
+                    )
                     gap_sec = ui.number(
-                        "Gap between files (s)", value=20, min=0, precision=0
+                        "Gap between files (s)",
+                        value=plan_ops.DOWNLINK_GAP_SEC,
+                        min=0,
+                        precision=0,
                     ).classes("flex-1")
                 with ui.row().classes("w-full gap-4 no-wrap"):
-                    min_repeats = ui.number(
-                        "Min repeats", value=3, min=1, precision=0
-                    ).classes("flex-1")
                     max_repeats = ui.number(
                         "Max repeats", value=10, min=1, precision=0
                     ).classes("flex-1")
@@ -2209,13 +2248,35 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         precision=0,
                     ).classes("flex-1")
                     all_overhead = _overhead_number().classes("flex-1")
+                all_table = ui.table(
+                    columns=[
+                        {
+                            "name": k,
+                            "label": label,
+                            "field": k,
+                            "sortable": True,
+                            "align": align,
+                        }
+                        for k, label, align in (
+                            ("path", "File", "left"),
+                            ("bytes", "To downlink (B)", "right"),
+                            ("chunks", "Chunks", "right"),
+                            ("planned", "Chunks that fit", "right"),
+                            ("downlinks", "Downlinks, with repeats", "right"),
+                            ("first", "First downlink (UTC)", "left"),
+                        )
+                    ],
+                    rows=[],
+                    row_key="path",
+                    selection="multiple",
+                ).classes("w-full")
+                all_table.props("dense virtual-scroll").style("height: 20rem")
                 with ui.expansion("Station scores").classes("w-full"):
                     ui.label(
-                        "Of the packets other stations heard during a "
-                        "station's observations in the last "
-                        f"{plan_ops.STATION_SCORE_HISTORY.days} days, the share "
-                        "it heard too. Unscored stations count as "
-                        f"{plan_ops.UNSCORED_STATION_SCORE}."
+                        "Share of the satellite's beacons each station heard "
+                        "while observing, over the last "
+                        f"{station_scores.STATION_SCORE_HISTORY.days} days. "
+                        "Unlisted stations are assumed average."
                     ).classes("text-sm")
                     score_table = ui.table(
                         columns=[
@@ -2224,9 +2285,11 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                                 ("station_name", "Station"),
                                 ("ground_station", "ID"),
                                 ("score", "Score"),
+                                ("low", "At 10-20°"),
+                                ("high", "Over 60°"),
                                 ("observations", "Observations"),
-                                ("heard", "Packets others heard"),
-                                ("got", "It heard too"),
+                                ("sent", "Beacons sent"),
+                                ("heard", "Beacons heard"),
                             )
                         ],
                         rows=[],
@@ -2662,20 +2725,15 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             if chunk.value not in options:
                 chunk.value = next(iter(options), None)
 
-        async def _scores() -> dict[int, float]:
+        async def _scores() -> station_scores.StationScores | None:
+            """None: shutting down."""
             nonlocal scores
             if scores is None:
-                table = await run.io_bound(plan_ops.station_scores, data_dir)
-                if table is None:  # Shutting down.
-                    return {}
-                score_table.rows = table.with_columns(
-                    pl.col("score").round(3)
-                ).to_dicts()
-                scores = {
-                    r["ground_station"]: r["score"]
-                    for r in score_table.rows
-                    if r["score"] is not None
-                }
+                scores = await run.io_bound(station_scores.station_scores, data_dir)
+                if scores is not None:
+                    score_table.rows = scores.table.with_columns(
+                        pl.col("score", "low", "high").round(3)
+                    ).to_dicts()
             return scores
 
         def _missing_files() -> pl.DataFrame:
@@ -2689,9 +2747,11 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 [f for f, on in picked if on.value] or [files.clear()]
             ).unique("file_path", keep="first", maintain_order=True)
 
-        def _all_targets() -> list[tuple[str, int]]:
-            """What Downlink all tries to fit: the missing files' targets, but
-            ones its path and size inputs leave out."""
+        all_unticked: set[str] = set()  # Paths; kept while filtered out.
+
+        def _matching_targets() -> list[tuple[str, int]]:
+            """The missing files' targets, but ones Downlink all's path and
+            size inputs leave out."""
             return [
                 (target, length)
                 for target, length in plan_ops.downlink_targets(
@@ -2701,6 +2761,33 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 )
                 if (all_paths.value or "") in target.split(";", 1)[0]
             ]
+
+        def _all_targets() -> list[tuple[str, int]]:
+            """What Downlink all tries to fit: the ticked files' targets."""
+            return [
+                t
+                for t in _matching_targets()
+                if t[0].split(";", 1)[0] not in all_unticked
+            ]
+
+        def _show_all_files(rows: list[dict[str, Any]] | None = None) -> None:
+            """The matching files, with what `rows` plan for the ticked ones
+            (blank if not given: not worked out yet)."""
+            try:
+                table = plan_ops.downlink_file_table(rows or [], _matching_targets())
+            except ValueError:  # A bad chunk size: `_count` says so.
+                table = []
+            for f in table:
+                if rows is None or f["path"] in all_unticked:
+                    f.update(planned="", downlinks="", first="")
+            all_table.rows = table
+            all_table.selected = [f for f in table if f["path"] not in all_unticked]
+            all_table.update()
+
+        def _on_all_ticked() -> None:
+            ticked = {f["path"] for f in all_table.selected}
+            all_unticked.difference_update(ticked)
+            all_unticked.update({f["path"] for f in all_table.rows} - ticked)
 
         def _calib_rpy() -> tuple[float, float, float]:
             roll, pitch, yaw = (float(f.value or 0) for f in calib_rpy)
@@ -2773,16 +2860,21 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 )
             start, end = _time_range(range_from.value or "", range_to.value or "")
             if _on(all_tab):
+                if (scored := await _scores()) is None:
+                    return []
+                chance = await run.io_bound(
+                    station_scores.hearing_chance, data_dir, scored, start, end
+                )
+                if chance is None:
+                    return []
                 rows = await run.io_bound(
                     plan_ops.downlink_all_rows,
-                    plan_ops.load_satnogs_schedule(data_dir),
-                    await _scores(),
+                    chance,
                     _all_targets(),
                     start,
                     end,
-                    min_stations=int(min_stations.value or 1),
+                    min_chance=float(min_chance.value or 1) / 100,
                     gap_sec=int(gap_sec.value or 0),
-                    min_repeats=int(min_repeats.value or 1),
                     max_repeats=int(max_repeats.value or 1),
                     made_at=plan_ops.file_made_times(commands),
                     overhead_sec=int(all_overhead.value or 0),
@@ -2938,6 +3030,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 return
             count.text = "Counting rows..."
             count_spinner.set_visibility(True)
+            if _on(all_tab):
+                _show_all_files()
             try:
                 rows = await _build()
                 text = f"Populate will add {plural(len(rows), 'row')}"
@@ -2971,12 +3065,13 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 text += "."
                 if _on(region_photo_tab):
                     text += f"\n{plan_ops.region_photo_moon_note(rows)}"
-                if _on(all_tab):
-                    matching, sent, whole = plan_ops.downlink_file_counts(
-                        rows, _all_targets()
-                    )
+                if _on(all_tab) and mine == generation:
+                    _show_all_files(rows)
+                    table = plan_ops.downlink_file_table(rows, _all_targets())
+                    sent = sum(f["planned"] > 0 for f in table)
+                    whole = sum(f["planned"] == f["chunks"] for f in table)
                     text += (
-                        f" Downlinks {sent} of {plural(matching, 'matching file')}"
+                        f" Downlinks {sent} of {plural(len(table), 'ticked file')}"
                         + (f" ({sent - whole} only partly)" if sent > whole else "")
                         + "."
                     )
@@ -3094,6 +3189,10 @@ def _open_autopopulate(  # noqa: C901, PLR0915
         delete_paths.on_value_change(_refresh_deletable)
         delete_paths.on_value_change(_count)
         delete_table.on_select(_count)
+        for table in (windows_table, all_table, dirs_table, delete_table):
+            _shift_selects_range(table)
+        all_table.on_select(_on_all_ticked)
+        all_table.on_select(_count)
         _refresh_dirs()
         dirs_table.selected = list(dirs_table.rows)  # All ticked at first.
         dirs_table.update()
@@ -3119,9 +3218,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             all_chunk_bytes,
             all_overhead,
             min_image_bytes,
-            min_stations,
+            min_chance,
             gap_sec,
-            min_repeats,
             max_repeats,
             photo_regions,
             photo_hemispheres,
