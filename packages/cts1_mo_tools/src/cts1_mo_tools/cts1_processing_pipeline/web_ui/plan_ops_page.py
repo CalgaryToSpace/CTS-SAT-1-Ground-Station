@@ -2273,14 +2273,10 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 all_table.props("dense virtual-scroll").style("height: 20rem")
                 with ui.expansion("Station scores").classes("w-full"):
                     ui.label(
-                        "Of the beacons the satellite sent during a station's "
-                        "observations in the last "
-                        f"{station_scores.STATION_SCORE_HISTORY.days} days "
-                        "(known by their count, even if nobody heard them), the "
-                        "share it heard: in all, and its chance with the "
-                        "satellite low and high in its sky. Planned by the "
-                        "chance at the satellite's elevation at the time; a "
-                        "station not listed counts as an average one."
+                        "Share of the satellite's beacons each station heard "
+                        "while observing, over the last "
+                        f"{station_scores.STATION_SCORE_HISTORY.days} days. "
+                        "Unlisted stations are assumed average."
                     ).classes("text-sm")
                     score_table = ui.table(
                         columns=[
