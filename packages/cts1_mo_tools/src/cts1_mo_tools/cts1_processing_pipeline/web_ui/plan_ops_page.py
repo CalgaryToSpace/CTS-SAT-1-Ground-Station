@@ -1594,6 +1594,34 @@ def _section_label(text: str) -> None:
     )
 
 
+def _shift_selects_range(table: ui.table) -> None:
+    """Shift-clicking a row's checkbox sets every row from the last one clicked
+    to it, in the order shown (which only the browser knows), the same way."""
+    table.on(
+        "selection",
+        js_handler=f"""({{keys, added, evt}}) => {{
+            if (!evt) return;  // The header's checkbox, or our own below.
+            const t = getElement({table.id}).$refs.qRef;
+            const last = t.$el.dataset.lastClicked;
+            t.$el.dataset.lastClicked = keys[0];
+            if (!evt.shiftKey) return;
+            const shown = t.filteredSortedRows;
+            const key = (row) => row[t.rowKey];
+            const ends = [last, keys[0]].map((k) =>
+                shown.findIndex((row) => key(row) === k));
+            if (ends.includes(-1)) return;  // Filtered out since, or no last.
+            const ticked = new Set(t.selected.map(key));
+            const rows = shown
+                .slice(Math.min(...ends), Math.max(...ends) + 1)
+                .filter((r) => key(r) !== keys[0] && ticked.has(key(r)) !== added);
+            if (rows.length)
+                t.$emit("selection", {{rows, keys: rows.map(key), added}});
+        }}""",
+    )
+    # Else the browser selects the text in between too.
+    table.on("mousedown", js_handler="(e) => e.shiftKey && e.preventDefault()")
+
+
 def _is_coast(where: str | None) -> bool:
     """Whether the Calibration photos tab picks coastline spots."""
     return where == "coast"
@@ -3149,6 +3177,8 @@ def _open_autopopulate(  # noqa: C901, PLR0915
         delete_paths.on_value_change(_refresh_deletable)
         delete_paths.on_value_change(_count)
         delete_table.on_select(_count)
+        for table in (windows_table, all_table, dirs_table, delete_table):
+            _shift_selects_range(table)
         all_table.on_select(_on_all_ticked)
         all_table.on_select(_count)
         _refresh_dirs()
