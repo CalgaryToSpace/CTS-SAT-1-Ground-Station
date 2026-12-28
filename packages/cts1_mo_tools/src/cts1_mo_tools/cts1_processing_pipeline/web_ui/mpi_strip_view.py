@@ -546,7 +546,7 @@ def _strip_canvas(
 
 
 # The ADCS chart under the strip: one panel per vector, each (title,
-# ((column, series name), ...)), x/y/z in red/green/blue.
+# ((column, series name), ...)), coloured in order by `_ADCS_COLORS`.
 _ADCS_PANELS = (
     (
         "Attitude estimate (°)",
@@ -565,15 +565,29 @@ _ADCS_PANELS = (
             )
         ),
     ),
+    (
+        "Coarse sun sensors (raw)",
+        tuple(beacon_data.COARSE_SUN_SENSORS.items()),
+    ),
 )
-_ADCS_COLORS = ("#ef4444", "#22c55e", "#3b82f6")
-_ADCS_PANEL_HEIGHT = 120  # px
+# x/y/z in red/green/blue, then more for the sun sensors.
+_ADCS_COLORS = (
+    "#ef4444",
+    "#22c55e",
+    "#3b82f6",
+    "#f59e0b",
+    "#a855f7",
+    "#06b6d4",
+    "#ec4899",
+    "#78716c",
+)
+_ADCS_PANEL_HEIGHT = 132  # px: with the gap, fits a title and 8 series' labels
 _ADCS_PANEL_GAP = 12  # px
 _ADCS_CHART_HEIGHT = len(_ADCS_PANELS) * (_ADCS_PANEL_HEIGHT + _ADCS_PANEL_GAP)
 # The axis tooltip: the beacon's time (each point's third value), then values.
 _ADCS_TOOLTIP_JS = (
     "ps => ps.length ? ps[0].value[2] + ' UTC<br>' + ps.map(p => p.marker + "
-    "p.seriesName + ': ' + p.value[1].toFixed(2)).join('<br>') : ''"
+    "p.seriesName + ': ' + +p.value[1].toFixed(2)).join('<br>') : ''"
 )
 # Its column (see `mpi_strip.column_positions`) in `_LoadedCollection.adcs`.
 _ADCS_X = "_strip_x"
@@ -608,7 +622,7 @@ def _adcs_chart_option(adcs: pl.DataFrame, extent: float) -> dict[str, Any]:
                 "splitLine": {"lineStyle": {"opacity": 0.3}},
             }
         )
-        for (column, name), color in zip(columns, _ADCS_COLORS, strict=True):
+        for (column, name), color in zip(columns, _ADCS_COLORS, strict=False):
             points = adcs.filter(pl.col(column).is_not_null())
             series.append(
                 {
@@ -632,7 +646,12 @@ def _adcs_chart_option(adcs: pl.DataFrame, extent: float) -> dict[str, Any]:
         "xAxis": x_axes,
         "yAxis": y_axes,
         "series": series,
-        "tooltip": {"trigger": "axis", ":formatter": _ADCS_TOOLTIP_JS},
+        # Confined, as the strip's container would cut off what sticks out.
+        "tooltip": {
+            "trigger": "axis",
+            "confine": True,
+            ":formatter": _ADCS_TOOLTIP_JS,
+        },
         "axisPointer": {"link": [{"xAxisIndex": "all"}]},
     }
 
@@ -733,7 +752,7 @@ def _adcs_labels(adcs: pl.DataFrame) -> None:
             top = i * (_ADCS_PANEL_HEIGHT + _ADCS_PANEL_GAP)
             with ui.column().classes("absolute gap-0").style(f"top: {top}px"):
                 ui.label(title).classes("text-xs font-bold")
-                for (column, name), color in zip(columns, _ADCS_COLORS, strict=True):
+                for (column, name), color in zip(columns, _ADCS_COLORS, strict=False):
                     count = adcs[column].count()
                     ui.label(f"{name}: {plural(count, 'beacon')}").classes(
                         "text-xs"
@@ -896,7 +915,8 @@ def _strip_body(  # noqa: PLR0913
                 )
     if adcs.is_empty():
         ui.label(
-            "No ADCS attitude or magnetic field beacons during this recording."
+            "No ADCS attitude, magnetic field or sun sensor beacons during this "
+            "recording."
         ).classes("text-caption text-grey")
 
     ui.label(
@@ -1344,8 +1364,9 @@ MPI_VIS_PATH = "/mpi-vis"
 # buttons change the URL -- see `_MpiStripView`.
 _URL_CHANGE_EVENT = "strip_url_change"
 # The page's strip area fills the window under the header and the page's
-# title row, so the collections list and the strip scroll separately.
-_VIEW_HEIGHT = "calc(100vh - 9rem)"
+# title row, so the collections list and the strip scroll separately. Those and
+# the page's padding take 169px: any less here, and the page scrolls too.
+_VIEW_HEIGHT = "calc(100vh - 169px)"
 
 
 def collection_key(started_at: datetime) -> str:
@@ -1375,8 +1396,8 @@ class _LoadedCollection:
     # Each frame's fields bar its pixels, for the readout and time axis.
     frame_rows: list[dict[str, Any]]
     summary: str
-    # The extended beacons' attitude estimate and magnetic field over the
-    # frames' times, each with its place along the strip (`_ADCS_X`).
+    # The extended beacons' attitude estimate, magnetic field and sun sensors
+    # over the frames' times, each with its place along the strip (`_ADCS_X`).
     adcs: pl.DataFrame
 
 
