@@ -40,7 +40,7 @@ DOWNLINK_METRICS_PATH: Final = "/downlink-metrics"
 METRICS: Final = {
     "files": "Files completed",
     "megabytes": "MB completed",
-    "packets": "Packets received",
+    "packets": "Packets received (all types)",
 }
 """Column of `hourly_totals` -> its label."""
 
@@ -229,6 +229,7 @@ def build_downlink_metrics_page(data_dir: Path) -> None:
         ui.label(
             "Days and weeks (from Monday) are in UTC; the faded bar is still under "
             "way. A file counts once, when its last missing piece arrived. Packets "
-            "are distinct ones, and also depend on how many stations are listening."
+            "are distinct ones of every type (beacons, telecommand responses, file "
+            "downlinks, ...), and also depend on how many stations are listening."
         ).classes("text-caption text-grey")
         charts()
