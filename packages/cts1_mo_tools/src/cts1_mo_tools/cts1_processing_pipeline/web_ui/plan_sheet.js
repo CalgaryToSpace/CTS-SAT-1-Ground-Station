@@ -30,16 +30,21 @@ export default {
   mounted() {
     this.createSheet();
     // Grabbing the fill handle: remember what's being filled from, until the
-    // fill (run in Jspreadsheet's own mouseup) is done.
-    this.$el.addEventListener(
-      "mousedown",
-      (e) => {
-        if (e.target.classList.contains("jss_corner")) this.fillFrom = [...this.ws.selectedContainer];
-      },
-      true,
-    );
-    this.endFill = () => setTimeout(() => (this.fillFrom = null));
-    document.addEventListener("mouseup", this.endFill);
+    // fill (run in Jspreadsheet's own mouseup, or dblclick) is done. The spare
+    // row is read-only meanwhile, so a fill to the bottom adds no command.
+    this.startFill = (e) => {
+      if (!e.target.classList.contains("jss_corner")) return;
+      this.fillFrom = [...this.ws.selectedContainer];
+      this.lockRow(this.ws.options.data.length - 1);
+    };
+    this.endFill = () =>
+      setTimeout(() => {
+        if (!this.fillFrom) return;
+        this.fillFrom = null;
+        this.lockRow(this.ws.options.data.length - 1);
+      });
+    for (const type of ["mousedown", "dblclick"]) this.$el.addEventListener(type, this.startFill, true);
+    for (const type of ["mouseup", "dblclick"]) document.addEventListener(type, this.endFill);
     // Ctrl+Z is the page's Undo (it saves); Jspreadsheet's own undo/redo
     // (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z) would only change this screen. Text
     // fields (the cell editor, dialogs') keep their own.
@@ -78,7 +83,7 @@ export default {
   unmounted() {
     this.resizeObserver.disconnect();
     window.removeEventListener("resize", this.fit);
-    document.removeEventListener("mouseup", this.endFill);
+    for (const type of ["mouseup", "dblclick"]) document.removeEventListener(type, this.endFill);
     window.removeEventListener("keydown", this.onKey, true);
     jspreadsheet.destroy(this.$el);
   },
@@ -241,12 +246,13 @@ export default {
 
     // Make a column with `modes` read-only (greyed) on rows of any other
     // Mode. A blank Mode (the spare row) stays editable, so a paste lands
-    // whole. A locked row (or sheet) is read-only throughout.
+    // whole -- but during a fill. A locked row (or sheet) is read-only throughout.
     lockRow(y) {
       const data = this.ws.options.data[y];
       const at = (name) => data?.[this.columns.findIndex((c) => c.name === name)];
       const mode = String(at("mode") ?? "").trim().toLowerCase();
       const locked = this.locked || !!at("locked");
+      const noFill = !!this.fillFrom && y === this.ws.options.data.length - 1;
       // Also: tint the whole row if it has a Check warning, or is locked.
       this.ws.rows[y]?.element.classList.toggle("plan-issue", !!at("check"));
       this.ws.rows[y]?.element.classList.toggle("plan-locked", locked);
@@ -256,7 +262,7 @@ export default {
         const td = col.type !== "hidden" && this.ws.records[y]?.[x]?.element;
         if (!td) return;
         const unused = !!col.modes && !!mode && !col.modes.some((m) => m.toLowerCase() === mode);
-        this.ws.setReadOnly(td, !!col.readOnly || locked || unused);
+        this.ws.setReadOnly(td, !!col.readOnly || locked || unused || noFill);
         td.classList.toggle("plan-unused", unused);
         td.classList.toggle("plan-bad", bad.has(col.name));
       });

@@ -26,7 +26,10 @@ from typing import TYPE_CHECKING, Any
 
 import polars as pl
 
-from cts1_mo_tools.cts1_decode_satnogs_packets import TIME_SYNC_SOURCE_MAP
+from cts1_mo_tools.cts1_decode_satnogs_packets import (
+    PACKET_TYPE_ENUM,
+    TIME_SYNC_SOURCE_MAP,
+)
 
 from .data import BEACON_TIME_COLUMN, COARSE_SUN_SENSORS
 
@@ -569,6 +572,12 @@ def chart_option(spec: ChartSpec, df: pl.DataFrame) -> dict[str, Any] | None:
     }
 
 
+# Each packet type keeps its colour whichever ones are in the window.
+_PACKET_TYPE_COLORS = dict(
+    zip(PACKET_TYPE_ENUM.categories, _SERIES_COLORS, strict=True)
+)
+
+
 def packet_counts_histogram_option(
     counts: pl.DataFrame, *, title: str
 ) -> dict[str, Any] | None:
@@ -598,9 +607,10 @@ def packet_counts_histogram_option(
             "data": [
                 [ts.isoformat(), lookup.get((ts, packet_type), 0)] for ts in windows
             ],
-            "color": _SERIES_COLORS[i % len(_SERIES_COLORS)],
+            # Grey: packets with no type (null).
+            "color": _PACKET_TYPE_COLORS.get(packet_type, "#999"),
         }
-        for i, packet_type in enumerate(packet_types)
+        for packet_type in packet_types
     ]
     return {
         "animation": False,
