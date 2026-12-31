@@ -768,3 +768,23 @@ def test_with_kp_joins_the_interval_each_file_falls_in() -> None:
     assert out["file_key"].to_list() == files["file_key"].to_list()  # order kept
     assert out["kp"].to_list() == [5.333, None, 1.0, 5.333, None]
     assert out.columns == ["file_key", "file_timestamp", "kp"]
+
+
+def test_completed_at_is_when_the_last_byte_first_arrived() -> None:
+    data = _content("a", 1000)
+    header = _header("c/a", data)
+    first = _chunks(data, 5, offsets=[0, 195, 585, 780, 975])
+    gap_filler = _chunks(data, 300, offsets=[390])
+    responses = _responses((0, header), (299, header), (600, header))
+
+    _, _, partial = _run(first, responses)
+    assert _file(partial, "c/a")["completed_at"] is None
+
+    _, _, complete = _run([*first, *gap_filler], responses)
+    assert _file(complete, "c/a")["completed_at"] == _at(300)
+
+    # Downlinking it all again doesn't move it.
+    _, _, again = _run([*first, *gap_filler, *_chunks(data, 605)], responses)
+    row = _file(again, "c/a")
+    assert row["last_downlinked_at"] > _at(600)
+    assert row["completed_at"] == _at(300)

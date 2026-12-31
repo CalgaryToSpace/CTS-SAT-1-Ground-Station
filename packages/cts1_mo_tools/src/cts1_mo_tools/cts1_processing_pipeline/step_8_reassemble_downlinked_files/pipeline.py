@@ -144,7 +144,7 @@ import hashlib
 import string
 from collections import Counter
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, cast
 
@@ -354,6 +354,9 @@ _FILES_SCHEMA = {
     "sha256_verified": pl.Boolean,
     "first_downlinked_at": pl.Datetime("us", "UTC"),
     "last_downlinked_at": pl.Datetime("us", "UTC"),
+    # When every byte had first arrived (see `_completed_at`); null unless
+    # `is_complete`.
+    "completed_at": pl.Datetime("us", "UTC"),
     "downlink_count": pl.Int64,  # kept ones
     "rejected_downlink_count": pl.Int64,
     "chunk_count": pl.Int64,  # kept ones
@@ -1383,6 +1386,26 @@ def _detect_preview(file_key: str, data: bytes) -> DetectedImage | None:
     return image
 
 
+def _completed_at(chunks: pl.DataFrame, byte_length: int) -> datetime:
+    """When the last of a complete file's bytes to arrive first did, so
+    downlinking it again later doesn't change it. Approximate: it ignores
+    whether copies conflicted at the time.
+    """
+    first_arrival_us = np.empty(byte_length, dtype=np.int64)
+    # Newest first, so each byte is left with its earliest arrival.
+    for start, length, arrival_us in (
+        chunks.sort("received_at", descending=True)
+        .select(
+            "bulk_file_offset", "bulk_data_len", pl.col("received_at").dt.epoch("us")
+        )
+        .iter_rows()
+    ):
+        first_arrival_us[start : start + length] = arrival_us
+    return datetime.fromtimestamp(0, UTC) + timedelta(
+        microseconds=int(first_arrival_us.max())
+    )
+
+
 def _reassemble_one(
     file_key: str,
     all_chunks: pl.DataFrame,
@@ -1439,6 +1462,7 @@ def _reassemble_one(
         "sha256_verified": sha256_verified,
         "first_downlinked_at": chunks["received_at"].min(),
         "last_downlinked_at": chunks["received_at"].max(),
+        "completed_at": _completed_at(chunks, len(data)) if is_complete else None,
         "downlink_count": chunks["downlink_index"].n_unique(),
         "rejected_downlink_count": all_chunks["downlink_index"].n_unique()
         - chunks["downlink_index"].n_unique(),

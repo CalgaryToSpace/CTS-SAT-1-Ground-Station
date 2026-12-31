@@ -442,6 +442,7 @@ _FILES_COLUMNS: tuple[dict[str, Any], ...] = (
         "label": "Last Downlinked (UTC)",
         "field": "last_downlinked",
     },
+    {"name": "completed", "label": "Completed (UTC)", "field": "completed"},
     {"name": "sha256", "label": "SHA-256", "field": "sha256", "align": "left"},
 )
 
@@ -490,6 +491,7 @@ def _files_card(data_dir: Path, files: pl.DataFrame | None) -> None:
                 "last_seen": _when(row["last_seen_at"]),
                 "last_listed": _when(row["last_listed_at"]),
                 "last_downlinked": _when(row["last_downlinked_at"]),
+                "completed": _when(row["completed_at"]),
                 "sha256": (row["reported_sha256"] or row["sha256"] or "")[:12],
             }
             for row in files.to_dicts()
@@ -611,6 +613,7 @@ def _summary_row(row: dict[str, Any]) -> None:
         ),
         ("First downlinked", _when(row["first_downlinked_at"])),
         ("Last downlinked", _when(row["last_downlinked_at"])),
+        ("Completed", _when(row.get("completed_at"))),
         ("SHA-256", row["sha256"]),
         ("Satellite's SHA-256", ", ".join(expected) or "never reported"),
         ("Satellite's range checksums", _range_checksum_counts(row)),
