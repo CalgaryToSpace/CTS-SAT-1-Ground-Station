@@ -3,6 +3,9 @@ from datetime import UTC, datetime, timedelta
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses import Overpass
 from cts1_mo_tools.cts1_processing_pipeline.web_ui.overpasses_page import (
     _due_notifications,  # pyright: ignore[reportPrivateUsage]
+    _PassTcmds,  # pyright: ignore[reportPrivateUsage]
+    _tcmd_counts_str,  # pyright: ignore[reportPrivateUsage]
+    _tcmds_uplinked_str,  # pyright: ignore[reportPrivateUsage]
 )
 
 AOS = datetime(2026, 9, 25, 12, 0, tzinfo=UTC)
@@ -52,3 +55,13 @@ def test_ticked_pass_matched_after_small_aos_shift() -> None:
 def test_zero_lead_only_notifies_at_aos() -> None:
     due = _due_notifications([PASS], [AOS], timedelta(0), AOS, set())
     assert [kind for _key, _p, kind in due] == ["aos"]
+
+
+def test_partial_tcmd_counts_shown_as_lower_bounds() -> None:
+    partial = _PassTcmds(10, 1015, 1005, True, None, None, None, None)  # noqa: FBT003
+    for status in ("In Pass", "Uplinked"):
+        assert _tcmds_uplinked_str(status, partial) == "≥1,005"
+        assert _tcmd_counts_str(status, partial) == "10 → ≥1,015"
+    final = _PassTcmds(10, 1015, 1005, False, None, None, None, None)  # noqa: FBT003
+    assert _tcmds_uplinked_str("Uplinked", final) == "1,005"
+    assert _tcmd_counts_str("Uplinked", final) == "10 → 1,015"

@@ -199,6 +199,7 @@ class _PassTcmds:
     tcmd_count_before: int | None
     tcmd_count_after: int | None
     tcmd_count_delta: int | None
+    tcmd_count_is_partial: bool
     pending_tcmd_peak: int | None
     pending_tcmd_peak_at: datetime | None
     distinct_tcmds_pending_peak: int | None
@@ -234,19 +235,21 @@ def _time_until_aos_str(p: overpasses.Overpass, now: datetime) -> str:
 
 
 def _tcmds_uplinked_str(status: str, tcmds: _PassTcmds) -> str:
-    if status not in _PAST_STATUSES:
+    if status not in _PAST_STATUSES and not tcmds.tcmd_count_is_partial:
         return "—"
     delta = tcmds.tcmd_count_delta
-    return "" if delta is None else f"{delta:,}"
+    sign = "≥" if tcmds.tcmd_count_is_partial else ""
+    return "" if delta is None else f"{sign}{delta:,}"
 
 
 def _tcmd_counts_str(status: str, tcmds: _PassTcmds) -> str:
-    if status not in _PAST_STATUSES:
+    if status not in _PAST_STATUSES and not tcmds.tcmd_count_is_partial:
         return "—"
-    return " → ".join(
+    before, after = (
         "?" if count is None else f"{count:,}"
         for count in (tcmds.tcmd_count_before, tcmds.tcmd_count_after)
     )
+    return f"{before} → {'≥' if tcmds.tcmd_count_is_partial else ''}{after}"
 
 
 def _peak_str(
@@ -685,6 +688,7 @@ def _tcmds_per_pass(
             "tcmd_count_before",
             "tcmd_count_after",
             "tcmd_count_delta",
+            "tcmd_count_is_partial",
             "pending_tcmd_peak",
             "pending_tcmd_peak_at",
             "distinct_tcmds_pending_peak",
@@ -933,8 +937,8 @@ def build_overpasses_page(data_dir: Path, users_file: Path) -> None:  # noqa: C9
         for row, p, tcmds in zip(
             table.rows, prediction.passes, prediction.tcmds, strict=True
         ):
-            # A pass that's ended since the prediction has no counts until
-            # the next one loads newer beacons.
+            # A pass that's ended since the prediction has no counts (or only
+            # partial ones) until the next one loads newer beacons.
             status = _pass_status(p, now, tcmds)
             # Not Time Until AOS: the browser ticks it (`layout.add_live_times`).
             fresh = {
