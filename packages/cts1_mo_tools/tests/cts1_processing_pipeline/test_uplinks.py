@@ -252,6 +252,27 @@ def test_tcmds_per_pass_null_without_beacons_on_either_side() -> None:
     assert result["tcmd_count_delta"].to_list() == [None, None, 3]
 
 
+def test_tcmds_per_pass_partial_until_a_beacon_after_the_pass() -> None:
+    columns = (
+        "tcmd_count_before",
+        "tcmd_count_after",
+        "tcmd_count_delta",
+        "tcmd_count_is_partial",
+    )
+    passes = _passes((0, 10), (90, 100))
+    during = [(-10, 10), (3, 12), (8, 15)]
+    result = tcmds_uplinked_per_pass(_counts(*during), passes)
+    assert result.select(columns).rows() == [
+        (10, 15, 5, True),
+        (None, None, None, False),  # Not started yet.
+    ]
+    result = tcmds_uplinked_per_pass(_counts(*during, (20, 18)), passes)
+    assert result.select(columns).row(0) == (10, 18, 8, False)
+    # Rebooted mid-pass.
+    result = tcmds_uplinked_per_pass(_counts((-10, 10), (8, 2)), passes)
+    assert result.select(columns).row(0) == (0, 2, 2, True)
+
+
 def test_tcmds_per_pass_counts_from_zero_after_reboot() -> None:
     # The count reset to 0 during the pass, then 3 more came in.
     counts = _counts((-10, 40), (20, 3))

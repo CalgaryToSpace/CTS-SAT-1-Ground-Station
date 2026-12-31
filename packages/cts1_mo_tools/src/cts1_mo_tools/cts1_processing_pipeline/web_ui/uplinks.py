@@ -240,6 +240,7 @@ _PASS_TCMD_SCHEMA = {
     "tcmd_count_before": pl.Int64,
     "tcmd_count_after": pl.Int64,
     "tcmd_count_delta": pl.Int64,
+    "tcmd_count_is_partial": pl.Boolean,
     "pending_tcmd_peak": pl.Int64,
     "pending_tcmd_peak_at": pl.Datetime("us", "UTC"),
     "distinct_tcmds_pending_peak": pl.Int64,
@@ -360,8 +361,12 @@ def tcmds_uplinked_per_pass(
           than `tcmd_count_after`, since the count only drops when a reboot
           resets it.
         - `tcmd_count_after`: the count from the first beacon timestamped at
-          or after `los + PASS_TCMD_MARGIN`.
+          or after `los + PASS_TCMD_MARGIN`. Until there is one, the count
+          from the last beacon timestamped during the pass (from
+          `aos - PASS_TCMD_MARGIN` on), if any.
         - `tcmd_count_delta`: after minus before.
+        - `tcmd_count_is_partial`: whether `tcmd_count_after` is from during
+          the pass, making it and `tcmd_count_delta` only lower bounds.
         - `pending_tcmd_peak`/`_at`: the local max of
           `pending_queued_tcmd_count` (and that beacon's time) among beacons
           timestamped from `aos - PASS_TCMD_MARGIN` up to the next pass's
@@ -373,12 +378,13 @@ def tcmds_uplinked_per_pass(
         - `distinct_tcmds_pending_peak`/`_at`: the same for
           `distinct_tcmds_pending`.
 
-        Each is null when there's no such beacon (e.g. the pass isn't over
-        yet). Each beacon must also come from the gap between this pass and
-        the neighbouring one (the previous pass's `los + PASS_TCMD_MARGIN`
-        onwards, or before the next pass's `aos - PASS_TCMD_MARGIN`): with no
-        beacon in that gap, the nearest one is from beyond the neighbour, and
-        would count the neighbour's telecommands for both passes. The
+        Each count is null when there's no such beacon (e.g. the pass hasn't
+        started yet). Each beacon from outside the pass must also come from
+        the gap between this pass and the neighbouring one (the previous pass's
+        `los + PASS_TCMD_MARGIN` onwards, or before the next pass's
+        `aos - PASS_TCMD_MARGIN`): with no beacon in that gap, the nearest one is
+        from beyond the neighbour, and would count the neighbour's
+        telecommands for both passes. The
         exceptions use a beacon's `count_since`, whichever side of the
         neighbour it was received on: its count is the count before if it
         already held at `aos - PASS_TCMD_MARGIN`, and the count after if it
@@ -446,6 +452,13 @@ def tcmds_uplinked_per_pass(
             right_on="_after_beacon_at",
             strategy="forward",
         )
+        .join_asof(
+            counts.select(_partial_beacon_at="beacon_utc_time", _partial_count="count"),
+            left_on="_after_at",
+            right_on="_partial_beacon_at",
+            strategy="backward",
+            allow_exact_matches=False,
+        )
         .with_columns(
             tcmd_count_before=pl.when(pl.col("_held_since") <= pl.col("_before_at"))
             .then(pl.col("_held_count"))
@@ -459,6 +472,14 @@ def tcmds_uplinked_per_pass(
                 | (pl.col("_after_beacon_at") < pl.col("_next_before_at"))
                 | (pl.col("_after_since") < pl.col("_next_before_at"))
             ).then(pl.col("tcmd_count_after")),
+            _partial_count=pl.when(
+                pl.col("_partial_beacon_at") >= pl.col("_before_at")
+            ).then(pl.col("_partial_count")),
+        )
+        .with_columns(
+            tcmd_count_is_partial=pl.col("tcmd_count_after").is_null()
+            & pl.col("_partial_count").is_not_null(),
+            tcmd_count_after=pl.coalesce("tcmd_count_after", "_partial_count"),
         )
         .with_columns(
             tcmd_count_before=pl.when(
