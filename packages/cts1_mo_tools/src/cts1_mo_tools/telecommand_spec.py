@@ -24,6 +24,7 @@ from __future__ import annotations
 
 __all__ = [
     "ARGS_MAX_LEN",
+    "CONFIG_DEFAULTS",
     "CONFIG_INT_VARS",
     "CONFIG_STR_VARS",
     "FIRMWARE_TAG",
@@ -255,45 +256,53 @@ CAMERA_BAUD_RATES: Final = (
 )
 CAMERA_LIGHTING: Final = ("d", "m", "n", "s")
 
-# configuration.c: CONFIG_int_config_variables[] (uint32 values) and
+# configuration.c: CONFIG_int_config_variables[] (-> its uint32 default) and
 # CONFIG_str_config_variables[] (-> the longest value, its buffer less NUL).
 # The firmware matches names case-insensitively.
-CONFIG_INT_VARS: Final = (
-    "CONFIG_int_demo_var_1",
-    "CONFIG_EPS_enable_uart_debug_print",
-    "TASK_heartbeat_period_ms",
-    "EPS_monitor_interval_ms",
-    "EPS_monitor_safety_adcs_interval_ms",
-    "EPS_time_sync_period_sec",
-    "EPS_max_time_deviation_for_sync_ms",
-    "STM32_system_reset_interval_sec",
-    "STM32_system_reset_no_uplink_interval_sec",
-    "LOG_file_flush_interval_sec",
-    "LOG_file_rotation_interval_sec",
-    "COMMS_beacon_interval_ms",
-    "LOG_timestamp_prefix_format",
-    "TCMD_enqueue_from_agenda_file_interval_ms",
-    "TCMD_enqueue_grace_period_ms",
-    "AX100_enable_downlink_uart_logs",
-    "AX100_enable_downlink_inhibited_uart_logs",
-    "TCMD_handle_umbilical_tcmds_interval_ms",
-    "TCMD_handle_ax100_tcmds_interval_ms",
-    "TCMD_require_valid_sha256",
-    "TCMD_require_unique_tssent",
-    "TCMD_max_consecutive_burst_execution_size",
-    "COMMS_bulk_downlink_delay_per_packet_ms",
-    "COMMS_uptime_to_start_ant_deployment_sec",
-    "COMMS_max_duration_without_uplink_before_setting_default_rf_switch_mode_sec",
-    "MPI_max_temperature_shutoff_celcius",
-    "MPI_max_recording_duration_sec",
-    "GNSS_write_cmd_mode_data_to_firehose_file",
-)
+CONFIG_INT_VARS: Final = {
+    "CONFIG_int_demo_var_1": 13345,
+    "CONFIG_EPS_enable_uart_debug_print": 0,
+    "TASK_heartbeat_period_ms": 10990,
+    "EPS_monitor_interval_ms": 20000,
+    "EPS_monitor_safety_adcs_interval_ms": 20000,
+    "EPS_time_sync_period_sec": 600,
+    "EPS_max_time_deviation_for_sync_ms": 2000,
+    "STM32_system_reset_interval_sec": 604800,
+    "STM32_system_reset_no_uplink_interval_sec": 216000,
+    "LOG_file_flush_interval_sec": 60,
+    "LOG_file_rotation_interval_sec": 1800,
+    "COMMS_beacon_interval_ms": 20000,
+    "LOG_timestamp_prefix_format": 0,
+    "TCMD_enqueue_from_agenda_file_interval_ms": 45000,
+    "TCMD_enqueue_grace_period_ms": 15000,
+    "AX100_enable_downlink_uart_logs": 0,
+    "AX100_enable_downlink_inhibited_uart_logs": 1,
+    "TCMD_handle_umbilical_tcmds_interval_ms": 400,
+    "TCMD_handle_ax100_tcmds_interval_ms": 400,
+    "TCMD_require_valid_sha256": 0,
+    "TCMD_require_unique_tssent": 0,
+    "TCMD_max_consecutive_burst_execution_size": 3,
+    "COMMS_bulk_downlink_delay_per_packet_ms": 208,
+    "COMMS_uptime_to_start_ant_deployment_sec": 3600,
+    "COMMS_max_duration_without_uplink_before_setting_default_rf_switch_mode_sec": 900,
+    "MPI_max_temperature_shutoff_celcius": 60,
+    "MPI_max_recording_duration_sec": 900,
+    "GNSS_write_cmd_mode_data_to_firehose_file": 1,
+}
 CONFIG_STR_VARS: Final = {
     "CONFIG_str_demo_var_1": 24,
     "CONFIG_str_demo_var_2": 49,
     "COMMS_beacon_friendly_message_str": 41,  # COMMS_BEACON_FRIENDLY_MESSAGE_SIZE (42)
     "TCMD_active_agenda_filename": LFS_MAX_PATH_LEN,
 }
+CONFIG_DEFAULTS: Final[dict[str, int | str]] = {
+    **CONFIG_INT_VARS,
+    "CONFIG_str_demo_var_1": "CONFIG_str_demo_var_1",
+    "CONFIG_str_demo_var_2": "CONFIG_str_demo_var_2",
+    "COMMS_beacon_friendly_message_str": "Hello from CalgaryToSpace FrontierSat",
+    "TCMD_active_agenda_filename": "default_tcmd_agenda.txt",
+}
+"""Each config variable's value at boot, until a telecommand sets it."""
 
 
 def _lookup(names: tuple[str, ...] | dict[str, int], name: str) -> str | None:
@@ -516,7 +525,7 @@ _TABLE: Final[tuple[Telecommand, ...]] = (
         "config_set_int_var",
         OP,
         (
-            S("variable name", _CONFIG_NAME_MAX_LEN, CONFIG_INT_VARS),
+            S("variable name", _CONFIG_NAME_MAX_LEN, tuple(CONFIG_INT_VARS)),
             U("new value", 0, U32),
         ),
     ),
@@ -532,7 +541,7 @@ _TABLE: Final[tuple[Telecommand, ...]] = (
     _t(
         "config_get_int_var_json",
         OP,
-        (S("variable name", choices=CONFIG_INT_VARS, whole=True),),
+        (S("variable name", choices=tuple(CONFIG_INT_VARS), whole=True),),
     ),
     _t(
         "config_get_str_var_json",

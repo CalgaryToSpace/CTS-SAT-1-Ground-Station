@@ -31,7 +31,7 @@ from nicegui import run, ui
 from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import overpasses, plan_ops, satellite_events
-from .layout import add_live_times, page_shell
+from .layout import add_live_times, page_shell, search_by_words
 from .plan_auth import signed_in_user
 from .plan_ops_page import build_login, passes_at
 
@@ -390,6 +390,7 @@ def _build_table(data_dir: Path) -> None:
     ).classes("w-full plan-list")
     table.props("dense wrap-cells :rows-per-page-options=[25,50,100,0] loading")
     search.bind_value(table, "filter")
+    search_by_words(table)
     table.add_slot(
         "body-cell-aos",
         r"""

@@ -43,7 +43,7 @@ from cts1_mo_tools.time_str import duration_str
 from . import countries, downlinked_files, image_map, mpi_collections
 from .export_page import RANGE_INPUT_MASK, RANGE_INPUT_PLACEHOLDER, _parse_range_input
 from .file_reassembler_page import coverage_map
-from .layout import page_shell
+from .layout import page_shell, search_by_words
 from .mpi_strip_view import collection_key, vis_page_url
 from .pretty_json import pretty_json
 from .preview_image_route import preview_image_url
@@ -173,10 +173,11 @@ def _not_run_yet(step: str) -> None:
     )
 
 
-def _search_input(table: ui.table, placeholder: str) -> None:
+def _search_input(table: ui.table, placeholder: str, columns: tuple[str, ...]) -> None:
     ui.input(placeholder=placeholder).props("dense clearable outlined").classes(
-        "w-72"
+        "w-80"
     ).bind_value_to(table, "filter")
+    search_by_words(table, columns)
 
 
 def _link_cell_slot(href_field: str, icon: str, tooltip: str) -> str:
@@ -444,6 +445,9 @@ _FILES_COLUMNS: tuple[dict[str, Any], ...] = (
     {"name": "sha256", "label": "SHA-256", "field": "sha256", "align": "left"},
 )
 
+# About the file itself, not when or how it was seen or downlinked.
+_SEARCHED_COLUMNS = ("file_path", "content_kind", "file_timestamp", "size", "sha256")
+
 _MENTIONS_CELL_SLOT = r"""
     <q-td :props="props" auto-width>
         <q-btn flat round dense size="sm" icon="history"
@@ -510,7 +514,9 @@ def _files_card(data_dir: Path, files: pl.DataFrame | None) -> None:
         table.add_slot("body-cell-status", _status_cell_slot())
         table.on("show_mentions", lambda e: _show_mentions(data_dir, e.args))
         with search:
-            _search_input(table, "Search files")
+            _search_input(
+                table, "Search name, kind, timestamp, size, hash", _SEARCHED_COLUMNS
+            )
 
         downlinked = sum(1 for r in rows if r["downlink_count"])
         verified = sum(1 for r in rows if r["status"] == "Verified")
