@@ -8,7 +8,10 @@ time):
     append-only.
   - decoder_runs: one row per (observation_id, decoder) that has been run,
     upserted by that pair (primary key), along with the decoder tool's
-    version and how long the decode took (`runtime_ms`) at the time.
+    version, how long decoding the observation took (`runtime_ms`, the same
+    for every decoder run together) and how long this decoder took of that
+    (`decoder_runtime_ms`, NULL if it failed, had nothing to decode, or ran
+    before that was recorded) at the time.
     Recorded unconditionally -- even when a decoder finds no packets -- so
     an observation/decoder pair with no output isn't retried on every
     subsequent run. `error` is a short (`ERROR_MAX_LENGTH`) summary of what
@@ -136,12 +139,13 @@ def _shorten_error(error: str | None) -> str | None:
     return error[: ERROR_MAX_LENGTH - 3] + "..."
 
 
-def record_decoder_runs(
+def record_decoder_runs(  # noqa: PLR0913
     con: duckdb.DuckDBPyConnection,
     observation_id: int,
     decoder_versions: Mapping[str, str | None],
     *,
     runtime_ms: int | None = None,
+    decoder_runtimes_ms: Mapping[str, int] | None = None,
     errors: Mapping[str, str] | None = None,
 ) -> None:
     """Record that each decoder in `decoder_versions` has been run.
@@ -153,7 +157,9 @@ def record_decoder_runs(
     `runtime_ms` is how long (in milliseconds) the whole decode of this
     observation took -- all decoders in `decoder_versions` are dispatched
     together as a single unit of work, so the same value is stamped onto
-    each of their rows.
+    each of their rows. `decoder_runtimes_ms` is how long each decoder took by
+    itself, without the audio download they share; one absent from it gets a
+    NULL `decoder_runtime_ms`.
 
     `errors` maps a decoder name to what went wrong running it, stored
     shortened to `ERROR_MAX_LENGTH` characters; a decoder absent from it
@@ -161,10 +167,11 @@ def record_decoder_runs(
 
     Upserted by (observation_id, decoder): rerunning a pair (e.g. via
     --force-rerun-decoders) just bumps `run_at`/`version`/`runtime_ms`/
-    `error` rather than adding a duplicate row.
+    `decoder_runtime_ms`/`error` rather than adding a duplicate row.
     """
     run_at = datetime.now(UTC)
     errors = errors or {}
+    decoder_runtimes_ms = decoder_runtimes_ms or {}
     rows = [
         {
             "observation_id": observation_id,
@@ -172,6 +179,7 @@ def record_decoder_runs(
             "run_at": run_at,
             "version": version,
             "runtime_ms": runtime_ms,
+            "decoder_runtime_ms": decoder_runtimes_ms.get(decoder),
             "error": _shorten_error(errors.get(decoder)),
         }
         for decoder, version in decoder_versions.items()
@@ -181,7 +189,9 @@ def record_decoder_runs(
 
     # Typed explicitly: a batch where nothing failed is all-NULL, which
     # polars would otherwise infer as its Null type.
-    df = pl.DataFrame(rows, schema_overrides={"error": pl.String})
+    df = pl.DataFrame(
+        rows, schema_overrides={"error": pl.String, "decoder_runtime_ms": pl.Int32}
+    )
     con.register("_incoming_decoder_runs", df)
     try:
         if not table_exists(con, DECODER_RUNS_TABLE):
@@ -192,6 +202,7 @@ def record_decoder_runs(
                 f"run_at TIMESTAMPTZ NOT NULL, "
                 f"version VARCHAR NOT NULL, "
                 f"runtime_ms INTEGER NOT NULL, "
+                f"decoder_runtime_ms INTEGER, "
                 f"error VARCHAR, "
                 f"PRIMARY KEY (observation_id, decoder))"
             )
@@ -202,7 +213,9 @@ def record_decoder_runs(
             f"SELECT * FROM _incoming_decoder_runs "
             f"ON CONFLICT (observation_id, decoder) "
             f"DO UPDATE SET run_at = excluded.run_at, version = excluded.version, "
-            f"runtime_ms = excluded.runtime_ms, error = excluded.error"
+            f"runtime_ms = excluded.runtime_ms, "
+            f"decoder_runtime_ms = excluded.decoder_runtime_ms, "
+            f"error = excluded.error"
         )
     finally:
         con.unregister("_incoming_decoder_runs")

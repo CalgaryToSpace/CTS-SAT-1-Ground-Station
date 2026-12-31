@@ -129,15 +129,23 @@ def _describe_error(context: str, exc: BaseException) -> str:
     return f"{context}: {type(exc).__name__}: {exc}"
 
 
+def _ms_since(started_at: float) -> int:
+    """Milliseconds since `started_at`, a `time.monotonic()`."""
+    return round((time.monotonic() - started_at) * 1000)
+
+
 def _run_decoder(
     decoder: str,
     obs_id: int,
     errors: dict[str, str],
+    runtimes_ms: dict[str, int],
     run: Callable[[], list[dict[str, Any]]],
 ) -> list[dict[str, Any]]:
-    """`run()`'s rows, or none if it raised -- recording why in `errors`."""
+    """`run()`'s rows, recording how long it took in `runtimes_ms` -- or none
+    if it raised, recording why in `errors`."""
+    started_at = time.monotonic()
     try:
-        return run()
+        rows = run()
     except ToolExitError as exc:
         # The wrapper already logged the tool's full stderr.
         logger.warning(f"{decoder} failed for observation {obs_id}: {exc}")
@@ -145,6 +153,9 @@ def _run_decoder(
     except Exception as exc:  # noqa: BLE001
         logger.exception(f"{decoder} decode failed for observation {obs_id}")
         errors[decoder] = _describe_error("decode", exc)
+    else:
+        runtimes_ms[decoder] = _ms_since(started_at)
+        return rows
     return []
 
 
@@ -192,11 +203,11 @@ def _received_at(obs: dict[str, Any], *, time_in_file_ms: float | None) -> datet
     return obs["end"]
 
 
-def _process_audio(
+def _process_audio(  # noqa: C901
     obs: dict[str, Any],
     temp_dir: Path | None,
     tools: frozenset[str],
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
+) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, int]]:
     """Download one observation's audio and run the enabled audio decoders on it.
 
     askew_demod_from_file, sso_rx_replay, and gr_satellites --kiss_out all
@@ -206,12 +217,14 @@ def _process_audio(
 
     Returns the decoded rows, and what went wrong for each decoder that
     failed (a failed download or WAV conversion fails every decoder that
-    needed it).
+    needed it), and how long each that didn't took, in milliseconds (the WAV
+    conversion counts towards gr_satellites_kiss, the only one needing it).
     """
     obs_id = obs["id"]
     audio_url = obs["payload"]
     rows: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
+    runtimes_ms: dict[str, int] = {}
     needs_wav = "gr_satellites_kiss" in tools
 
     with tempfile.TemporaryDirectory(prefix="cts1_pipeline_", dir=temp_dir) as tmp_name:
@@ -220,13 +233,14 @@ def _process_audio(
         except Exception as exc:  # noqa: BLE001
             logger.exception(f"Failed to download audio for observation {obs_id}")
             error = _describe_error("audio download", exc)
-            return rows, {d: error for d in AUDIO_DECODERS if d in tools}
+            return rows, {d: error for d in AUDIO_DECODERS if d in tools}, runtimes_ms
 
         if "askew_demod_from_file" in tools:
             askew_rows = _run_decoder(
                 "askew_demod_from_file",
                 obs_id,
                 errors,
+                runtimes_ms,
                 lambda: run_askew_demod_from_file(ogg_path),
             )
             for row in askew_rows:
@@ -248,6 +262,7 @@ def _process_audio(
                 "sso_rx_replay",
                 obs_id,
                 errors,
+                runtimes_ms,
                 lambda: run_sso_rx_replay(ogg_path, report_filename=ogg_path.name),
             )
             for row in sso_rows:
@@ -265,23 +280,28 @@ def _process_audio(
                 )
 
         if not needs_wav:
-            return rows, errors
+            return rows, errors, runtimes_ms
 
+        started_at = time.monotonic()
         try:
             wav_path = convert_ogg_to_wav(ogg_path)
         except Exception as exc:  # noqa: BLE001
             logger.exception(f"WAV conversion failed for observation {obs_id}")
             error = _describe_error("WAV conversion", exc)
             errors.update({d: error for d in _WAV_DECODERS if d in tools})
-            return rows, errors
+            return rows, errors, runtimes_ms
+        conversion_ms = _ms_since(started_at)
 
         if "gr_satellites_kiss" in tools:
             kiss_rows = _run_decoder(
                 "gr_satellites_kiss",
                 obs_id,
                 errors,
+                runtimes_ms,
                 lambda: run_gr_satellites_kiss(wav_path, satcfg=DEFAULT_SATCFG_PATH),
             )
+            if "gr_satellites_kiss" in runtimes_ms:
+                runtimes_ms["gr_satellites_kiss"] += conversion_ms
             for row in kiss_rows:
                 rows.append(  # noqa: PERF401
                     {
@@ -297,12 +317,12 @@ def _process_audio(
                     }
                 )
 
-    return rows, errors
+    return rows, errors, runtimes_ms
 
 
 def _process_demod(
     obs: dict[str, Any], tools: frozenset[str]
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
+) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, int]]:
     """Download every already-demodulated packet SatNOGS has for this observation.
 
     Unlike the audio decoders, this needs no download of its own audio and
@@ -311,17 +331,19 @@ def _process_demod(
     (see `run_satnogs_client_live_data`). A no-op unless "satnogs_client_live_data" is
     in `tools`.
 
-    Returns the downloaded rows, and what went wrong, if anything, keyed by
-    "satnogs_client_live_data".
+    Returns the downloaded rows, and what went wrong, if anything, or else how
+    long it took in milliseconds, each keyed by "satnogs_client_live_data".
     """
     if "satnogs_client_live_data" not in tools:
-        return [], {}
+        return [], {}, {}
 
     obs_id = obs["id"]
     audio_url = obs.get("payload")
     rows: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
+    runtimes_ms: dict[str, int] = {}
 
+    started_at = time.monotonic()
     try:
         demod_rows, error = run_satnogs_client_live_data(
             obs["demoddata"],
@@ -333,6 +355,8 @@ def _process_demod(
         demod_rows, error = [], _describe_error("download", exc)
     if error is not None:
         errors["satnogs_client_live_data"] = error
+    else:
+        runtimes_ms["satnogs_client_live_data"] = _ms_since(started_at)
 
     for row in demod_rows:
         time_in_file_ms = (row["received_at"] - obs["start"]).total_seconds() * 1000
@@ -349,41 +373,46 @@ def _process_demod(
             }
         )
 
-    return rows, errors
+    return rows, errors, runtimes_ms
 
 
 def _process_fast(
     obs: dict[str, Any],
     temp_dir: Path | None,
     tools: frozenset[str],
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
+) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, int]]:
     """Run every enabled decoder for one observation: audio ones plus demod.
 
-    Returns the decoded rows, and what went wrong per failed decoder.
+    Returns the decoded rows, what went wrong per failed decoder, and how
+    long each other one that had something to decode took, in milliseconds.
     """
     rows: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
+    runtimes_ms: dict[str, int] = {}
     if obs.get("payload"):
-        audio_rows, audio_errors = _process_audio(obs, temp_dir, tools)
+        audio_rows, audio_errors, audio_runtimes_ms = _process_audio(
+            obs, temp_dir, tools
+        )
         rows.extend(audio_rows)
         errors.update(audio_errors)
+        runtimes_ms.update(audio_runtimes_ms)
     if obs.get("demoddata"):
-        demod_rows, demod_errors = _process_demod(obs, tools)
+        demod_rows, demod_errors, demod_runtimes_ms = _process_demod(obs, tools)
         rows.extend(demod_rows)
         errors.update(demod_errors)
-    return rows, errors
+        runtimes_ms.update(demod_runtimes_ms)
+    return rows, errors, runtimes_ms
 
 
 def _process_fast_timed(
     obs: dict[str, Any],
     temp_dir: Path | None,
     tools: frozenset[str],
-) -> tuple[list[dict[str, Any]], dict[str, str], int]:
-    """Run `_process_fast` and report how long it took, in milliseconds."""
+) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, int], int]:
+    """Run `_process_fast` and report how long it all took, in milliseconds."""
     started_at = time.monotonic()
-    rows, errors = _process_fast(obs, temp_dir, tools)
-    runtime_ms = round((time.monotonic() - started_at) * 1000)
-    return rows, errors, runtime_ms
+    rows, errors, runtimes_ms = _process_fast(obs, temp_dir, tools)
+    return rows, errors, runtimes_ms, _ms_since(started_at)
 
 
 def _select_candidates(
@@ -578,7 +607,7 @@ def run(  # noqa: C901, PLR0913, PLR0915
             for future in concurrent.futures.as_completed(futures):
                 obs = futures[future]
                 try:
-                    rows, errors, runtime_ms = future.result()
+                    rows, errors, runtimes_ms, runtime_ms = future.result()
                 except Exception:  # noqa: BLE001
                     # Every decoder already swallows its own failures, so this
                     # is something unexpected: leave the observation unrecorded
@@ -599,6 +628,7 @@ def run(  # noqa: C901, PLR0913, PLR0915
                     obs["id"],
                     decoder_versions,
                     runtime_ms=runtime_ms,
+                    decoder_runtimes_ms=runtimes_ms,
                     errors=errors,
                 )
                 total_decoded += 1

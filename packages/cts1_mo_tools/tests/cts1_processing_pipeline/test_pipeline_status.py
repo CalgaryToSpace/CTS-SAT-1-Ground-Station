@@ -75,7 +75,7 @@ def test_decoder_tool_stats_counts_what_only_one_decoder_found(tmp_path: Path) -
         {
             "decoder": [askew, askew, "never_finds_any"],
             "run_at": [run_at, run_at, run_at],
-            "runtime_ms": [10, 20, 30],
+            "decoder_runtime_ms": [10, None, 30],
             "version": ["v1", "v1", "v1"],
             "error": [None, "exited with code 1", None],
         }
@@ -93,8 +93,14 @@ def test_decoder_tool_stats_counts_what_only_one_decoder_found(tmp_path: Path) -
     ]
     assert stats[0].found_share == 3 / 5
     assert (stats[1].failed_run_count, stats[1].run_count) == (1, 2)
-    assert stats[1].avg_batch_runtime_ms == 15
+    assert stats[1].avg_runtime_ms == 10
     assert stats[0].last_run_at is None
+
+    # A file from before step 1 recorded each decoder's own runtime.
+    runs_path = tmp_path / pipeline_status.DECODER_RUNS_FILENAME
+    pl.read_parquet(runs_path).drop("decoder_runtime_ms").write_parquet(runs_path)
+    stats = pipeline_status.decoder_tool_stats(tmp_path)
+    assert (stats[1].run_count, stats[1].avg_runtime_ms) == (2, None)
 
     # The cached counts follow the file being rewritten.
     write_packets(packets[:1])

@@ -489,7 +489,9 @@ def _decoder_tools_table(stats: list[status_data.DecoderToolStats]) -> None:
             'would be lost without it. "Usable audio" counts just the recordings '
             "that both an audio decoder and the SatNOGS live data found packets "
             "in, so a station's bad audio isn't held against the audio decoders. "
-            "Batch time is for all the decoders run together on an observation."
+            "Runtime is per observation, without the audio download; for the "
+            "live data, it's the time to download its packets. Blank until a "
+            "decoder has run since it was first recorded."
         ).classes("text-caption text-grey")
 
         columns = [
@@ -500,7 +502,7 @@ def _decoder_tools_table(stats: list[status_data.DecoderToolStats]) -> None:
                 ("only_usable_audio", "Only This Decoder (Usable Audio)"),
                 ("found", "Found"),
                 ("failed_runs", "Failed Runs"),
-                ("avg_batch_runtime_ms", "Avg Batch Time (ms)"),
+                ("avg_runtime_ms", "Avg Runtime (ms)"),
                 ("last_version", "Version"),
                 ("last_run_at", "Last Run"),
             )
@@ -512,10 +514,8 @@ def _decoder_tools_table(stats: list[status_data.DecoderToolStats]) -> None:
                 "only_usable_audio": f"{s.only_usable_audio_count:,}",
                 "found": f"{s.found_count:,} ({s.found_share:.1%})",
                 "failed_runs": f"{s.failed_run_count:,} of {s.run_count:,}",
-                "avg_batch_runtime_ms": (
-                    f"{s.avg_batch_runtime_ms:,.0f}"
-                    if s.avg_batch_runtime_ms is not None
-                    else ""
+                "avg_runtime_ms": (
+                    f"{s.avg_runtime_ms:,.0f}" if s.avg_runtime_ms is not None else ""
                 ),
                 "last_version": s.last_version or "",
                 "last_run_at": (

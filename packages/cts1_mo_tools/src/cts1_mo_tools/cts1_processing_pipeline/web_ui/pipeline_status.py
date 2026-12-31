@@ -269,9 +269,7 @@ class DecoderToolStats:
     failed_run_count: int
     last_run_at: datetime | None
     last_version: str | None
-    # Of the whole batch of decoders run together on an observation: step 1
-    # stamps each of them with the same `runtime_ms`.
-    avg_batch_runtime_ms: float | None
+    avg_runtime_ms: float | None  # Over the runs with a `decoder_runtime_ms`.
 
 
 def _only_counts(finds: pl.DataFrame) -> dict[str, int]:
@@ -345,6 +343,9 @@ def decoder_tool_stats(data_dir: Path = DEFAULT_DATA_DIR) -> list[DecoderToolSta
     )
 
     runs_lf = _scan(data_dir / DECODER_RUNS_FILENAME)
+    if runs_lf is not None and "decoder_runtime_ms" not in runs_lf.collect_schema():
+        # Written before step 1 recorded it.
+        runs_lf = runs_lf.with_columns(decoder_runtime_ms=pl.lit(None, pl.Int32))
     runs = (
         {
             row["decoder"]: row
@@ -353,7 +354,7 @@ def decoder_tool_stats(data_dir: Path = DEFAULT_DATA_DIR) -> list[DecoderToolSta
                 pl.len().alias("run_count"),
                 pl.col("error").is_not_null().sum().alias("failed_run_count"),
                 pl.col("run_at").max().alias("last_run_at"),
-                pl.col("runtime_ms").mean().alias("avg_batch_runtime_ms"),
+                pl.col("decoder_runtime_ms").mean().alias("avg_runtime_ms"),
                 pl.col("version").sort_by("run_at").last().alias("last_version"),
             )
             .collect()
@@ -378,7 +379,7 @@ def decoder_tool_stats(data_dir: Path = DEFAULT_DATA_DIR) -> list[DecoderToolSta
                 failed_run_count=run.get("failed_run_count", 0),
                 last_run_at=run.get("last_run_at"),
                 last_version=run.get("last_version"),
-                avg_batch_runtime_ms=run.get("avg_batch_runtime_ms"),
+                avg_runtime_ms=run.get("avg_runtime_ms"),
             )
         )
     stats.sort(key=lambda s: s.only_count, reverse=True)
