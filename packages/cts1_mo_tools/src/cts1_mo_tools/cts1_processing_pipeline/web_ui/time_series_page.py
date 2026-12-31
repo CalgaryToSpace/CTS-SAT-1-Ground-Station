@@ -43,7 +43,7 @@ from .beacon_stats_page import _chart_with_fullscreen_button
 from .charts import BEACON_CHART_GROUPS, ChartSpec, chart_option
 from .export_page import RANGE_INPUT_MASK, RANGE_INPUT_PLACEHOLDER, _parse_range_input
 from .export_tables import TABLE_SPECS, TableSpec, non_null_columns
-from .layout import page_shell
+from .layout import page_shell, search_by_words
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -650,6 +650,7 @@ async def build_time_series_page(data_dir: Path) -> None:  # noqa: C901, PLR0915
                     ui.label("Listing fields...").classes("text-grey")
                 tree = ui.tree([], on_select=_on_field_click).props("dense")
                 search.bind_value_to(tree, "filter")
+                search_by_words(tree)
             with ui.column().classes("grow min-w-0 gap-4"):
                 canvas = ui.column().classes("w-full gap-4")
                 ui.button("Add chart", icon="add", on_click=_add_chart).props("outline")

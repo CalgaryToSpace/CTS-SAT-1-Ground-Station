@@ -43,7 +43,7 @@ from cts1_mo_tools.time_str import duration_str
 from . import countries, downlinked_files, image_map, mpi_collections
 from .export_page import RANGE_INPUT_MASK, RANGE_INPUT_PLACEHOLDER, _parse_range_input
 from .file_reassembler_page import coverage_map
-from .layout import page_shell
+from .layout import page_shell, search_by_words
 from .mpi_strip_view import collection_key, vis_page_url
 from .pretty_json import pretty_json
 from .preview_image_route import preview_image_url
@@ -177,6 +177,7 @@ def _search_input(table: ui.table, placeholder: str) -> None:
     ui.input(placeholder=placeholder).props("dense clearable outlined").classes(
         "w-72"
     ).bind_value_to(table, "filter")
+    search_by_words(table)
 
 
 def _link_cell_slot(href_field: str, icon: str, tooltip: str) -> str:

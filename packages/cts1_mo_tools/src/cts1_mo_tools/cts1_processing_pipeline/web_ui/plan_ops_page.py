@@ -33,7 +33,7 @@ from cts1_mo_tools.time_str import age_str, duration_str
 
 from . import overpasses, plan_ops, plan_recipes, station_scores
 from . import telecommand_builder as builder
-from .layout import add_live_times, page_shell
+from .layout import add_live_times, page_shell, search_by_words
 from .overpasses_page import DEFAULT_MIN_ELEVATION_DEG
 from .plan_auth import USER_KEY, signed_in_user
 from .plan_ops import PLAN_OPS_PATH
@@ -1717,21 +1717,6 @@ def _with_option(options: list[str], value: str) -> tuple[list[str], str]:
     return (options, match) if match else ([*options, value], value)
 
 
-def _search_by_words(select: ui.select) -> None:
-    """Typing in `select` finds the options with every word typed, in any order
-    ("gnss log"). Runs after NiceGUI's own filter (the whole text as one
-    substring), replacing what it found."""
-    select.on(
-        "filter",
-        js_handler=f"""(text, update) => update(() => {{
-            const select = getElement({select.id});
-            const words = text.toLowerCase().split(/\\s+/);
-            select.filteredOptions = select.initialOptions.filter((o) =>
-                words.every((w) => String(o.label).toLowerCase().includes(w)));
-        }})""",
-    )
-
-
 def _open_telecommand_builder(  # noqa: C901, PLR0913, PLR0915 -- one dialog
     store: plan_ops.PlanOpsStore,
     who: Callable[[], str | None],
@@ -1778,7 +1763,7 @@ def _open_telecommand_builder(  # noqa: C901, PLR0913, PLR0915 -- one dialog
             sorted(TELECOMMANDS), label="Telecommand", with_input=True
         ).classes("w-full")
         tcmd_name.add_slot("option", _TCMD_OPTION_SLOT)
-        _search_by_words(tcmd_name)
+        search_by_words(tcmd_name)
         hide_risky = ui.switch("Hide advanced and dangerous telecommands").props(
             "dense"
         )
@@ -1955,7 +1940,7 @@ def _open_telecommand_builder(  # noqa: C901, PLR0913, PLR0915 -- one dialog
                             new_value_mode="add-unique" if other else None,
                             value=value or None,
                         )
-                        _search_by_words(field)
+                        search_by_words(field)
                         if not _CONFIG_BADGES.keys().isdisjoint(options):
                             field.add_slot("option", _TCMD_OPTION_SLOT)
                             with field.add_slot("append"):  # The picked one's.
@@ -2226,6 +2211,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 chunk = ui.select({}, label="Missing chunk", with_input=True).classes(
                     "w-full"
                 )
+                search_by_words(chunk)
             with ui.tab_panel(all_tab):
                 ui.label(
                     "Downlinks every ticked file -- whole, unless it's over the "

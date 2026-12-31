@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__all__ = ["add_live_times", "page_shell"]
+__all__ = ["add_live_times", "page_shell", "search_by_words"]
 
 from typing import Final
 
@@ -12,6 +12,33 @@ from nicegui import ui
 def page_shell() -> ui.column:
     """The column every page's content sits in: full page width."""
     return ui.column().classes("w-full gap-4 p-4")
+
+
+_HAS_WORDS_JS: Final = r"""((text, query) =>
+    query.toLowerCase().split(/\s+/).every((w) => text.toLowerCase().includes(w)))"""
+
+
+def search_by_words(element: ui.select | ui.table | ui.tree) -> None:
+    """Searching `element` finds what has every word typed, in any order ("set
+    config"), not the whole text as one substring. A table row's words may be
+    in different columns."""
+    if isinstance(element, ui.table):
+        element.props[":filter-method"] = f"""(rows, query, cols, cell) =>
+            rows.filter((row) => {_HAS_WORDS_JS}(
+                cols.map((col) => cell(col, row)).join("\\n"), query))"""
+    elif isinstance(element, ui.tree):
+        element.props[":filter-method"] = (
+            f"(node, query) => {_HAS_WORDS_JS}(node.label, query)"
+        )
+    else:  # Runs after NiceGUI's own filter, replacing what it found.
+        element.on(
+            "filter",
+            js_handler=f"""(query, update) => update(() => {{
+                const select = getElement({element.id});
+                select.filteredOptions = select.initialOptions.filter(
+                    (o) => {_HAS_WORDS_JS}(String(o.label), query));
+            }})""",
+        )
 
 
 _LIVE_TIMES_JS: Final = """
