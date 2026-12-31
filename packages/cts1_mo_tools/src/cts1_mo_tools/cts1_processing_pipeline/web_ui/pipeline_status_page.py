@@ -484,35 +484,38 @@ def _decoder_tools_table(stats: list[status_data.DecoderToolStats]) -> None:
             ui.label("No decoder runs recorded yet.").classes("text-caption text-grey")
             return
 
+        ui.label(
+            'Distinct packets with a valid CRC. "Only this decoder" is what '
+            'would be lost without it. "Usable audio" counts just the recordings '
+            "that both an audio decoder and the SatNOGS live data found packets "
+            "in, so a station's bad audio isn't held against the audio decoders. "
+            "Batch time is for all the decoders run together on an observation."
+        ).classes("text-caption text-grey")
+
         columns = [
-            {"name": "decoder", "label": "Decoder", "field": "decoder"},
-            {
-                "name": "distinct_packet_count",
-                "label": "Distinct Packets",
-                "field": "distinct_packet_count",
-            },
-            {"name": "share", "label": "Share", "field": "share"},
-            {
-                "name": "raw_decode_count",
-                "label": "Raw Decodes",
-                "field": "raw_decode_count",
-            },
-            {
-                "name": "avg_runtime_ms",
-                "label": "Avg Runtime (ms)",
-                "field": "avg_runtime_ms",
-            },
-            {"name": "last_version", "label": "Version", "field": "last_version"},
-            {"name": "last_run_at", "label": "Last Run", "field": "last_run_at"},
+            {"name": name, "label": label, "field": name}
+            for name, label in (
+                ("decoder", "Decoder"),
+                ("only", "Only This Decoder"),
+                ("only_usable_audio", "Only This Decoder (Usable Audio)"),
+                ("found", "Found"),
+                ("failed_runs", "Failed Runs"),
+                ("avg_batch_runtime_ms", "Avg Batch Time (ms)"),
+                ("last_version", "Version"),
+                ("last_run_at", "Last Run"),
+            )
         ]
         rows = [
             {
                 "decoder": s.decoder,
-                "distinct_packet_count": f"{s.distinct_packet_count:,}",
-                "share": f"{s.distinct_packet_share:.1%}",
-                "raw_decode_count": f"{s.raw_decode_count:,}",
-                "avg_runtime_ms": (
-                    f"{s.avg_runtime_ms:,.0f}" if s.avg_runtime_ms is not None else ""
+                "only": f"{s.only_count:,}",
+                "only_usable_audio": f"{s.only_usable_audio_count:,}",
+                "found": f"{s.found_count:,} ({s.found_share:.1%})",
+                "failed_runs": f"{s.failed_run_count:,} of {s.run_count:,}",
+                "avg_batch_runtime_ms": (
+                    f"{s.avg_batch_runtime_ms:,.0f}"
+                    if s.avg_batch_runtime_ms is not None
+                    else ""
                 ),
                 "last_version": s.last_version or "",
                 "last_run_at": (
@@ -605,7 +608,10 @@ def _load_page_data(data_dir: Path) -> _PageData:
 
 def build_pipeline_status_page(data_dir: Path) -> None:
     @ui.refreshable
-    def content(page_data: _PageData) -> None:
+    def content(page_data: _PageData | None) -> None:
+        if page_data is None:
+            ui.spinner(size="lg")
+            return
         _counts_section(page_data.counts, page_data.completeness)
         _table_freshness_table(page_data.tables, page_data.step_runtimes)
         _decoder_tools_table(page_data.decoder_stats)
@@ -633,6 +639,6 @@ def build_pipeline_status_page(data_dir: Path) -> None:
                 # here is only useful if you can go look at it.
                 ui.link("GitHub", REPO_URL, new_tab=True).classes("text-caption")
         _daemon_section(data_dir)
-        content(_load_page_data(data_dir))
+        content(None)  # Filled in by the timer's first, immediate, `_reload`.
 
     ui.timer(REFRESH_INTERVAL_SEC, _reload)

@@ -33,12 +33,14 @@ __all__ = [
     "table_freshness",
 ]
 
+import functools
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import polars as pl
 
+from cts1_mo_tools.cts1_processing_pipeline import partitions
 from cts1_mo_tools.cts1_processing_pipeline.step_0_list_observations import (
     db as step_0_db,
 )
@@ -245,116 +247,141 @@ def table_freshness(
 
 @dataclass(frozen=True, slots=True)
 class DecoderToolStats:
-    """Per-decoder-tool scoring: how many raw decode attempts it produced,
-    how many of the *distinct* (post-dedup) packets it contributed to, and
-    when it last actually ran.
+    """One decoder tool's row in the scoreboard, counted in *distinct*
+    (post-dedup), CRC-valid packets.
 
-    `distinct_packet_count`/`distinct_packet_share` is the meaningful
-    "score" -- `raw_decode_count` alone conflates a genuinely better decoder
-    with one that just double-counts the same packet across more SatNOGS
-    ground stations. A decoder that's stopped running (stale `last_run_at`)
-    or whose share has collapsed is the sign to go investigate, not the raw
-    counts alone.
+    `only_count` is the score: the packets that would be lost without this
+    decoder. `found_count` alone hides that, as the decoders mostly find the
+    same packets.
+
+    `only_usable_audio_count` is the fairer comparison of the decoders
+    themselves: `only_count` within just the recordings that both an audio
+    decoder and satnogs_client_live_data found something in. Most packets only
+    the live data has are from recordings whose audio decodes to nothing.
     """
 
     decoder: str
-    raw_decode_count: int
-    distinct_packet_count: int
-    distinct_packet_share: float  # distinct_packet_count / total distinct packets, 0..1
+    found_count: int
+    found_share: float  # found_count / total distinct packets, 0..1
+    only_count: int
+    only_usable_audio_count: int
+    run_count: int
+    failed_run_count: int
     last_run_at: datetime | None
     last_version: str | None
-    avg_runtime_ms: float | None
+    # Of the whole batch of decoders run together on an observation: step 1
+    # stamps each of them with the same `runtime_ms`.
+    avg_batch_runtime_ms: float | None
+
+
+def _only_counts(finds: pl.DataFrame) -> dict[str, int]:
+    """How many packets each decoder alone found, given (packet, decoder) rows."""
+    return dict(
+        finds.group_by("packet")
+        .agg(pl.col("decoder").first(), n=pl.col("decoder").n_unique())
+        .filter(pl.col("n") == 1)
+        .group_by("decoder")
+        .len()
+        .iter_rows()
+    )
+
+
+@functools.lru_cache(maxsize=2)
+def _decoder_finds(
+    path: Path,
+    version: datetime | None,  # noqa: ARG001 -- only part of the cache key
+) -> tuple[int, dict[str, int], dict[str, int], dict[str, int]]:
+    """The number of distinct packets at `path`, then by decoder:
+    `DecoderToolStats`' `found_count`, `only_count` and
+    `only_usable_audio_count`. Slow-ish (it parses every packet's `sources`),
+    so kept until the pipeline rewrites `path`.
+    """
+    source = pl.Struct({"observation_id": pl.Int64, "decoder": pl.String})
+    # One day's file at a time: parsing every packet's `sources` at once takes
+    # gigabytes of memory.
+    parts: list[pl.DataFrame] = []
+    total = 0
+    for file in partitions.partition_files(path).values() or [path]:
+        packets = (
+            pl.scan_parquet(file)
+            .filter(pl.col("csp_crc_valid"))
+            .select(pl.col("sources").str.json_decode(pl.List(source)))
+            .collect()
+        )
+        parts.append(
+            packets.lazy()
+            .with_row_index("packet", offset=total)
+            .explode("sources", empty_as_null=False)
+            .unnest("sources")
+            .with_columns(pl.col("decoder").cast(pl.Categorical))
+            .unique()
+            .collect()
+        )
+        total += packets.height
+    finds = pl.concat(parts)
+    is_live = pl.col("decoder") == step_2_pipeline.DEMOD_DECODER
+    usable = (
+        finds.group_by("observation_id")
+        .agg(has_live=is_live.any(), has_audio=(~is_live).any())
+        .filter("has_live", "has_audio")
+    )
+    return (
+        total,
+        dict(finds.group_by("decoder").agg(pl.col("packet").n_unique()).iter_rows()),
+        _only_counts(finds),
+        _only_counts(finds.join(usable, on="observation_id", how="semi")),
+    )
 
 
 def decoder_tool_stats(data_dir: Path = DEFAULT_DATA_DIR) -> list[DecoderToolStats]:
-    """One `DecoderToolStats` per decoder tool that's shown up anywhere
-    (raw decodes, distinct-packet contributions, or recorded runs), sorted
-    by `distinct_packet_count` descending -- the tool contributing the most
-    distinct packets first.
+    """One `DecoderToolStats` per decoder tool with a distinct packet or a
+    recorded run, sorted by `only_count` descending.
     """
-    raw_lf = _scan(data_dir / RAW_PACKETS_FILENAME)
-    distinct_lf = _scan(data_dir / DISTINCT_PACKETS_FILENAME)
+    distinct_path = data_dir / DISTINCT_PACKETS_FILENAME
+    total, found, only, only_usable = (
+        _decoder_finds(distinct_path, _last_written(distinct_path))
+        if distinct_path.exists()
+        else (0, {}, {}, {})
+    )
+
     runs_lf = _scan(data_dir / DECODER_RUNS_FILENAME)
-
-    raw_counts = (
-        raw_lf.group_by("decoder").agg(pl.len().alias("raw_decode_count")).collect()
-        if raw_lf is not None
-        else pl.DataFrame(schema={"decoder": pl.String, "raw_decode_count": pl.UInt32})
-    )
-
-    total_distinct = _row_count(distinct_lf)
-    if distinct_lf is not None:
-        distinct_counts = (
-            distinct_lf.select(pl.col("decoders").str.json_decode(pl.List(pl.String)))
-            .explode("decoders")
-            .rename({"decoders": "decoder"})
-            .group_by("decoder")
-            .agg(pl.len().alias("distinct_packet_count"))
+    runs = (
+        {
+            row["decoder"]: row
+            for row in runs_lf.group_by("decoder")
+            .agg(
+                pl.len().alias("run_count"),
+                pl.col("error").is_not_null().sum().alias("failed_run_count"),
+                pl.col("run_at").max().alias("last_run_at"),
+                pl.col("runtime_ms").mean().alias("avg_batch_runtime_ms"),
+                pl.col("version").sort_by("run_at").last().alias("last_version"),
+            )
             .collect()
-        )
-    else:
-        distinct_counts = pl.DataFrame(
-            schema={"decoder": pl.String, "distinct_packet_count": pl.UInt32}
-        )
-
-    run_stats = (
-        runs_lf.group_by("decoder")
-        .agg(
-            pl.col("run_at").max().alias("last_run_at"),
-            pl.col("runtime_ms").mean().alias("avg_runtime_ms"),
-            pl.col("version").sort_by(pl.col("run_at")).last().alias("last_version"),
-        )
-        .collect()
+            .iter_rows(named=True)
+        }
         if runs_lf is not None
-        else pl.DataFrame(
-            schema={
-                "decoder": pl.String,
-                "last_run_at": pl.Datetime("us", "UTC"),
-                "avg_runtime_ms": pl.Float64,
-                "last_version": pl.String,
-            }
-        )
+        else {}
     )
-
-    decoders = sorted(
-        set(raw_counts["decoder"].to_list())
-        | set(distinct_counts["decoder"].to_list())
-        | set(run_stats["decoder"].to_list())
-    )
-
-    raw_map = dict(
-        zip(raw_counts["decoder"], raw_counts["raw_decode_count"], strict=True)
-    )
-    distinct_map = dict(
-        zip(
-            distinct_counts["decoder"],
-            distinct_counts["distinct_packet_count"],
-            strict=True,
-        )
-    )
-    run_map = {row["decoder"]: row for row in run_stats.to_dicts()}
 
     stats: list[DecoderToolStats] = []
-    for decoder in decoders:
-        distinct_count = distinct_map.get(decoder, 0)
-        run_row = run_map.get(decoder)
+    for decoder in sorted(found.keys() | runs.keys()):
+        run = runs.get(decoder, {})
+        found_count = found.get(decoder, 0)
         stats.append(
             DecoderToolStats(
                 decoder=decoder,
-                raw_decode_count=raw_map.get(decoder, 0),
-                distinct_packet_count=distinct_count,
-                distinct_packet_share=(
-                    distinct_count / total_distinct if total_distinct else 0.0
-                ),
-                last_run_at=run_row["last_run_at"] if run_row is not None else None,
-                last_version=run_row["last_version"] if run_row is not None else None,
-                avg_runtime_ms=run_row["avg_runtime_ms"]
-                if run_row is not None
-                else None,
+                found_count=found_count,
+                found_share=found_count / total if total else 0.0,
+                only_count=only.get(decoder, 0),
+                only_usable_audio_count=only_usable.get(decoder, 0),
+                run_count=run.get("run_count", 0),
+                failed_run_count=run.get("failed_run_count", 0),
+                last_run_at=run.get("last_run_at"),
+                last_version=run.get("last_version"),
+                avg_batch_runtime_ms=run.get("avg_batch_runtime_ms"),
             )
         )
-
-    stats.sort(key=lambda s: s.distinct_packet_count, reverse=True)
+    stats.sort(key=lambda s: s.only_count, reverse=True)
     return stats
 
 
