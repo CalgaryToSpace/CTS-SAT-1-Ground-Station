@@ -1763,6 +1763,23 @@ def _open_telecommand_builder(  # noqa: C901, PLR0913, PLR0915 -- one dialog
             sorted(TELECOMMANDS), label="Telecommand", with_input=True
         ).classes("w-full")
         tcmd_name.add_slot("option", _TCMD_OPTION_SLOT)
+        hide_risky = ui.switch("Hide advanced and dangerous telecommands").props(
+            "dense"
+        )
+        hide_risky.tooltip("Hides expert, ground only and high risk telecommands")
+
+        def _filter_telecommands() -> None:
+            badges = builder.readiness_badges() if hide_risky.value else {}
+            # The picked one stays: dropping it would clear its arguments.
+            tcmd_name.set_options(
+                [
+                    n
+                    for n in sorted(TELECOMMANDS)
+                    if badges.get(n) in (None, "flight testing") or n == tcmd_name.value
+                ]
+            )
+
+        hide_risky.on_value_change(_filter_telecommands)
         arg_fields = ui.column().classes("w-full gap-3")
         with ui.row().classes("w-full gap-4 no-wrap"):
             tsexec = (
