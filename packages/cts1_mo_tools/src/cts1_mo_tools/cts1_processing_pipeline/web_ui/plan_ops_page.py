@@ -580,7 +580,7 @@ def _build_planner(  # noqa: C901, PLR0915
         )
         validate.props("dense").tooltip(
             "Show the Check column's warnings and invalid fields in red. Turn on"
-            " when reviewing."
+            " when reviewing. Red itself when the rows shown have any."
         )
 
     note_inputs: dict[str, ui.input | ui.textarea | ui.select] = {}
@@ -713,6 +713,17 @@ def _build_planner(  # noqa: C901, PLR0915
         p = passes.get(aos)
         return p.los if p else plan_ops.parse_stored_time(aos)
 
+    def _mark_validate() -> None:
+        """Validate in red while `shown` has issues, even switched off (which
+        only blanks them in the sheet), so they're noticed."""
+        if any(c["check"] for c in shown):
+            validate.props("color=negative keep-color").classes("text-negative")
+        else:
+            validate.props(remove="color keep-color").classes(remove="text-negative")
+        if not validate.value:
+            for c in shown:
+                c["check"] = c["bad"] = ""
+
     def _reload(*, force: bool = False) -> None:
         nonlocal seen_revision
         revision = store.revision()
@@ -733,12 +744,10 @@ def _build_planner(  # noqa: C901, PLR0915
                     ).on("mousedown", js_handler=_KEEP_SELECTION)
         locked = _locked_passes()
         commands = store.list_commands()
-        made_at = plan_ops.file_made_times(commands) if validate.value else {}
+        made_at = plan_ops.file_made_times(commands)
 
         def _checks(c: dict[str, Any]) -> dict[str, str]:
-            """Its Check warning and red fields: none with Validate off."""
-            if not validate.value:
-                return {"check": "", "bad": ""}
+            """Its Check warning and red fields."""
             los = _uplink_los(c["uplink_aos"])
             return {
                 "check": plan_ops.check_command(c, los, made_at),
@@ -756,6 +765,7 @@ def _build_planner(  # noqa: C901, PLR0915
             for c in commands
             if view.value == _ALL or (c["uplink_aos"] or _LATER) == view.value
         ]
+        _mark_validate()
         view_lock = locked.get(view.value)
         sheet.props["locked"] = view_lock is not None  # Its spare row too.
         columns = _sheet_columns(view.value)
