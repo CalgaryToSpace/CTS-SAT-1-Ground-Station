@@ -1717,6 +1717,21 @@ def _with_option(options: list[str], value: str) -> tuple[list[str], str]:
     return (options, match) if match else ([*options, value], value)
 
 
+def _search_by_words(select: ui.select) -> None:
+    """Typing in `select` finds the options with every word typed, in any order
+    ("gnss log"). Runs after NiceGUI's own filter (the whole text as one
+    substring), replacing what it found."""
+    select.on(
+        "filter",
+        js_handler=f"""(text, update) => update(() => {{
+            const select = getElement({select.id});
+            const words = text.toLowerCase().split(/\\s+/);
+            select.filteredOptions = select.initialOptions.filter((o) =>
+                words.every((w) => String(o.label).toLowerCase().includes(w)));
+        }})""",
+    )
+
+
 def _open_telecommand_builder(  # noqa: C901, PLR0913, PLR0915 -- one dialog
     store: plan_ops.PlanOpsStore,
     who: Callable[[], str | None],
@@ -1763,6 +1778,7 @@ def _open_telecommand_builder(  # noqa: C901, PLR0913, PLR0915 -- one dialog
             sorted(TELECOMMANDS), label="Telecommand", with_input=True
         ).classes("w-full")
         tcmd_name.add_slot("option", _TCMD_OPTION_SLOT)
+        _search_by_words(tcmd_name)
         hide_risky = ui.switch("Hide advanced and dangerous telecommands").props(
             "dense"
         )
@@ -1939,6 +1955,7 @@ def _open_telecommand_builder(  # noqa: C901, PLR0913, PLR0915 -- one dialog
                             new_value_mode="add-unique" if other else None,
                             value=value or None,
                         )
+                        _search_by_words(field)
                         if not _CONFIG_BADGES.keys().isdisjoint(options):
                             field.add_slot("option", _TCMD_OPTION_SLOT)
                             with field.add_slot("append"):  # The picked one's.
