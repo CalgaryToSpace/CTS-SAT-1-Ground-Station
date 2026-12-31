@@ -6,8 +6,9 @@ the basic and extended beacon packets, grouped by subsystem -- see
 `beacon_stats_page`, `time_series_page`, `packet_browser_page`,
 `satellite_events_page`, `mpi_data_page`, `mpi_strip_view`, `downlinked_files_page`,
 `file_reassembler_page`, `overpasses_page`, `pipeline_status_page`,
-`space_weather_page`, `operations_page`, and `export_page` for the individual pages, and
-`nav_pipeline_indicator` for the navbar's live pipeline progress.
+`space_weather_page`, `downlink_metrics_page`, and `export_page` for the
+individual pages, and `nav_pipeline_indicator` for the navbar's live pipeline
+progress.
 
 Usage (uv):
     uv run cts1_serve_dashboard
@@ -36,6 +37,7 @@ from cts1_mo_tools.cts1_processing_pipeline.step_1_download_and_demodulate impor
 from cts1_mo_tools.satkit_data import ensure_iers_tables
 
 from .beacon_stats_page import build_beacon_stats_page
+from .downlink_metrics_page import DOWNLINK_METRICS_PATH, build_downlink_metrics_page
 from .downlinked_files import register_downlinked_file_routes
 from .downlinked_files_page import (
     IMAGE_GALLERY_PATH,
@@ -51,7 +53,6 @@ from .image_map_page import IMAGE_MAP_PATH, build_image_map_page
 from .mpi_data_page import build_mpi_data_page, register_mpi_thumbnail_route
 from .mpi_strip_view import MPI_VIS_PATH, build_mpi_vis_page, vis_page_url
 from .nav_pipeline_indicator import build_nav_pipeline_indicator
-from .operations_page import OPERATIONS_PATH, build_operations_page
 from .overpasses_page import build_overpasses_page
 from .packet_browser_page import build_packet_browser_page
 from .pipeline_status_page import build_pipeline_status_page
@@ -102,7 +103,7 @@ NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("Plan", PLAN_OPS_PATH),
             ("Plan List", PLAN_LIST_PATH),
             ("Space Weather", SPACE_WEATHER_PATH),
-            ("Operations", OPERATIONS_PATH),
+            ("Downlink Metrics", DOWNLINK_METRICS_PATH),
         ),
     ),
     (
@@ -314,10 +315,10 @@ def _build_pages(args: Args) -> None:  # noqa: C901, PLR0915
         _nav()
         build_space_weather_page(args.data_dir)
 
-    @ui.page(OPERATIONS_PATH, title=_page_title(OPERATIONS_PATH))
-    def operations_page() -> None:
+    @ui.page(DOWNLINK_METRICS_PATH, title=_page_title(DOWNLINK_METRICS_PATH))
+    def downlink_metrics_page() -> None:
         _nav()
-        build_operations_page(args.data_dir)
+        build_downlink_metrics_page(args.data_dir)
 
     register_raw_export_route(app, args.data_dir)
     register_preview_image_route(app)

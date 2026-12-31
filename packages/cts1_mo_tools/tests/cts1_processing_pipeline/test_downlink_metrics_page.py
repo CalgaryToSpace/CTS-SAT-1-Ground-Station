@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
 import polars as pl
-from cts1_mo_tools.cts1_processing_pipeline.web_ui.operations_page import (
+from cts1_mo_tools.cts1_processing_pipeline.web_ui.downlink_metrics_page import (
     hourly_totals,
     totals_per_period,
     week_comparison,

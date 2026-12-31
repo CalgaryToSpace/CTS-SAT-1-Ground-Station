@@ -1,4 +1,4 @@
-"""The "Operations" page: how much is coming down from the satellite -- files
+"""The "Downlink Metrics" page: how much is coming down from the satellite -- files
 completed, their size, and packets received -- this week against last week and
 the best week, and per day or week over the mission. Weeks start on Monday, UTC.
 """
@@ -9,9 +9,9 @@ the best week, and per day or week over the mission. Weeks start on Monday, UTC.
 from __future__ import annotations
 
 __all__ = [
+    "DOWNLINK_METRICS_PATH",
     "METRICS",
-    "OPERATIONS_PATH",
-    "build_operations_page",
+    "build_downlink_metrics_page",
     "hourly_totals",
     "totals_per_period",
     "week_comparison",
@@ -35,7 +35,7 @@ from .layout import page_shell
 if TYPE_CHECKING:
     from pathlib import Path
 
-OPERATIONS_PATH: Final = "/operations"
+DOWNLINK_METRICS_PATH: Final = "/downlink-metrics"
 
 METRICS: Final = {
     "files": "Files completed",
@@ -182,8 +182,8 @@ def _chart_option(per_period: pl.DataFrame, metric: str) -> dict[str, Any]:
     }
 
 
-def build_operations_page(data_dir: Path) -> None:
-    """Render the Operations page's content into the current NiceGUI context."""
+def build_downlink_metrics_page(data_dir: Path) -> None:
+    """Render the Downlink Metrics page's content into the current NiceGUI context."""
     now = datetime.now(UTC)
     files = load_downlinked_files(data_dir)
     totals = hourly_totals(
@@ -193,7 +193,7 @@ def build_operations_page(data_dir: Path) -> None:
         files,
     )
     with page_shell():
-        ui.label("Operations").classes("text-lg font-bold")
+        ui.label("Downlink Metrics").classes("text-lg font-bold")
         if totals.is_empty():
             ui.label("Nothing received yet.").classes("text-grey")
             return
