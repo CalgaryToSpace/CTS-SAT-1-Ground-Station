@@ -44,18 +44,26 @@ METRICS: Final = {
 }
 """Column of `hourly_totals` -> its label."""
 
+_COLUMNS: Final = (*METRICS, "file_packets")
+"""What's totalled: `METRICS`, and how many of `packets` were file downlink."""
+
 _PERIODS: Final = {"1d": "Daily", "1w": "Weekly"}
 _BAR_COLOR: Final = "#5B8FF9"
+_OTHER_COLOR: Final = "#A3ACB9"
 
 
 def hourly_totals(packet_counts: pl.DataFrame, files: pl.DataFrame) -> pl.DataFrame:
-    """`time` (the hour's start) and each of `METRICS`, for every hour with any.
+    """`time` (the hour's start) and each of `_COLUMNS`, for every hour with any.
 
     `packet_counts` is `data.load_packet_counts_per_window`'s output, hourly;
     `files` is `downlinked_files.load_downlinked_files`'.
     """
     packets = packet_counts.select(
-        time="window_start", packets=pl.col("count").cast(pl.Int64)
+        time="window_start",
+        packets=pl.col("count").cast(pl.Int64),
+        file_packets=pl.when(pl.col("packet_type") == "BULK_FILE_DOWNLINK")
+        .then(pl.col("count").cast(pl.Int64))
+        .otherwise(0),
     )
     if files.is_empty():
         completed = pl.DataFrame(schema={"time": packets.schema["time"]})
@@ -75,7 +83,7 @@ def hourly_totals(packet_counts: pl.DataFrame, files: pl.DataFrame) -> pl.DataFr
             how="diagonal",
         )
         .group_by("time")
-        .agg(pl.col(*METRICS).sum())
+        .agg(pl.col(*_COLUMNS).sum())
         .sort("time")
     )
 
@@ -86,7 +94,7 @@ def totals_per_period(totals: pl.DataFrame, period: str, now: datetime) -> pl.Da
     if totals.is_empty():
         return totals
     per_period = totals.group_by(pl.col("time").dt.truncate(period)).agg(
-        pl.col(*METRICS).sum()
+        pl.col(*_COLUMNS).sum()
     )
     periods = pl.select(
         time=pl.datetime_range(
@@ -153,13 +161,28 @@ def _card(metric: str, week: WeekComparison) -> None:
 
 
 def _chart_option(per_period: pl.DataFrame, metric: str) -> dict[str, Any]:
-    """ECharts bars of `metric`, the last (still under way) one faded."""
-    values = [round(v, 3) for v in per_period[metric].to_list()]
+    """ECharts bars of `metric`, the last (still under way) one faded; packets
+    are stacked, file downlink and everything else."""
+    stacks = [(METRICS[metric], per_period[metric], _BAR_COLOR)]
+    if metric == "packets":
+        file_packets = per_period["file_packets"]
+        stacks = [
+            ("File downlink", file_packets, _BAR_COLOR),
+            ("Everything else", per_period["packets"] - file_packets, _OTHER_COLOR),
+        ]
+    tooltip: dict[str, Any] = {"trigger": "axis", "axisPointer": {"type": "shadow"}}
+    if len(stacks) > 1:
+        tooltip[":formatter"] = (
+            "ps => ps[0].name + ps.map(p => '<br>' + p.marker + p.seriesName + ': '"
+            " + p.value.toLocaleString()).join('') + '<br>Total: '"
+            " + ps.reduce((sum, p) => sum + p.value, 0).toLocaleString()"
+        )
     return {
         "animation": False,
         "title": {"text": METRICS[metric], "textStyle": {"fontSize": 14}},
         "grid": {"left": 60, "right": 20, "top": 40, "bottom": 30},
-        "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
+        "tooltip": tooltip,
+        "legend": {"show": len(stacks) > 1, "top": 0, "right": 20},
         "xAxis": {
             "type": "category",
             "data": per_period["time"].dt.strftime("%Y-%m-%d").to_list(),
@@ -168,16 +191,22 @@ def _chart_option(per_period: pl.DataFrame, metric: str) -> dict[str, Any]:
         "dataZoom": [{"type": "inside"}],
         "series": [
             {
-                "name": METRICS[metric],
+                "name": name,
                 "type": "bar",
-                "color": _BAR_COLOR,
+                "stack": metric,
+                "color": color,
                 "barMaxWidth": 24,
-                "itemStyle": {"borderRadius": [4, 4, 0, 0]},
+                # Only the top of the stack is rounded.
+                "itemStyle": {
+                    "borderRadius": [4, 4, 0, 0] if i == len(stacks) - 1 else 0
+                },
                 "data": [
                     *values[:-1],
                     {"value": values[-1], "itemStyle": {"opacity": 0.5}},
                 ],
             }
+            for i, (name, series, color) in enumerate(stacks)
+            for values in [[round(v, 3) for v in series.to_list()]]
         ],
     }
 
