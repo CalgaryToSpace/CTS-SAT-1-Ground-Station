@@ -14,6 +14,7 @@ __all__ = [
     "build_row",
     "check_arg",
     "compose",
+    "config_badges",
     "parse",
     "readiness_badges",
 ]
@@ -24,7 +25,13 @@ from typing import TYPE_CHECKING, Any, Final
 from cts1_mo_tools import blob_spec
 from cts1_mo_tools.cts1_processing_pipeline.web_ui import plan_ops
 from cts1_mo_tools.cts1_validate_agenda import check_arg
-from cts1_mo_tools.telecommand_spec import TELECOMMANDS, Arg, Kind, Readiness
+from cts1_mo_tools.telecommand_spec import (
+    CONFIG_DEFAULTS,
+    TELECOMMANDS,
+    Arg,
+    Kind,
+    Readiness,
+)
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -49,6 +56,11 @@ def readiness_badges() -> dict[str, str]:
         # As the validator: exec_blob_from_fs runs operational blobs.
         if t.readiness != Readiness.OPERATION and name != "exec_blob_from_fs"
     }
+
+
+def config_badges() -> dict[str, str]:
+    """Each config variable -> its default value, for a badge."""
+    return {name: f"default: {value}" for name, value in CONFIG_DEFAULTS.items()}
 
 
 def arg_picklist(name: str, index: int, arg: Arg) -> tuple[list[str], bool] | None:

@@ -71,20 +71,25 @@ _MONO_CSS: Final = """
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 """
+_CONFIG_BADGES: Final = builder.config_badges()
 # In '' quotes, to fit in an HTML attribute (no name or badge has a quote).
-_BADGES_JS: Final = orjson.dumps(builder.readiness_badges()).decode().replace('"', "'")
+_BADGES_JS: Final = (
+    orjson.dumps(builder.readiness_badges() | _CONFIG_BADGES).decode().replace('"', "'")
+)
 _TCMD_OPTION_SLOT: Final = (
     """
 <q-item v-bind="props.itemProps">
   <q-item-section><q-item-label>{{ props.opt.label }}</q-item-label></q-item-section>
   <q-item-section side v-if="BADGES[props.opt.label]">
     <q-badge :label="BADGES[props.opt.label]"
-      :color="BADGES[props.opt.label] === 'high risk' ? 'negative' : 'orange-8'" />
+      :color="BADGES[props.opt.label].startsWith('default: ') ? 'grey-7'
+        : BADGES[props.opt.label] === 'high risk' ? 'negative' : 'orange-8'" />
   </q-item-section>
 </q-item>
 """
 ).replace("BADGES", f"({_BADGES_JS})")
-"""The telecommand picklist's options: a badge on any not for operation."""
+"""The telecommand and config variable picklists' options: a badge on any
+telecommand not for operation, and with each variable's default."""
 _PLAN_HORIZON = timedelta(days=1)  # Auto-populate's fallback From/To span.
 # Passes come in groups ~12 h apart; a pass this far out starts the next group.
 _NEXT_GROUP_GAP = timedelta(hours=6)
@@ -1917,6 +1922,14 @@ def _open_telecommand_builder(  # noqa: C901, PLR0913, PLR0915 -- one dialog
                             new_value_mode="add-unique" if other else None,
                             value=value or None,
                         )
+                        if not _CONFIG_BADGES.keys().isdisjoint(options):
+                            field.add_slot("option", _TCMD_OPTION_SLOT)
+                            with field.add_slot("append"):  # The picked one's.
+                                ui.badge(color="grey-7").bind_text_from(
+                                    field, "value", lambda v: _CONFIG_BADGES.get(v, "")
+                                ).bind_visibility_from(
+                                    field, "value", lambda v: v in _CONFIG_BADGES
+                                )
                     else:
                         field = ui.input(
                             label,

@@ -31,6 +31,15 @@ def test_picklists() -> None:
     assert b.arg_picklist("set_system_time", 0, _arg("set_system_time")) is None
 
 
+def test_config_badges() -> None:
+    badges = b.config_badges()
+    assert badges["COMMS_beacon_interval_ms"] == "default: 20000"
+    assert badges["TCMD_active_agenda_filename"] == "default: default_tcmd_agenda.txt"
+    # The page puts these in one lookup, in a quoted HTML attribute.
+    assert badges.keys().isdisjoint(b.readiness_badges())
+    assert not any(q in text for text in badges.values() for q in "'\"")
+
+
 def test_hints() -> None:
     assert b.arg_hint(_arg("ant_deploy_antenna", 2)) == "unsigned integer, 0 to 255"
     assert b.arg_hint(_arg("adcs_erase_sd_file_by_checksum")) == (

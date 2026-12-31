@@ -1,3 +1,4 @@
+import math
 import re
 import subprocess
 from pathlib import Path
@@ -5,24 +6,49 @@ from pathlib import Path
 import pytest
 from cts1_mo_tools.cts1_spreadsheet_to_agenda import FIRST_TCMD
 from cts1_mo_tools.cts1_validate_agenda import validate_agenda, validate_telecommand
-from cts1_mo_tools.telecommand_spec import FIRMWARE_TAG, TELECOMMANDS
+from cts1_mo_tools.telecommand_spec import (
+    CONFIG_DEFAULTS,
+    CONFIG_STR_VARS,
+    FIRMWARE_TAG,
+    TELECOMMANDS,
+)
 
 FIRMWARE_REPO = Path(__file__).parents[4] / "CTS-SAT-1-OBC-Firmware"
 TABLE_PATH = "firmware/Core/Src/telecommands/telecommand_definitions.c"
+CONFIG_PATH = "firmware/Core/Src/config/configuration.c"
 
 
-def test_spec_matches_firmware_table() -> None:
-    """Every telecommand's name, arg count and readiness, as the flight
-    firmware's table has them."""
+def _firmware_git(*args: str) -> str:
     try:
-        table = subprocess.run(  # noqa: S603
-            ["git", "-C", FIRMWARE_REPO, "show", f"{FIRMWARE_TAG}:{TABLE_PATH}"],  # noqa: S607
+        return subprocess.run(  # noqa: S603
+            ["git", "-C", FIRMWARE_REPO, *args],  # noqa: S607
             capture_output=True,
             text=True,
             check=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError):
         pytest.skip(f"no firmware checkout with tag {FIRMWARE_TAG}")
+
+
+def test_config_defaults_match_firmware() -> None:
+    """Every config variable, and the value its definition starts it at."""
+    table = _firmware_git("show", f"{FIRMWARE_TAG}:{CONFIG_PATH}")
+    names = re.findall(r'\.variable_name = "(\w+)"', table)
+    source = _firmware_git(
+        "grep", "-hE", r"^(uint32_t|char) .+ = .+;", FIRMWARE_TAG, "--", "firmware/Core"
+    )
+    ints = re.findall(r"^uint32_t (\w+) = ([\d *]+);", source, re.MULTILINE)
+    strs = re.findall(r'^char (\w+)\[\w+\] = "(.*)";', source, re.MULTILINE)
+    # Some are products, e.g. 15 * 60.
+    values = {n: math.prod(map(int, v.split("*"))) for n, v in ints} | dict(strs)
+    assert {n: values[n] for n in names} == CONFIG_DEFAULTS
+    assert {n for n in names if isinstance(values[n], str)} == set(CONFIG_STR_VARS)
+
+
+def test_spec_matches_firmware_table() -> None:
+    """Every telecommand's name, arg count and readiness, as the flight
+    firmware's table has them."""
+    table = _firmware_git("show", f"{FIRMWARE_TAG}:{TABLE_PATH}")
     entries = re.findall(
         r'\.tcmd_name = "(\w+)",.*?\.number_of_args = (\d+),'
         r".*?\.readiness_level = TCMD_READINESS_LEVEL_(?:FOR_)?(\w+)",
