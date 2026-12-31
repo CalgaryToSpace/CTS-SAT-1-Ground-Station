@@ -1,7 +1,9 @@
 import subprocess
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import polars as pl
@@ -461,6 +463,78 @@ def test_record_decoder_runs_adds_error_column_to_old_table(tmp_path: Path) -> N
         assert _decoder_run_errors(con) == {"sso_rx_replay": "boom"}
 
 
+def test_record_decoder_runs_stores_each_decoders_runtime(tmp_path: Path) -> None:
+    with landing_db.connect(tmp_path / "test.duckdb") as con:
+        # A table from before the column was added.
+        con.execute(
+            "CREATE TABLE decoder_runs (observation_id BIGINT NOT NULL, "
+            "decoder VARCHAR NOT NULL, run_at TIMESTAMPTZ NOT NULL, "
+            "version VARCHAR NOT NULL, runtime_ms INTEGER NOT NULL, "
+            "error VARCHAR, PRIMARY KEY (observation_id, decoder))"
+        )
+        versions = {"askew_demod_from_file": "v1", "sso_rx_replay": "v2"}
+
+        def record(runtimes_ms: dict[str, int]) -> list[tuple[object, ...]]:
+            db.record_decoder_runs(
+                con, 1, versions, runtime_ms=50, decoder_runtimes_ms=runtimes_ms
+            )
+            return con.execute(
+                "SELECT decoder, runtime_ms, decoder_runtime_ms "
+                "FROM decoder_runs ORDER BY decoder"
+            ).fetchall()
+
+        assert record({"askew_demod_from_file": 20}) == [
+            ("askew_demod_from_file", 50, 20),
+            ("sso_rx_replay", 50, None),
+        ]
+        # A rerun replaces them.
+        assert record({"sso_rx_replay": 30}) == [
+            ("askew_demod_from_file", 50, None),
+            ("sso_rx_replay", 50, 30),
+        ]
+
+
+def test_process_fast_times_each_decoder_by_itself(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    now = 0.0
+
+    def fake(name: str, seconds: float, result: object) -> None:
+        def run(*_args: object, **_kwargs: object) -> object:
+            nonlocal now
+            now += seconds
+            return result
+
+        monkeypatch.setattr(step_1_pipeline, name, run)
+
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    fake("download_audio", 100, tmp_path / "a.ogg")
+    fake("run_askew_demod_from_file", 1, [])
+    fake("run_sso_rx_replay", 2, [])
+    fake("convert_ogg_to_wav", 3, tmp_path / "a.wav")
+    fake("run_gr_satellites_kiss", 4, [])
+    no_rows: list[dict[str, Any]] = []
+    fake("run_satnogs_client_live_data", 5, (no_rows, None))
+    obs: dict[str, Any] = {
+        "id": 1,
+        "payload": "https://example.com/a.ogg",
+        "demoddata": [{}],
+    }
+
+    _, errors, runtimes_ms, total_ms = step_1_pipeline._process_fast_timed(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+        obs, tmp_path, frozenset(step_1_pipeline.DECODERS)
+    )
+
+    assert errors == {}
+    assert runtimes_ms == {
+        "askew_demod_from_file": 1000,
+        "sso_rx_replay": 2000,
+        "gr_satellites_kiss": 7000,  # With the WAV conversion only it needs.
+        "satnogs_client_live_data": 5000,
+    }
+    assert total_ms == 115_000
+
+
 def test_process_audio_download_failure_errors_every_audio_decoder(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -479,11 +553,12 @@ def test_process_audio_download_failure_errors_every_audio_decoder(
         {"askew_demod_from_file", "gr_satellites_kiss", "satnogs_client_live_data"}
     )
 
-    rows, errors = step_1_pipeline._process_audio(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    rows, errors, runtimes_ms = step_1_pipeline._process_audio(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
         obs, tmp_path, tools
     )
 
     assert rows == []
+    assert runtimes_ms == {}
     expected = "audio download: HTTPError: 503 Server Error: Service Unavailable"
     assert errors == {"askew_demod_from_file": expected, "gr_satellites_kiss": expected}
 
@@ -520,11 +595,12 @@ def test_process_audio_records_tool_exit_codes(
         "end": datetime(2026, 9, 1, tzinfo=UTC),
     }
 
-    rows, errors = step_1_pipeline._process_audio(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    rows, errors, runtimes_ms = step_1_pipeline._process_audio(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
         obs, tmp_path, frozenset(step_1_pipeline.DECODERS)
     )
 
     assert rows == []
+    assert runtimes_ms == {}
     assert errors == {
         "askew_demod_from_file": "askew_demod_from_file exited with code 1",
         "sso_rx_replay": "sso_rx_replay exited with code 1",
