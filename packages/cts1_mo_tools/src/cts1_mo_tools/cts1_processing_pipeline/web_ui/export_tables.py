@@ -306,7 +306,8 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "time, an MPI recording's start or an ADCS file's last-modified "
             "time), and for a downlinked one its "
             "embedded camera `file_metadata` (JSON), its "
-            "good/missing/conflicting byte counts, SHA-256 check against what "
+            "good/missing/conflicting byte counts, `completed_at` (when the last "
+            "of its bytes first arrived), SHA-256 check against what "
             "the satellite reported, and the reassembled bytes themselves."
         ),
         filename=step_8_pipeline.DOWNLINKED_FILES_OUTPUT_FILENAME,

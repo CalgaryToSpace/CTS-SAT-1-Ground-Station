@@ -129,6 +129,8 @@ def load_downlinked_files(data_dir: Path) -> pl.DataFrame:
         )
     if "kp" not in files.columns:
         files = files.with_columns(kp=pl.lit(None, pl.Float64))
+    if "completed_at" not in files.columns:
+        files = files.with_columns(completed_at=pl.lit(None, pl.Datetime("us", "UTC")))
     return files
 
 
