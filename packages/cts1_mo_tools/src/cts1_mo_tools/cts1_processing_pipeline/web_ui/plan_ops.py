@@ -14,6 +14,7 @@ No NiceGUI here -- see `plan_ops_page`.
 from __future__ import annotations
 
 __all__ = [
+    "ADCS_SETTLE_SEC",
     "AGENDA_LOCK_VALUES",
     "AGENDA_SENT",
     "CALIBRATION_ATTITUDES",
@@ -1855,7 +1856,7 @@ _LIGHTING_NAMES: Final = {"d": "day", "m": "twilight", "n": "night"}
 class _Capture:
     at: datetime
     target: str
-    """Its tracking-reference command."""
+    """Its tracking-reference command (unused at a fixed attitude)."""
     camera_mode: str
     about: str
     """What it's of, for the notes."""
@@ -1875,14 +1876,20 @@ MIN_SUN_TRACKING_SEC: Final = 20 * 60
 again (ADCS mode 6-7 hysteresis): photo passes closer stay one, tracking."""
 
 
+ADCS_SETTLE_SEC: Final = 8 * 60
+"""Default time to slew and settle after an ADCS maneuver (a tracking mode, or
+commanded angles), before the first photo."""
+
+
 @dataclass(frozen=True, slots=True)
 class _Timing:
     setup_lead_sec: float = 10
     """camera_setup -> capture."""
     retarget_after_sec: float = 15
     """capture -> the next capture's target."""
-    mode_lead_sec: float = 60
-    """Tracking mode -> first capture (its target 5 s before that)."""
+    mode_lead_sec: float = ADCS_SETTLE_SEC
+    """Tracking mode -> first capture (its target 5 s before that), or
+    fixed-attitude mode -> first capture (its angles 5 s after that)."""
     min_gap_sec: float = 5
     """Between any two commands."""
     min_sun_tracking_sec: float = MIN_SUN_TRACKING_SEC
@@ -1903,6 +1910,25 @@ def _starts_new_pass(
     return at - timing.mode_lead_sec * s >= sun_at + timing.min_sun_tracking_sec * s
 
 
+def _hold_attitude_rows(
+    mode_at: datetime,
+    rpy_deg: tuple[float, float, float],
+    min_gap_sec: float,
+    purpose: str,
+) -> list[tuple[datetime, str, str]]:
+    """XYZ-wheel mode at `mode_at`, then the angles to hold."""
+    roll, pitch, yaw = rpy_deg
+    return [
+        (mode_at, XYZ_WHEEL_MODE_COMMAND, "Fixed attitude"),
+        (
+            mode_at + timedelta(seconds=min_gap_sec),
+            f"CTS1+adcs_set_commanded_attitude_angles({roll:g},{pitch:g},{yaw:g})",
+            f"Hold ({roll:g}, {pitch:g}, {yaw:g}) (roll, pitch, yaw) for {purpose}"
+            + ("; yaw's sign on the satellite is unverified" if yaw else ""),
+        ),
+    ]
+
+
 def _tracking_pass_rows(  # noqa: PLR0913
     captures: list[_Capture],
     sunlit_after: Callable[[datetime], datetime],
@@ -1911,12 +1937,14 @@ def _tracking_pass_rows(  # noqa: PLR0913
     capture_blob: str = "camera_capture_v3",
     *,
     camera_setup: bool = True,
+    rpy_deg: tuple[float, float, float] | None = None,
 ) -> list[dict[str, Any]]:
     """One pass of tracked photos: the first target, tracking mode, then a
     setup and capture each (each next target just after the capture before;
     with `capture_blob` v3, a setup before the first capture only, or none
     without `camera_setup`: v3 sets the camera up itself), and sun
-    tracking again once `sunlit_after` the last capture's setup lead."""
+    tracking again once `sunlit_after` the last capture's setup lead. With
+    `rpy_deg`, holds that fixed attitude instead of tracking the targets."""
     s = timedelta(seconds=1)
     if capture_blob not in CAMERA_CAPTURE_BLOBS:
         msg = f"Unknown camera capture blob {capture_blob!r}."
@@ -1925,7 +1953,15 @@ def _tracking_pass_rows(  # noqa: PLR0913
     setup_each = capture_blob == "camera_capture_v2"
     rows: list[tuple[datetime, str, str]] = []
     for i, c in enumerate(captures):
-        if i == 0:
+        if rpy_deg is not None:
+            if i == 0:
+                rows += _hold_attitude_rows(
+                    c.at - timing.mode_lead_sec * s,
+                    rpy_deg,
+                    timing.min_gap_sec,
+                    "aurora/STEVE photos",
+                )
+        elif i == 0:
             mode_at = c.at - timing.mode_lead_sec * s
             rows.append(
                 (mode_at - timing.min_gap_sec * s, c.target, f"Aim at {c.about}")
@@ -2074,7 +2110,7 @@ AURORA_REGIONS: Final = ("aurora", "steve")
 REGION_LABELS: Final = {"aurora": "Aurora", "steve": "STEVE"}
 
 
-def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
+def region_photo_rows(  # noqa: C901, PLR0912, PLR0913, PLR0915
     tle: sk.TLE,
     start: datetime,
     end: datetime,
@@ -2088,6 +2124,7 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
     daily_folders: bool = False,
     capture_blob: str = "camera_capture_v3",
     camera_setup: bool = True,
+    rpy_deg: tuple[float, float, float] | None = None,
 ) -> list[dict[str, Any]]:
     """Tracked photos of the aurora/STEVE right under the satellite: on each
     nighttime crossing of `regions` (as `cts1_plan_mpi_ops` defines them; night
@@ -2100,11 +2137,25 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
     With `daily_folders`, photos go in a new folder per UTC day
     (`_add_make_directory_rows` makes it).
 
+    With `rpy_deg` (roll, pitch, yaw), no tracking: each pass holds that fixed
+    attitude to the orbit frame (mode 5) throughout, commanded
+    `ADCS_SETTLE_SEC` before its first photo.
+
     Raises:
-        ValueError: If `every_sec` is too short for the setup lead, or commands
-            would be too close (see `_check_tracking_rows`).
+        ValueError: If `every_sec` is too short for the setup lead, an angle's
+            over 90 deg, or commands would be too close (see
+            `_check_tracking_rows`).
     """
     timing = _Timing(setup_lead_sec=setup_lead_sec)
+    if rpy_deg is not None:
+        if any(abs(a) > 90 for a in rpy_deg):  # noqa: PLR2004
+            msg = f"Attitude {rpy_deg} has an angle over 90°."
+            raise ValueError(msg)
+        timing = _Timing(
+            setup_lead_sec=setup_lead_sec,
+            retarget_after_sec=0,  # No targets.
+            mode_lead_sec=ADCS_SETTLE_SEC + timing.min_gap_sec,
+        )
     filename_format = (
         CAMERA_DAILY_FILENAME_FORMAT if daily_folders else CAMERA_FILENAME_FORMAT
     )
@@ -2116,10 +2167,11 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
         shortest = timing.retarget_after_sec + timing.min_gap_sec
         why, then = f"with {capture_blob}", "to the capture"
     if every_sec < shortest:
-        msg = (
-            f"Photo every must be at least {shortest:g} s {why} (the next target "
-            f"goes {timing.retarget_after_sec:g} s after a capture, then "
-            f"{timing.min_gap_sec:g} s {then})."
+        msg = f"Photo every must be at least {shortest:g} s {why} " + (
+            f"(the next target goes {timing.retarget_after_sec:g} s after a "
+            f"capture, then {timing.min_gap_sec:g} s {then})."
+            if rpy_deg is None
+            else f"(commands go {timing.min_gap_sec:g} s apart)."
         )
         raise ValueError(msg)
     times, eph = _ephemeris(tle, start, end, magnetic=True)
@@ -2182,6 +2234,10 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
                         about=(
                             f"{REGION_LABELS[inside]} at {height_km:g} km below "
                             f"({lat:.2f}, {lon:.2f})"
+                            if rpy_deg is None
+                            # Not "below": the attitude may look elsewhere.
+                            else f"{REGION_LABELS[inside]} from over "
+                            f"({lat:.2f}, {lon:.2f})"
                         ),
                     )
                 )
@@ -2195,6 +2251,7 @@ def region_photo_rows(  # noqa: C901, PLR0912, PLR0913
                     filename_format,
                     capture_blob,
                     camera_setup=camera_setup,
+                    rpy_deg=rpy_deg,
                 )
             )
     rows.sort(key=lambda r: r["tsexec_start"])
@@ -2212,7 +2269,7 @@ def region_photo_moon_note(rows: list[dict[str, Any]]) -> str:
         (parse_stored_time(r["tsexec_start"]), float(at[1]), float(at[2]))
         for r in rows
         if r["telecommand"].startswith(mpi_ops.CAMERA_CAPTURE_PREFIXES)
-        and (at := re.search(r"below \((-?[\d.]+), (-?[\d.]+)\)", r["notes"]))
+        and (at := re.search(r"(?:below|over) \((-?[\d.]+), (-?[\d.]+)\)", r["notes"]))
     ]
     if not photos:
         return ""
@@ -2271,7 +2328,7 @@ def place_photo_rows(  # noqa: C901, PLR0913
     *,
     places: Sequence[tuple[float, float, float, float]],
     tolerance_deg: float = 5,
-    mode_lead_sec: float = 300,
+    mode_lead_sec: float = ADCS_SETTLE_SEC,
     setup_lead_sec: float = 10,
     daily_folders: bool = False,
     capture_blob: str = "camera_capture_v3",
@@ -2705,16 +2762,12 @@ def _calibration_pass_rows(  # noqa: PLR0913
     roll, pitch, yaw = rpy_deg
     attitude = f"({roll:g}, {pitch:g}, {yaw:g})"
     prefix = mpi_ops.camera_capture_prefix(capture_blob)
-    hold = shots[0] - settle_sec * s
-    rows = [
-        (hold - timing.min_gap_sec * s, XYZ_WHEEL_MODE_COMMAND, "Fixed attitude"),
-        (
-            hold,
-            f"CTS1+adcs_set_commanded_attitude_angles({roll:g},{pitch:g},{yaw:g})",
-            f"Hold {attitude} (roll, pitch, yaw) for calibration"
-            + ("; yaw's sign on the satellite is unverified" if yaw else ""),
-        ),
-    ]
+    rows = _hold_attitude_rows(
+        shots[0] - (settle_sec + timing.min_gap_sec) * s,
+        rpy_deg,
+        timing.min_gap_sec,
+        "calibration",
+    )
     for k, at in enumerate(shots):
         location = at.strftime(filename_format)
         if capture_blob == "camera_capture_v2" or (k == 0 and camera_setup):
@@ -2746,7 +2799,7 @@ def calibration_photo_rows(  # noqa: C901, PLR0912, PLR0913
     rpy_deg: tuple[float, float, float] = (0.0, 0.0, 0.0),
     photos: int = 3,
     every_sec: float = 20,
-    settle_sec: float = 120,
+    settle_sec: float = ADCS_SETTLE_SEC,
     setup_lead_sec: float = 10,
     tolerance_deg: float = 8,
     daylight_only: bool = False,

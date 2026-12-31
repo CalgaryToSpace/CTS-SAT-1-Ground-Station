@@ -84,13 +84,19 @@ def test_interval_rows_name_the_mpi_file_of_their_placeholders_at() -> None:
         r for r in plan_recipes.BUILTIN_RECIPES if r["name"].startswith("MPI ops")
     )
     rows = plan_recipes.recipe_rows(recipe, AOS, LOS, shift_sec=60, tle_params=str)
-    # LOS + 2m 45s, rounded up, + the 1 min shift.
-    file = "mpi_data/2027-01/2027-01-01_000316Z.mpi"
+    # LOS + 9m, rounded up, + the 1 min shift.
+    file = "mpi_data/2027-01/2027-01-01_000931Z.mpi"
     enable, analyze, downlink = (
         next(r for r in rows if part in r["telecommand"])
         for part in ("mpi_enable_active_mode", "analyze_mpi_data", "bulk_downlink")
     )
     assert enable["telecommand"] == f"CTS1+mpi_enable_active_mode({file})"
+    # It settles at the first commanded angles before recording.
+    hold = next(r for r in rows if "commanded_attitude_angles" in r["telecommand"])
+    settle = plan_ops.parse_stored_time(
+        enable["tsexec_start"]
+    ) - plan_ops.parse_stored_time(hold["tsexec_start"])
+    assert settle.total_seconds() == plan_ops.ADCS_SETTLE_SEC
     assert analyze["telecommand"].endswith(f",0,{file})")
     assert downlink["telecommand"].endswith(f",0,{file};0;0)")
     for r in (analyze, downlink):

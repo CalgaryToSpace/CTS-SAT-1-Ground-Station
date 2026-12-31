@@ -1,4 +1,5 @@
 import io
+import itertools
 import json
 import re
 import sqlite3
@@ -659,6 +660,41 @@ def test_region_photo_rows() -> None:
         )
 
 
+def test_region_photo_rows_fixed_attitude() -> None:
+    tle, start, end = TLE.to_satkit(), TLE_EPOCH, TLE_EPOCH + timedelta(hours=12)
+    rows = region_photo_rows(tle, start, end, rpy_deg=(0, 20, 0))
+    assert not any("target_reference" in r["telecommand"] for r in rows)
+    modes = [r["telecommand"][-4] for r in rows if "control_mode" in r["telecommand"]]
+    assert modes
+    assert modes == ["5", "6"] * (len(modes) // 2)
+    for i, r in enumerate(rows):  # Mode, angles 5 s later, first photo 8 min on.
+        if r["telecommand"] != plan_ops.XYZ_WHEEL_MODE_COMMAND:
+            continue
+        hold = rows[i + 1]
+        assert hold["telecommand"] == "CTS1+adcs_set_commanded_attitude_angles(0,20,0)"
+        at = [
+            parse_stored_time(x["tsexec_start"])
+            for x in (r, hold, captures(rows[i:])[0])
+        ]
+        assert [(b - a).total_seconds() for a, b in itertools.pairwise(at)] == [5, 480]
+    assert len(captures(rows)) > passes(rows)
+    assert "the Moon is" in region_photo_moon_note(rows)
+    # No retargeting between photos, so they can be closer than when tracking.
+    close = region_photo_rows(tle, start, end, rpy_deg=(0, 0, 0), every_sec=5)
+    assert len(captures(close)) > len(captures(rows))
+    with pytest.raises(ValueError, match="at least 15 s with a 10 s setup"):
+        region_photo_rows(
+            tle,
+            start,
+            end,
+            rpy_deg=(0, 0, 0),
+            every_sec=14,
+            capture_blob="camera_capture_v2",
+        )
+    with pytest.raises(ValueError, match="over 90"):
+        region_photo_rows(tle, start, end, rpy_deg=(0, 91, 0))
+
+
 def test_region_photo_moon_note() -> None:
     assert region_photo_moon_note([]) == ""
 
@@ -778,7 +814,7 @@ def test_place_photo_rows() -> None:
         mode, capture = (parse_stored_time(r["tsexec_start"]) for r in rows[1:4:2])
         return (capture - mode).total_seconds()
 
-    assert mode_lead(rows) == 300  # The default.
+    assert mode_lead(rows) == 480  # The default.
     assert (
         mode_lead(
             place_photo_rows(
