@@ -1,4 +1,5 @@
 import io
+import itertools
 import json
 import re
 import sqlite3
@@ -12,6 +13,7 @@ import numpy as np
 import openpyxl
 import polars as pl
 import pytest
+from cts1_mo_tools import adcs_pointing as pointing
 from cts1_mo_tools import cts1_plan_mpi_ops as mpi_ops
 from cts1_mo_tools.cts1_processing_pipeline.source_step_2_fetch_satnogs_schedule import (  # noqa: E501
     pipeline as source_step_2_pipeline,
@@ -659,6 +661,90 @@ def test_region_photo_rows() -> None:
         )
 
 
+def test_region_photo_rows_fixed_attitude() -> None:
+    tle, start, end = TLE.to_satkit(), TLE_EPOCH, TLE_EPOCH + timedelta(hours=12)
+    rows = region_photo_rows(tle, start, end, rpy_deg=(0, 20, 0))
+    assert not any("target_reference" in r["telecommand"] for r in rows)
+    modes = [r["telecommand"][-4] for r in rows if "control_mode" in r["telecommand"]]
+    assert modes
+    assert modes == ["5", "6"] * (len(modes) // 2)
+    for i, r in enumerate(rows):  # Mode, angles 5 s later, first photo 8 min on.
+        if r["telecommand"] != plan_ops.XYZ_WHEEL_MODE_COMMAND:
+            continue
+        hold = rows[i + 1]
+        assert hold["telecommand"] == "CTS1+adcs_set_commanded_attitude_angles(0,20,0)"
+        at = [
+            parse_stored_time(x["tsexec_start"])
+            for x in (r, hold, captures(rows[i:])[0])
+        ]
+        assert [(b - a).total_seconds() for a, b in itertools.pairwise(at)] == [5, 480]
+    assert len(captures(rows)) > passes(rows)
+    assert "the Moon is" in region_photo_moon_note(rows)
+    # No retargeting between photos, so they can be closer than when tracking.
+    close = region_photo_rows(tle, start, end, rpy_deg=(0, 0, 0), every_sec=5)
+    assert len(captures(close)) > len(captures(rows))
+    with pytest.raises(ValueError, match="at least 15 s with a 10 s setup"):
+        region_photo_rows(
+            tle,
+            start,
+            end,
+            rpy_deg=(0, 0, 0),
+            every_sec=14,
+            capture_blob="camera_capture_v2",
+        )
+    with pytest.raises(ValueError, match="over 90"):
+        region_photo_rows(tle, start, end, rpy_deg=(0, 91, 0))
+
+
+def test_region_photo_rows_roll_sweep() -> None:
+    tle, start, end = TLE.to_satkit(), TLE_EPOCH, TLE_EPOCH + timedelta(hours=12)
+    rows = region_photo_rows(tle, start, end, roll_sweep=True, daily_folders=True)
+    modes = [r["telecommand"][-4] for r in rows if "control_mode" in r["telecommand"]]
+    assert modes
+    assert modes == ["5", "6"] * (len(modes) // 2)
+    assert rows[0]["tsexec_start"] >= format_time(start)
+    assert "the Moon is" in region_photo_moon_note(rows)
+
+    at = [parse_stored_time(r["tsexec_start"]) for r in rows]
+    starts = [i for i, r in enumerate(rows) if "mode(5,0)" in r["telecommand"]]
+    rolls: set[str] = set()
+    for i, j in zip(starts, [*starts[1:], len(rows)], strict=True):
+        angles = [
+            ((at[k] - at[i]).total_seconds(), float(m[1]))
+            for k in range(i, j)
+            if (
+                m := re.search(
+                    r"attitude_angles\(([-\d]+),0,0\)", rows[k]["telecommand"]
+                )
+            )
+        ]
+        # Settled level before the first roll; level at the end.
+        assert angles[0] == (5, 0)
+        assert angles[1] == (485, 90)
+        assert angles[-1][1] == 0
+        shots = [
+            ((at[k] - at[i]).total_seconds(), rows[k]["notes"])
+            for k in range(i, j)
+            if "camera_capture" in rows[k]["telecommand"]
+        ]
+        # The model's roll at each (0.5 s from command to capture) is its note's.
+        response = pointing.roll_response(angles, [t + 0.5 for t, _ in shots])
+        for (t, note), (roll, rate) in zip(shots, response, strict=True):
+            said = re.search(r"about (-?\d+)°", note)
+            assert said
+            rolls.add(said[1])
+            assert roll == pytest.approx(float(said[1]), abs=5), note
+            assert abs(rate) > 4
+            # No command is due while the capture could still be running, bar
+            # the folder for the next.
+            assert not any(t < a < t + 14.5 for a, _ in angles)
+    assert rolls == {"-30", "-15", "0", "15", "30"}
+    with pytest.raises(ValueError, match="needs camera_capture_v3"):
+        region_photo_rows(
+            tle, start, end, roll_sweep=True, capture_blob="camera_capture_v2"
+        )
+
+
 def test_region_photo_moon_note() -> None:
     assert region_photo_moon_note([]) == ""
 
@@ -778,7 +864,7 @@ def test_place_photo_rows() -> None:
         mode, capture = (parse_stored_time(r["tsexec_start"]) for r in rows[1:4:2])
         return (capture - mode).total_seconds()
 
-    assert mode_lead(rows) == 300  # The default.
+    assert mode_lead(rows) == 480  # The default.
     assert (
         mode_lead(
             place_photo_rows(

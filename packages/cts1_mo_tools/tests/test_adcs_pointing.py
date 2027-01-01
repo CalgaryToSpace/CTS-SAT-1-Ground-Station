@@ -49,3 +49,11 @@ def test_tracked_point_inverts_tracking_target() -> None:
     lat, _, h_m = p.tracked_point(-8.69, 65.33, 92326)
     assert _close(lat, 65.47, 0.01)
     assert _close(h_m, 110e3, 100)
+
+
+def test_roll_response() -> None:
+    """The two-command +30 deg roll's figures, from its write-up."""
+    kick = p.roll_response([(0, 120), (6, 30)], [6, 8, 10, 20, 40])
+    assert [round(roll) for roll, _ in kick] == [18, 24, 28, 32, 31]
+    direct = p.roll_response([(0, 30)], [5, 10, 20, 30, 60])
+    assert [round(roll) for roll, _ in direct] == [4, 10, 20, 25, 29]

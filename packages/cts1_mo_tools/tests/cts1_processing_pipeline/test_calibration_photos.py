@@ -41,11 +41,11 @@ def test_calibration_photo_rows() -> None:
     assert all("camera_capture_v3" in c for c in commands[3:6])
     assert commands[6] == pointing.SUN_TRACKING_MODE_COMMAND
     assert len(rows) == 7
-    # Mode 5, the attitude 5 s later, settled 120 s before the first of 3
+    # Mode 5, the attitude 5 s later, settled 8 min before the first of 3
     # photos 20 s apart (setup 10 s before it), centred on the closest.
     assert _times(rows, "CTS1+adcs")[:2] == [0, 5]
-    assert _times(rows, "CTS1+camera_setup") == [115]
-    assert _times(rows, "CTS1+exec_blob") == [125, 145, 165]
+    assert _times(rows, "CTS1+camera_setup") == [475]
+    assert _times(rows, "CTS1+exec_blob") == [485, 505, 525]
     centre = parse_stored_time(rows[4]["tsexec_start"])
     assert abs((centre - info[0]["at"]).total_seconds()) < 1
     assert info[0]["off_boresight_deg"] >= 0

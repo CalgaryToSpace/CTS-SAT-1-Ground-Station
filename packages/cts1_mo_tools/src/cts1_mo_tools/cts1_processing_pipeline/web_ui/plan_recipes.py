@@ -61,7 +61,7 @@ def _interval(
 
 
 # The MPI ops recipe's data file, named for when mpi_enable_active_mode runs.
-_MPI_FILE_AT = "LOS + 2m 45s"
+_MPI_FILE_AT = "LOS + 9m"  # `plan_ops.ADCS_SETTLE_SEC` after the first angles.
 _MPI_FILE = "mpi_data/{tsexec:%Y-%m/%Y-%m-%d_%H%M%SZ}.mpi"
 
 
@@ -225,18 +225,18 @@ BUILTIN_RECIPES: Final[list[dict[str, Any]]] = [
         "rows": [
             _single("LOS + 50s", "adcs_attitude_control_mode(5,0)"),
             _single("LOS + 1m", "adcs_set_commanded_attitude_angles(0,0,0)"),
-            _single("LOS + 2m", "eps_set_channel_enabled(mpi_5v,1)"),
-            _single("LOS + 2m 15s", "eps_set_channel_enabled(mpi_12v,1)"),
+            _single("LOS + 8m 15s", "eps_set_channel_enabled(mpi_5v,1)"),
+            _single("LOS + 8m 30s", "eps_set_channel_enabled(mpi_12v,1)"),
             _single(
-                "LOS + 2m 30s",
+                "LOS + 8m 45s",
                 "mpi_send_command_get_response_hex(54 43 05 03 E8)",
                 "Integration mode 1000 (0x03E8)",
             ),
             _single(_MPI_FILE_AT, f"mpi_enable_active_mode({_MPI_FILE})"),
-            _single("LOS + 2m 55s", "adcs_set_commanded_attitude_angles(0,-60,0)"),
-            _single("LOS + 3m 55s", "adcs_set_commanded_attitude_angles(0,0,0)"),
-            _single("LOS + 4m 25s", "mpi_disable_active_mode()"),
-            _single("LOS + 5m 25s", "adcs_attitude_control_mode(6,0)"),
+            _single("LOS + 9m 10s", "adcs_set_commanded_attitude_angles(0,-60,0)"),
+            _single("LOS + 10m 10s", "adcs_set_commanded_attitude_angles(0,0,0)"),
+            _single("LOS + 10m 40s", "mpi_disable_active_mode()"),
+            _single("LOS + 11m 40s", "adcs_attitude_control_mode(6,0)"),
             _interval(
                 f"exec_blob_from_fs(blobs/analyze_mpi_data_v2.blob,0,{_MPI_FILE})",
                 "Analyze the MPI data",
