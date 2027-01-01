@@ -20,6 +20,7 @@ __all__ = [
     "horizon_off_nadir_deg",
     "off_nadir_deg",
     "ray_to_ellipsoid_m",
+    "roll_response",
     "tracked_point",
     "tracking_reference_command",
     "tracking_target",
@@ -27,11 +28,14 @@ __all__ = [
 ]
 
 import math
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import numpy as np
 
 from cts1_mo_tools.cts1_decode_satnogs_packets import ecef_to_geodetic
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 WGS84_A_M: Final = 6_378_137.0
 """Equatorial radius (m)."""
@@ -172,3 +176,41 @@ def horizon_off_nadir_deg(altitude_km: float) -> float:
     """Off-nadir angle of the horizon from `altitude_km` (spherical Earth)."""
     r = WGS84_A_M / 1000
     return math.degrees(math.asin(r / (r + altitude_km)))
+
+
+_ROLL_KP: Final = 0.0002
+_ROLL_KD: Final = 0.0019
+_IXX_KG_M2: Final = 0.006563
+_WHEEL_TORQUE_N_M: Final = 0.23e-3
+"""Mode 5's roll gains and inertia (ADCS config CA2355); the wheel limit
+assumes a CubeWheel Small."""
+
+
+def roll_response(
+    commands: Sequence[tuple[float, float]], at_sec: Sequence[float]
+) -> list[tuple[float, float]]:
+    """Modelled (roll, roll rate) in deg and deg/s at each of `at_sec`
+    (ascending), from rest at zero, for roll `commands` (time in s, deg;
+    ascending) in XYZ-wheel mode with pitch and yaw at zero:
+    Ixx e'' + Kd e' + Kp sin(e / 2) = 0, the torque updated once a second.
+
+    Within 0.5 deg of the 2026-10-02 09:36 slew from -28 deg (3 steps of 10 s,
+    up to 1 deg/s); faster is unflown."""
+    dt, steps_per_loop = 0.05, 20
+    out: list[tuple[float, float]] = []
+    roll = rate = torque = 0.0
+    step = 0
+    for t in at_sec:
+        while step * dt < t - dt / 2:
+            if step % steps_per_loop == 0:
+                now = step * dt + dt / 2
+                target = math.radians(
+                    next((deg for s, deg in reversed(commands) if s <= now), 0.0)
+                )
+                torque = _ROLL_KP * math.sin((target - roll) / 2) - _ROLL_KD * rate
+                torque = max(-_WHEEL_TORQUE_N_M, min(_WHEEL_TORQUE_N_M, torque))
+            rate += torque / _IXX_KG_M2 * dt
+            roll += rate * dt
+            step += 1
+        out.append((math.degrees(roll), math.degrees(rate)))
+    return out

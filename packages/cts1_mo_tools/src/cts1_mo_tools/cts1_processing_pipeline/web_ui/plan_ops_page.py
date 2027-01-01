@@ -2415,7 +2415,11 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                 ).classes("text-sm")
                 with ui.row().classes("w-full gap-4 items-end"):
                     photo_pointing = ui.toggle(
-                        {"fixed": "Fixed attitude", "track": "Point tracking"},
+                        {
+                            "fixed": "Fixed attitude",
+                            "track": "Point tracking",
+                            "sweep": "Roll sweep",
+                        },
                         value="fixed",
                     ).props(_TOGGLE_PROPS)
                     with (
@@ -2436,6 +2440,20 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                             "down, positive roll left of the track, positive pitch "
                             "forward. Yaw's sign on the satellite is unverified."
                         )
+                ui.label(
+                    "Roll sweep (mode 5): commands roll to "
+                    f"\u00b1{plan_ops.SWEEP_COMMAND_DEG}° in turn, reversing every "
+                    f"{plan_ops.SWEEP_LEG_SEC} s, so it swings about ±56° "
+                    "(73° at first) and passes the photos' rolls ("
+                    + ", ".join(
+                        f"{r:g}°" for r in sorted({r for r, _ in plan_ops.SWEEP_PHOTOS})
+                    )
+                    + ") at about 5°/s. One photo per swing: a capture holds up "
+                    "other commands for up to 14 s. From a model, checked in "
+                    "flight only up to 1°/s."
+                ).classes("text-sm").bind_visibility_from(
+                    photo_pointing, "value", value="sweep"
+                )
                 with ui.row().classes("w-full gap-4 no-wrap items-end"):
                     photo_regions = ui.select(
                         plan_ops.REGION_LABELS,
@@ -2453,9 +2471,15 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                         "Night: Sun below", value=-12, max=0, suffix="°"
                     ).classes("w-36")
                 with ui.row().classes("w-full gap-4 items-end"):
-                    photo_every = ui.number(
-                        "Photo every", value=60, min=1, precision=0, suffix="s"
-                    ).classes("w-28")
+                    photo_every = (
+                        ui.number(
+                            "Photo every", value=60, min=1, precision=0, suffix="s"
+                        )
+                        .classes("w-28")
+                        .bind_visibility_from(
+                            photo_pointing, "value", lambda v: v != "sweep"
+                        )
+                    )
                     photo_setup_lead = (
                         ui.number(
                             "Setup lead", value=10, min=0, precision=0, suffix="s"
@@ -2467,6 +2491,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                             "(10 s with new daily folders), or 20 s with point "
                             "tracking (the next target 15 s after a capture, "
                             "then 5 s); with v2, this + that."
+                        )
+                        .bind_visibility_from(
+                            photo_pointing, "value", lambda v: v != "sweep"
                         )
                     )
                     photo_folder = (
@@ -2868,7 +2895,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             return roll, pitch, yaw
 
         def _photo_rpy() -> tuple[float, float, float] | None:
-            """The Aurora/STEVE tab's fixed attitude; None: point tracking."""
+            """The Aurora/STEVE tab's fixed attitude, if that's chosen."""
             if photo_pointing.value != "fixed":
                 return None
             roll, pitch, yaw = (float(f.value or 0) for f in photo_rpy)
@@ -2998,6 +3025,7 @@ def _open_autopopulate(  # noqa: C901, PLR0915
                     capture_blob=photo_blob.value,
                     camera_setup=bool(photo_setup.value),
                     rpy_deg=_photo_rpy(),
+                    roll_sweep=photo_pointing.value == "sweep",
                 )
             else:
                 if places_error.text:  # Not just the good lines.
@@ -3093,7 +3121,9 @@ def _open_autopopulate(  # noqa: C901, PLR0915
             )
             if _on(region_photo_tab):
                 rpy = _photo_rpy()
-                how = f"at {rpy}" if rpy else "point tracking"
+                how = (
+                    f"at {rpy}" if rpy else photo_pointing.options[photo_pointing.value]
+                )
                 return f"🪄 Aurora/STEVE, {how}: {plural(pics, 'photo')}"
             if _on(calib_photo_tab):
                 return (
